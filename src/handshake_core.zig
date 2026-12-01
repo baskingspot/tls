@@ -136,6 +136,7 @@ const wire = @import("wire.zig");
 const assert = std.debug.assert;
 // Test-only module; not needed by the core itself.
 const fixtures = @import("fixtures");
+const fuzz_compat = @import("fuzz_compat.zig");
 const suite_state = @import("suite_state.zig");
 const capabilities = @import("capabilities.zig");
 const hybrid_kex = @import("hybrid_kex.zig");
@@ -6952,4 +6953,61 @@ test "core server: hybrid preference drives HRR and ClientHello2 encapsulation" 
         client.handshakeSecrets().?.server[0..32],
         server.handshakeSecrets().?.server[0..32],
     );
+}
+
+fn fuzzClientProvide(_: void, input: []const u8) !void {
+    const x25519_key: x25519.KeyPair = try .generateDeterministic(.init(@splat(0x4f)));
+    const p256_key: p256.KeyPair = try .fromSecret(.init(@splat(0x42)));
+    var keypairs: KeyPairs = .initWithP256(x25519_key, p256_key);
+    defer keypairs.secureZero();
+    var slots: [8]level.Output = undefined;
+    var client: Client = .init(&slots, coreTestPolicy());
+    defer client.deinit();
+    client.useKeypairs(keypairs);
+    try client.start(&rfc8448_client_hello);
+    while (client.next()) |_| {}
+    client.provide(.plaintext, input) catch return;
+}
+
+// RFC 8446 §4.1.3, §4.2.8 and Appendix A — an arbitrary ServerHello reaches
+// offer validation and key derivation from a real waiting state without panic.
+test "fuzz: core Client.provide handles arbitrary ServerHello" {
+    try fuzz_compat.fuzzBytes(fuzzClientProvide, {}, .{
+        .corpus = &.{ &rfc8448_server_hello, &.{} },
+    });
+}
+
+fn fuzzClientProvideHandshake(_: void, input: []const u8) !void {
+    var slots: [16]level.Output = undefined;
+    var client = try clientAwaitingEncryptedExtensions(&slots);
+    defer client.deinit();
+    client.provideHandshake(.handshake, input) catch return;
+}
+
+// RFC 8446 §4.3 through §4.4.4 and Appendix A — arbitrary handshake messages
+// must preserve transactional state-machine and parser bounds in every phase.
+test "fuzz: core Client.provideHandshake handles arbitrary messages" {
+    const empty_ee = [_]u8{ 0x08, 0x00, 0x00, 0x02, 0x00, 0x00 };
+    const empty_certificate = [_]u8{ 0x0b, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00 };
+    const bare_finished = [_]u8{ 0x14, 0x00, 0x00, 0x20 } ++ @as([32]u8, @splat(0));
+    try fuzz_compat.fuzzBytes(fuzzClientProvideHandshake, {}, .{
+        .corpus = &.{ &empty_ee, &empty_certificate, &bare_finished, &.{} },
+    });
+}
+
+fn fuzzServerProvideClientHello(_: void, input: []const u8) !void {
+    var slots: [16]level.Output = undefined;
+    var server: Server = .init(&slots);
+    defer server.deinit();
+    server.provideClientHello(.plaintext, input, .aes_128_gcm_sha256) catch return;
+}
+
+// RFC 8446 §4.1.2 and Appendix A — a hostile ClientHello must leave the core
+// server in a valid state whether negotiation succeeds or returns an error.
+test "fuzz: core Server.provideClientHello handles arbitrary input" {
+    var malformed = rfc8448_client_hello;
+    malformed[3] +%= 1;
+    try fuzz_compat.fuzzBytes(fuzzServerProvideClientHello, {}, .{
+        .corpus = &.{ &rfc8448_client_hello, &malformed, &.{} },
+    });
 }

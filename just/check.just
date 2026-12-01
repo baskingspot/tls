@@ -46,13 +46,18 @@ check-native:
     fi
     just conformance/ci-native
 
-# Runs the whole `test` step, not one filtered target. Zig 0.17 returns
-# success after a fuzz-time failure (baskingspot/testingx#9), so read the
-# output. Do not use this recipe as a CI gate.
-[doc("Fuzz the unit-test suite for RUNS iterations")]
+# Run the whole libcrypto `test` step, not one filtered target. Zig 0.17's
+# Maker/Fuzz.zig can return success after a mutation-time failure, so the
+# wrapper gates on its diagnostics and crash artifact as well as the exit code.
+[doc("Fuzz every libcrypto target for RUNS iterations under ReleaseSafe")]
 [group("dev")]
-fuzz RUNS="1000":
-    zig build test -Dfuzz=true --fuzz={{ RUNS }} --summary all
+fuzz $RUNS="1000":
+    CRYPTO=openssl OPTIMIZE=ReleaseSafe scripts/run-fuzz.sh
+
+[doc("Fuzz the native-reachable targets for RUNS iterations under ReleaseSafe")]
+[group("dev")]
+fuzz-native $RUNS="1000":
+    CRYPTO=native OPTIMIZE=ReleaseSafe scripts/run-fuzz.sh
 
 [doc("Check unit and handshake-replay ownership with Linux Memcheck")]
 [group("check")]

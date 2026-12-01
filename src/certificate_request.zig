@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 
+const fuzz_compat = @import("fuzz_compat.zig");
 const extension_type = @import("extension_type.zig");
 const ExtensionType = extension_type.ExtensionType;
 const handshake = @import("handshake.zig");
@@ -176,4 +177,19 @@ test "encodedLen is accurate" {
     var buf: [256]u8 = undefined;
     const encoded = try encode(&buf, &schemes);
     try testing.expectEqual(encodedLen(&schemes), encoded.len);
+}
+
+fn fuzzParse(_: void, input: []const u8) !void {
+    _ = parse(input) catch return;
+}
+
+// RFC 8446 §4.3.2 — arbitrary CertificateRequest bytes must produce a parsed
+// message or an error, never a panic or an out-of-bounds read.
+test "fuzz: CertificateRequest.parse handles arbitrary input" {
+    var seed_buf: [64]u8 = undefined;
+    const valid = try encode(&seed_buf, &.{.ecdsa_secp256r1_sha256});
+    const missing_schemes = [_]u8{ 0x0d, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00 };
+    try fuzz_compat.fuzzBytes(fuzzParse, {}, .{
+        .corpus = &.{ valid, &missing_schemes, &.{} },
+    });
 }

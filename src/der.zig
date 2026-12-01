@@ -18,6 +18,7 @@
 const std = @import("std");
 const testing = std.testing;
 const fixtures = @import("fixtures");
+const fuzz_compat = @import("fuzz_compat.zig");
 const print = std.debug.print;
 
 const Element = struct {
@@ -181,4 +182,21 @@ test "der: random bytes are never a certificate" {
         }
         if (validCertificate(block[0..len])) return error.TestUnexpectedResult;
     }
+}
+
+fn fuzzValidCertificate(_: void, input: []const u8) !void {
+    _ = validCertificate(input);
+}
+
+// RFC 5280 §4.1 — hostile DER lengths and nesting must be bounded before std's
+// certificate parser sees them; acceptance and rejection both require safety.
+test "fuzz: validCertificate handles arbitrary DER" {
+    try fuzz_compat.fuzzBytes(fuzzValidCertificate, {}, .{
+        .corpus = &.{
+            &fixtures.key_capacity_root_der,
+            &.{ 0x30, 0x03, 0x02, 0x01, 0x01 },
+            &.{ 0x30, 0x84, 0xff, 0xff, 0xff, 0xff },
+            &.{},
+        },
+    });
 }

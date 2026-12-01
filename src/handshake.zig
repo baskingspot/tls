@@ -8,6 +8,7 @@
 const std = @import("std");
 const testing = std.testing;
 
+const fuzz_compat = @import("fuzz_compat.zig");
 const assert = std.debug.assert;
 
 const alert = @import("alert.zig");
@@ -491,4 +492,19 @@ test "Reader iterates coalesced messages" {
 test "parseKeyUpdate" {
     const msg = [_]u8{ @backingInt(Type.key_update), 0, 0, 1, 1 };
     try testing.expectEqual(KeyUpdateRequest.update_requested, try parseKeyUpdate(&msg));
+}
+
+fn fuzzParseKeyUpdate(_: void, input: []const u8) !void {
+    _ = parseKeyUpdate(input) catch return;
+}
+
+// RFC 8446 §4.6.3 — arbitrary KeyUpdate bytes must yield one of the two
+// request values or an error, without a panic on truncation or invalid values.
+test "fuzz: parseKeyUpdate handles arbitrary input" {
+    const requested = [_]u8{ @backingInt(Type.key_update), 0, 0, 1, 1 };
+    const not_requested = [_]u8{ @backingInt(Type.key_update), 0, 0, 1, 0 };
+    const invalid_request = [_]u8{ @backingInt(Type.key_update), 0, 0, 1, 2 };
+    try fuzz_compat.fuzzBytes(fuzzParseKeyUpdate, {}, .{
+        .corpus = &.{ &requested, &not_requested, &invalid_request, &.{} },
+    });
 }

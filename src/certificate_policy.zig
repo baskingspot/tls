@@ -5,6 +5,7 @@ const std = @import("std");
 const mem = std.mem;
 const capabilities = @import("capabilities.zig");
 const Certificate = @import("certificate_parser.zig");
+const fuzz_compat = @import("fuzz_compat.zig");
 const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
 
 pub const PolicyError = error{
@@ -226,4 +227,74 @@ pub fn verifyAgainstBundle(
     role: LeafUsage,
 ) VerifyAgainstBundleError!void {
     _ = try findVerifiedIssuerInBundle(bundle, subject, now_sec, role);
+}
+
+const fuzz_algorithms = [_]Certificate.Algorithm{
+    .sha1WithRSAEncryption,
+    .sha256WithRSAEncryption,
+    .ecdsa_with_SHA256,
+    .ecdsa_with_SHA384,
+    .curveEd25519,
+    .rsassaPss_with_SHA256,
+    .md5WithRSAEncryption,
+};
+
+fn fuzzParsed(input: []const u8) Certificate.Parsed {
+    const extension = input[3..];
+    const slice: Certificate.Parsed.Slice = .{ .start = 0, .end = @intCast(extension.len) };
+    const version: Certificate.Version = switch ((input[2] >> 1) % 3) {
+        0 => .v1,
+        1 => .v2,
+        else => .v3,
+    };
+    return .{
+        .certificate = .{ .buffer = extension, .index = 0 },
+        .issuer_slice = .empty,
+        .subject_slice = .empty,
+        .common_name_slice = .empty,
+        .signature_slice = .empty,
+        .signature_algorithm = fuzz_algorithms[input[1] % fuzz_algorithms.len],
+        .pub_key_algo = .{ .curveEd25519 = {} },
+        .pub_key_slice = .empty,
+        .message_slice = .empty,
+        .subject_alt_name_slice = .empty,
+        .key_usage_slice = slice,
+        .ext_key_usage_slice = slice,
+        .name_constraints_slice = .empty,
+        .name_constraints_critical = false,
+        .is_ca = input[2] & 1 != 0,
+        .basic_constraints_path_len = null,
+        .validity = .{ .not_before = 0, .not_after = 0 },
+        .version = version,
+    };
+}
+
+fn fuzzPolicy(_: void, input: []const u8) !void {
+    if (input.len < 3) return;
+    const parsed = fuzzParsed(input);
+    switch (input[0] % 4) {
+        0 => verifyServerAuth(parsed) catch return,
+        1 => verifyClientAuth(parsed) catch return,
+        2 => verifyIssuerUsage(parsed, .server_auth) catch return,
+        else => verifyCertificateSignatureAlgorithm(
+            parsed.signature_algorithm,
+            &.{ .ecdsa_secp256r1_sha256, .rsa_pss_rsae_sha256 },
+        ) catch return,
+    }
+}
+
+// RFC 5280 §4.2.1.3, §4.2.1.12 and RFC 8446 §4.4.2.2 — synthetic Parsed
+// values keep slice bounds valid while hostile extension DER drives every
+// leaf/issuer policy helper without a panic.
+test "fuzz: certificate policy helpers handle hostile Parsed values" {
+    try fuzz_compat.fuzzBytes(fuzzPolicy, {}, .{
+        .corpus = &.{
+            "\x00\x02\x04\x03\x02\x07\x80",
+            "\x01\x05\x04\x30\x0a\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x02",
+            "\x02\x02\x05\x03\x02\x07\x04",
+            "\x03\x06\x04",
+            "\x00\x02\x04\x03\x82\xff\xff",
+            &.{},
+        },
+    });
 }

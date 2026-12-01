@@ -21,6 +21,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const testing = std.testing;
 
+const fuzz_compat = @import("fuzz_compat.zig");
 const tls = @import("root.zig");
 const ClientHandshake = tls.ClientHandshake;
 const ServerHandshake = tls.ServerHandshake;
@@ -218,6 +219,9 @@ fn clientStartImpl(
     const c = asClient(client) orelse return .err_null_parameter;
     if (out == null and out_len > 0) return .err_null_parameter;
     if (out_len == 0) return .err_buffer_too_short;
+    // C callers get a status for lifecycle misuse; the Zig engine's assertion
+    // is an internal precondition and must not become a foreign-caller trap.
+    if (ClientHandshake.state(c) != .start) return .err_invalid_state;
 
     const out_slice = out.?[0..out_len];
     const record = ClientHandshake.start(c, out_slice) catch |err| return mapError(err);
@@ -378,6 +382,28 @@ test "capi: size and alignment are non-zero and sane" {
     try testing.expect(al <= @alignOf(ClientHandshake));
     // Alignment must be a power of two.
     try testing.expect(al & (al - 1) == 0);
+}
+
+// C ABI invariant: a second start is a lifecycle error, not a Zig assertion.
+test "capi: start twice returns invalid state" {
+    var storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
+    const keypair: tls.x25519.KeyPair = .generate();
+    const random: tls.Random = .{ .data = @splat(0x42) };
+    try testing.expectEqual(.ok, clientInitInsecureImpl(
+        &storage,
+        &keypair.public_key.data,
+        &keypair.secret_key.data,
+        "ztls.server.test",
+        &random.data,
+    ));
+    defer _ = clientDeinitImpl(&storage);
+    var out: [1024]u8 = undefined;
+    var written: usize = 0;
+    try testing.expectEqual(.ok, clientStartImpl(&storage, &out, out.len, &written));
+    try testing.expectEqual(
+        .err_invalid_state,
+        clientStartImpl(&storage, &out, out.len, &written),
+    );
 }
 
 test "capi: NULL parameters are rejected" {
@@ -999,4 +1025,95 @@ test "capi: host_name longer than 253 bytes is rejected" {
         host_buf[0..254 :0].ptr,
         &client_random.data,
     ));
+}
+
+fn fuzzCapiCall(storage: *[@sizeOf(CapiClient)]u8, input: []const u8) !void {
+    var record_buf: [frame.max_wire_record_len]u8 = undefined;
+    const record_len = @min(input.len, record_buf.len);
+    @memcpy(record_buf[0..record_len], input[0..record_len]);
+    var out: [frame.max_wire_record_len]u8 = undefined;
+    var written: usize = 0;
+    var event: BaskingspotTlsEvent = undefined;
+    const selector = if (input.len == 0) 0 else input[0] % 6;
+    switch (selector) {
+        0 => {
+            _ = clientStartImpl(storage, &out, out.len, &written);
+        },
+        1 => {
+            _ = clientStartImpl(storage, &out, out.len, &written);
+            _ = clientCompleteWriteImpl(storage);
+            _ = clientHandleRecordImpl(storage, &record_buf, record_len, &out, out.len, &event);
+        },
+        2 => {
+            try testing.expectEqual(.err_null_parameter, clientHandleRecordImpl(
+                storage,
+                null,
+                1,
+                null,
+                1,
+                &event,
+            ));
+        },
+        3 => {
+            const result = clientSendApplicationDataImpl(
+                storage,
+                &record_buf,
+                record_len,
+                &out,
+                out.len,
+                &written,
+            );
+            try testing.expect(result != .ok);
+        },
+        4 => {
+            try testing.expectEqual(.err_null_parameter, clientSelectedAlpnImpl(
+                storage,
+                null,
+                &written,
+            ));
+        },
+        else => {
+            _ = clientCompleteWriteImpl(storage);
+            _ = clientStartImpl(storage, &out, out.len, &written);
+            const result = clientStartImpl(storage, &out, out.len, &written);
+            try testing.expect(result != .ok);
+        },
+    }
+}
+
+fn fuzzCapi(_: void, input: []const u8) !void {
+    try testing.expectEqual(.err_null_parameter, clientStartImpl(null, null, 1, null));
+    try testing.expectEqual(.err_null_parameter, clientDeinitImpl(null));
+    var storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
+    const public_key: [32]u8 = @splat(0x11);
+    const secret_key: [32]u8 = @splat(0x22);
+    const random: [32]u8 = @splat(0x33);
+    const initialized = clientInitInsecureImpl(
+        &storage,
+        &public_key,
+        &secret_key,
+        "fuzz.invalid",
+        &random,
+    );
+    if (initialized != .ok) return error.FuzzSetupFailed;
+    defer _ = clientDeinitImpl(&storage);
+    try fuzzCapiCall(&storage, input);
+}
+
+// C ABI invariant (#30): null pointers, zero/bogus lengths, and calls in the
+// wrong lifecycle state return an error without panicking; record bytes remain
+// bounded by caller-owned storage. Arbitrary non-null addresses are outside the
+// ABI contract and cannot be made safe by a shim.
+test "fuzz: C ABI input boundaries and call order" {
+    try fuzz_compat.fuzzBytes(fuzzCapi, {}, .{
+        .corpus = &.{
+            &.{ 0x01, 0x16, 0x03, 0x03, 0x00, 0x00 },
+            &.{0x00},
+            &.{0x02},
+            &.{ 0x03, 0x01 },
+            &.{0x04},
+            &.{0x05},
+            &.{},
+        },
+    });
 }
