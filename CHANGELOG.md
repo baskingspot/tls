@@ -5,8 +5,16 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `ServerHandshake.TicketParams.max_early_data_size` advertises an optional
+  RFC 8446 §4.2.10 early-data limit in NewSessionTicket; its default remains
+  disabled (#243).
+
 ### Fixed
 
+- ClientHello2 preserves the configured SNI when the caller reuses the
+  ClientHello1 output buffer for a HelloRetryRequest response (#243).
 - `handshake_core.Client` derives application secrets through the server
   Finished, excluding EndOfEarlyData, and wipes handshake-scoped secrets after
   application-key derivation. The record adapter's RFC and OpenSSL early-data

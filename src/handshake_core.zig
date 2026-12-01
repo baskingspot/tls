@@ -110,6 +110,7 @@ const meta = std.meta;
 const backend = @import("crypto");
 const alert = @import("alert.zig");
 const certificate = @import("certificate.zig");
+const Certificate = @import("certificate_parser.zig");
 const NewSessionTicket = @import("NewSessionTicket.zig");
 const certificate_request = @import("certificate_request.zig");
 const client_hello = @import("client_hello.zig");
@@ -379,7 +380,10 @@ pub const Client = struct {
             .psk_suite = null,
             .psk_alpn = "",
             .alpn = &.{},
-            .server_name = null,
+            .server_name = if (policy.host_name) |name|
+                if (Certificate.Parsed.isAddressLiteral(name)) null else name
+            else
+                null,
             .early = null,
             .keypairs = null,
             .hybrid = .empty,
@@ -609,7 +613,9 @@ pub const Client = struct {
             return offer;
         };
         self.offered = parsed.offered_extensions;
-        self.server_name = parsed.server_name;
+        // Encoders retain the caller's configured hostname. The parsed name
+        // borrows the ClientHello buffer, which may be reused for ClientHello2.
+        if (self.server_name == null) self.server_name = parsed.server_name;
         self.offered_cert_signature_schemes.capture(parsed.certificateSignatureSchemes());
         offer.legacy_session_id.appendSlice(parsed.legacy_session_id) catch
             return error.HandshakeBufferTooShort;

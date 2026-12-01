@@ -4290,8 +4290,8 @@ fn encodeClientHelloMissingP256ShareForTest(out: []u8, hs: *const ClientHandshak
         .random = hs.random,
         .public_key = hs.core.keypairs.?.x25519.public_key,
         .public_key_p256 = hs.core.keypairs.?.p256.public_key,
-        .server_name = null,
-        .alpn_protocols = &.{},
+        .server_name = hs.policy.host_name,
+        .alpn_protocols = hs.core.alpn,
     });
     return removeP256KeyShareForTest(out, full.len);
 }
@@ -4588,12 +4588,12 @@ test "processServerHello: post-HRR accepts matching ServerHello" {
     try testing.expectEqual(.wait_ee, hs.state());
 }
 
-// RFC 8446 §4.1.4 — handleRecord with an HRR record returns ClientHello2 as
-// a .write event, and the client stays in wait_sh.
-test "handleRecord: HRR returns ClientHello2 as write event" {
+// RFC 8446 §4.1.2, §4.1.4, RFC 6066 §3 — ClientHello2 preserves the configured
+// SNI when the caller reuses the ClientHello1 output buffer for the retry.
+test "handleRecord: HRR preserves SNI when reusing the ClientHello buffer" {
     var hs: ClientHandshake = .init(.{
         .keypairs = try hrrTestKeyPairs(),
-        .host_name = null,
+        .host_name = "localhost",
         .now_sec = 0,
         .random = .zero,
     });
@@ -4610,8 +4610,7 @@ test "handleRecord: HRR returns ClientHello2 as write event" {
     header.write(hrr_record[0..frame.header_len]);
     @memcpy(hrr_record[frame.header_len..][0..hrr.len], hrr);
 
-    var out: [512]u8 = undefined;
-    const ev = try hs.handleRecord(hrr_record[0 .. frame.header_len + hrr.len], &out);
+    const ev = try hs.handleRecord(hrr_record[0 .. frame.header_len + hrr.len], &ch_buf);
     const ch2_record = switch (ev) {
         .write => |bytes| bytes,
         else => {
@@ -4629,6 +4628,8 @@ test "handleRecord: HRR returns ClientHello2 as write event" {
     );
     try testing.expectEqual(.wait_sh, hs.state());
     try testing.expectEqual(NamedGroup.secp256r1, hs.core.retryGroup().?);
+    const parsed = try client_hello.parse(ch2_record[frame.header_len..], .{});
+    try testing.expectEqualStrings("localhost", parsed.server_name.?);
 }
 
 // RFC 8446 §4.1.4 — a normal ServerHello (non-HRR) is not affected by the HRR

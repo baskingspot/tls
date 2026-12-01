@@ -168,6 +168,25 @@ test "OpenSSL s_server interoperates with tls RFC 10024 client groups" {
     if (!tested) return error.SkipZigTest;
 }
 
+// RFC 8446 §4.1.4, §4.2.8 — advertising a hybrid group without its initial
+// share forces OpenSSL to select that group through HelloRetryRequest.
+test "OpenSSL s_server forces tls client through hybrid HelloRetryRequest" {
+    if (!tls.capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
+        return error.SkipZigTest;
+
+    var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmpDirPath(arena, &tmp);
+    const cert_path = try path.join(arena, &.{ dir, "cert.pem" });
+    const key_path = try path.join(arena, &.{ dir, "key.pem" });
+    try genCert(cert_path, key_path);
+
+    try runClientForcedHrr(arena, cert_path, key_path);
+}
+
 // RFC 8446 §4.6.1, §4.2.11 — tls client resumes with openssl s_server:
 // connection 1 completes a full handshake and captures the NewSessionTicket
 // the server issues; connection 2 offers that ticket (startWithPsk) and the
@@ -255,6 +274,18 @@ test "OpenSSL s_client interoperates with tls RFC 10024 server groups" {
         try runServerGroup(arena, group);
     }
     if (!tested) return error.SkipZigTest;
+}
+
+// RFC 8446 §4.1.4, §4.2.8 — OpenSSL's first share is P-256 while the server
+// accepts only X25519MLKEM768, so the server must request a second ClientHello.
+test "tls server forces OpenSSL s_client through hybrid HelloRetryRequest" {
+    if (!tls.capabilities.supportsHybridGroup(.server, .x25519_mlkem768))
+        return error.SkipZigTest;
+
+    var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+    try runServerForcedHrr(arena);
 }
 
 // RFC 8446 §4.7.2, §4.4.2, §4.4.3 — tls server requiring client authentication
@@ -578,7 +609,7 @@ fn runClientSuite(
     defer killChild(&server);
     const stream = try connectWithRetry(port);
     defer stream.close(testing.io);
-    try clientInterop(stream, null);
+    try clientInterop(stream, null, null);
 }
 
 fn runClientGroup(
@@ -592,7 +623,33 @@ fn runClientGroup(
     defer killChild(&server);
     const stream = try connectWithRetry(port);
     defer stream.close(testing.io);
-    try clientInterop(stream, group.tls_group);
+    try clientInterop(stream, group.tls_group, group.tls_group);
+}
+
+fn runClientForcedHrr(
+    arena: Allocator,
+    cert_path: []const u8,
+    key_path: []const u8,
+) !void {
+    const port = try freePort();
+    var server = try startServerForcedHrr(arena, cert_path, key_path, port);
+    defer killChild(&server);
+    const stream = try connectWithRetry(port);
+    defer stream.close(testing.io);
+    try clientInterop(stream, .x25519_mlkem768, null);
+
+    // The configuration proves that a retry was necessary; OpenSSL's message
+    // trace independently proves that the peer actually emitted one. A single
+    // short read is enough because HRR precedes every later handshake message.
+    var trace: [16384]u8 = undefined;
+    var reader_buf: [1024]u8 = undefined;
+    var reader = server.stdout.?.readerStreaming(testing.io, &reader_buf);
+    var trace_slices: [1][]u8 = .{&trace};
+    const trace_len = try reader.interface.readVec(&trace_slices);
+    // OpenSSL -msg labels HRR as ServerHello, so match the RFC 8446 §4.1.3
+    // sentinel rather than depending on a presentation-only message label.
+    if (!mem.containsAtLeast(u8, trace[0..trace_len], 1, "cf 21 ad 74 e5 9a 61 11"))
+        return error.OpenSslServerDidNotSendHrr;
 }
 
 fn runResumptionInterop(
@@ -699,6 +756,31 @@ fn startServer(
     });
 }
 
+fn startServerForcedHrr(
+    arena: Allocator,
+    cert_path: []const u8,
+    key_path: []const u8,
+    port: u16,
+) !Child {
+    const port_str = try arena.print("{d}", .{port});
+    const argv = &.{
+        "openssl",                "s_server",
+        "-tls1_3",                "-ciphersuites",
+        "TLS_AES_128_GCM_SHA256", "-groups",
+        "X25519MLKEM768",         "-key",
+        key_path,                 "-cert",
+        cert_path,                "-port",
+        port_str,                 "-www",
+        "-alpn",                  alpn_protocol,
+        "-msg",                   "-quiet",
+    };
+    return std.process.spawn(testing.io, .{
+        .argv = argv,
+        .stdout = .pipe,
+        .stderr = .ignore,
+    });
+}
+
 fn startServerWithGroup(
     arena: Allocator,
     cert_path: []const u8,
@@ -725,7 +807,11 @@ fn startServerWithGroup(
     });
 }
 
-fn clientInterop(stream: Stream, group: ?tls.kex.NamedGroup) !void {
+fn clientInterop(
+    stream: Stream,
+    group: ?tls.kex.NamedGroup,
+    initial_share: ?tls.kex.NamedGroup,
+) !void {
     const kp: tls.x25519.KeyPair = .generate();
     var random: tls.Random = .empty;
     entropy.fill(&random.data);
@@ -746,9 +832,9 @@ fn clientInterop(stream: Stream, group: ?tls.kex.NamedGroup) !void {
         .insecure_no_chain_anchor = true,
         .alpn_protocols = &.{alpn_protocol},
     };
-    hs_config.hybrid = if (hybrid_group) |selected| .{
+    hs_config.hybrid = if (hybrid_group != null) .{
         .supported_groups = &groups,
-        .initial_key_share = selected,
+        .initial_key_share = initial_share,
     } else .empty;
     var hs: tls.ClientHandshake = .init(hs_config);
     defer hs.deinit();
@@ -760,16 +846,31 @@ fn clientInterop(stream: Stream, group: ?tls.kex.NamedGroup) !void {
     try tls.io.writeAll(testing.io, stream, try hs.start(&out));
     hs.completeWrite();
 
+    try clientDriveHandshake(&hs, stream, &rb, &out);
+    try testing.expectEqualStrings(alpn_protocol, hs.selectedAlpnProtocol().?);
+
+    const request = try hs.sendApplicationData("GET / HTTP/1.0\r\n\r\n", &out);
+    try tls.io.writeAll(testing.io, stream, request);
+    hs.completeWrite();
+    try clientAwaitResponse(&hs, stream, &rb, &out);
+}
+
+fn clientDriveHandshake(
+    hs: *tls.ClientHandshake,
+    stream: Stream,
+    rb: *tls.RecordBuffer,
+    out: []u8,
+) !void {
     while (!hs.isConnected()) {
-        const n = try tls.io.fill(testing.io, stream, &rb);
+        const n = try tls.io.fill(testing.io, stream, rb);
         if (n == 0) return error.ServerClosed;
-        while (try rb.next()) |record| switch (try hs.handleRecord(record, &out)) {
+        while (try rb.next()) |record| switch (try hs.handleRecord(record, out)) {
             .write => |w| {
                 try tls.io.writeAll(testing.io, stream, w);
                 hs.completeWrite();
             },
-            .key_update => |ku| {
-                if (ku.response) |w| {
+            .key_update => |update| {
+                if (update.response) |w| {
                     try tls.io.writeAll(testing.io, stream, w);
                     hs.completeWrite();
                 }
@@ -781,23 +882,25 @@ fn clientInterop(stream: Stream, group: ?tls.kex.NamedGroup) !void {
             .none => {},
         };
     }
-    try testing.expectEqualStrings(alpn_protocol, hs.selectedAlpnProtocol().?);
+}
 
-    const request = try hs.sendApplicationData("GET / HTTP/1.0\r\n\r\n", &out);
-    try tls.io.writeAll(testing.io, stream, request);
-    hs.completeWrite();
-
+fn clientAwaitResponse(
+    hs: *tls.ClientHandshake,
+    stream: Stream,
+    rb: *tls.RecordBuffer,
+    out: []u8,
+) !void {
     while (true) {
-        const n = try tls.io.fill(testing.io, stream, &rb);
+        const n = try tls.io.fill(testing.io, stream, rb);
         if (n == 0) break;
-        while (try rb.next()) |record| switch (try hs.handleRecord(record, &out)) {
+        while (try rb.next()) |record| switch (try hs.handleRecord(record, out)) {
             .application_data => |data| if (mem.startsWith(u8, data, "HTTP/1.0 200")) return,
             .write => |w| {
                 try tls.io.writeAll(testing.io, stream, w);
                 hs.completeWrite();
             },
-            .key_update => |ku| {
-                if (ku.response) |w| {
+            .key_update => |update| {
+                if (update.response) |w| {
                     try tls.io.writeAll(testing.io, stream, w);
                     hs.completeWrite();
                 }
@@ -1153,12 +1256,32 @@ fn runServerGroup(arena: Allocator, group: InteropGroup) !void {
     if (!outcome.saw_response) return error.NoServerResponse;
 }
 
+fn runServerForcedHrr(arena: Allocator) !void {
+    var listener: Listener = try .init();
+    defer listener.deinit();
+    var args: ServerArgs = .{
+        .suite = .aes_128_gcm_sha256,
+        .group = .x25519_mlkem768,
+    };
+    const thread = try std.Thread.spawn(.{}, serverThread, .{ &listener, &args });
+
+    const peer = driveForcedHrrPeer(arena, listener.port);
+    listener.cancel();
+    thread.join();
+    const outcome = try peer;
+    if (!outcome.exited_ok) return error.OpenSslClientFailed;
+    if (args.failure) |err| if (err != error.ClientClosed) return err;
+    if (!outcome.saw_response) return error.NoServerResponse;
+    if (!outcome.saw_hrr) return error.TlsServerDidNotSendHrr;
+}
+
 /// What one peer left behind. Which half is a failure belongs to the caller,
 /// because the peer that exits at once is the expected result in the
 /// cancellation test.
 const PeerOutcome = struct {
     exited_ok: bool,
     saw_response: bool,
+    saw_hrr: bool,
 };
 
 /// Feeds the peer one request and records what it said. The caller cancels
@@ -1169,12 +1292,18 @@ fn drivePeer(child: *Child) !PeerOutcome {
     closeFile(child.stdin.?);
     child.stdin = null;
 
-    var stdout_buf: [4096]u8 = undefined;
+    var stdout_buf: [65536]u8 = undefined;
     const n = try readFileAll(child.stdout.?, &stdout_buf);
     const term = try waitChild(child);
     return .{
         .exited_ok = exitedZero(term),
         .saw_response = mem.containsAtLeast(u8, stdout_buf[0..n], 1, "hello"),
+        .saw_hrr = mem.containsAtLeast(
+            u8,
+            stdout_buf[0..n],
+            1,
+            "cf 21 ad 74 e5 9a 61 11",
+        ),
     };
 }
 
@@ -1190,6 +1319,11 @@ fn driveSinglePeer(
 
 fn driveGroupPeer(arena: Allocator, group: InteropGroup, port: u16) !PeerOutcome {
     var child = try startClientWithGroup(arena, group, port);
+    return drivePeer(&child);
+}
+
+fn driveForcedHrrPeer(arena: Allocator, port: u16) !PeerOutcome {
+    var child = try startClientForcedHrr(arena, port);
     return drivePeer(&child);
 }
 
@@ -1302,6 +1436,21 @@ fn startClientWithGroup(arena: Allocator, group: InteropGroup, port: u16) !Child
         .stdout = .pipe,
         .stderr = .ignore,
     });
+}
+
+fn startClientForcedHrr(arena: Allocator, port: u16) !Child {
+    const port_str = try arena.print("{d}", .{port});
+    const connect_to = try arena.print("{s}:{s}", .{ host, port_str });
+    const argv = &.{
+        "openssl",                "s_client",
+        "-tls1_3",                "-connect",
+        connect_to,               "-ciphersuites",
+        "TLS_AES_128_GCM_SHA256", "-groups",
+        "P-256:X25519MLKEM768",   "-alpn",
+        alpn_protocol,            "-msg",
+        "-quiet",
+    };
+    return spawnClient(argv);
 }
 
 /// Runs on the server thread and records its outcome in `args`, so a failure

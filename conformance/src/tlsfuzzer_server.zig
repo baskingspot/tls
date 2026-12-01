@@ -1,5 +1,8 @@
 const std = @import("std");
 const Io = std.Io;
+const crypto = std.crypto;
+const fmt = std.fmt;
+const mem = std.mem;
 const print = std.debug.print;
 const IpAddress = Io.net.IpAddress;
 
@@ -19,10 +22,42 @@ const hybrid_groups = blk: {
 };
 
 const Credential = enum { ecdsa, rsa };
+const EarlyDataMode = enum { off, decline, accept };
+const ConnectionAction = enum { open, closed };
+
+const ticket_identity = "tlsfuzzer-session-ticket";
+const ticket_early_data_limit: u32 = 16384;
+
+/// One process-lifetime ticket is enough for the two-connection tlsfuzzer
+/// conversations. Fixed storage keeps ticket ownership in this test harness.
+const TicketState = struct {
+    mode: EarlyDataMode,
+    skip_limit: u32,
+    psk: [48]u8 = @splat(0),
+    psk_len: u8 = 0,
+    cipher_suite: tls.CipherSuite = .aes_128_gcm_sha256,
+    alpn: [255]u8 = @splat(0),
+    alpn_len: u8 = 0,
+
+    fn lookup(context: *anyopaque, identity: []const u8) ?tls.ServerHandshake.PskEntry {
+        const self: *TicketState = @ptrCast(@alignCast(context));
+        if (self.psk_len == 0) return null;
+        if (!mem.eql(u8, identity, ticket_identity)) return null;
+        return .{
+            .psk = self.psk[0..self.psk_len],
+            .cipher_suite = self.cipher_suite,
+            .max_early_data_size = switch (self.mode) {
+                .accept => ticket_early_data_limit,
+                .off, .decline => null,
+            },
+            .alpn = if (self.alpn_len == 0) null else self.alpn[0..self.alpn_len],
+        };
+    }
+};
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len == 2 and std.mem.eql(u8, args[1], "--capabilities")) {
+    if (args.len == 2 and mem.eql(u8, args[1], "--capabilities")) {
         printCapabilities();
         return;
     }
@@ -35,7 +70,7 @@ pub fn main(init: std.process.Init) !void {
     if (init.environ_map.get("TLS_HYBRID_GROUP")) |selected| {
         hybrid_group_count = 0;
         for (enabled_hybrid_groups) |group| {
-            if (std.mem.eql(u8, selected, @tagName(group))) {
+            if (mem.eql(u8, selected, @tagName(group))) {
                 enabled_hybrid_groups[0] = group;
                 hybrid_group_count = 1;
                 break;
@@ -43,6 +78,11 @@ pub fn main(init: std.process.Init) !void {
         }
         if (hybrid_group_count == 0) return error.UnknownHybridGroup;
     }
+    var ticket_state: TicketState = .{
+        .mode = try readEarlyDataMode(init.environ_map),
+        .skip_limit = try readEarlyDataSkipLimit(init.environ_map),
+    };
+    defer crypto.secureZero(u8, &ticket_state.psk);
     const port = try readPort(init.environ_map);
     const address: IpAddress = try .parse("127.0.0.1", port);
     var server = try address.listen(io, .{ .reuse_address = true });
@@ -60,6 +100,7 @@ pub fn main(init: std.process.Init) !void {
             stream,
             credential,
             enabled_hybrid_groups[0..hybrid_group_count],
+            &ticket_state,
         ) catch continue;
     }
 }
@@ -118,15 +159,27 @@ fn printGroupCapability(
 
 fn readCredential(env: *std.process.Environ.Map) !Credential {
     const value = env.get("TLS_CREDENTIAL") orelse return .ecdsa;
-    if (std.mem.eql(u8, value, "ecdsa")) return .ecdsa;
-    if (std.mem.eql(u8, value, "rsa")) return .rsa;
+    if (mem.eql(u8, value, "ecdsa")) return .ecdsa;
+    if (mem.eql(u8, value, "rsa")) return .rsa;
     return error.UnknownCredential;
 }
 
+fn readEarlyDataMode(env: *std.process.Environ.Map) !EarlyDataMode {
+    const value = env.get("TLS_EARLY_DATA") orelse return .off;
+    if (mem.eql(u8, value, "off")) return .off;
+    if (mem.eql(u8, value, "decline")) return .decline;
+    if (mem.eql(u8, value, "accept")) return .accept;
+    return error.UnknownEarlyDataMode;
+}
+
+fn readEarlyDataSkipLimit(env: *std.process.Environ.Map) !u32 {
+    const value = env.get("TLS_EARLY_DATA_SKIP_LIMIT") orelse
+        return tls.frame.max_ciphertext_len;
+    return fmt.parseInt(u32, value, 10);
+}
+
 fn readPort(env: *std.process.Environ.Map) !u16 {
-    if (env.get("PORT")) |value| {
-        return std.fmt.parseInt(u16, value, 10);
-    }
+    if (env.get("PORT")) |value| return fmt.parseInt(u16, value, 10);
     return 4433;
 }
 
@@ -135,16 +188,15 @@ fn handleConnection(
     stream: harness.Stream,
     credential: Credential,
     groups: []const tls.kex.NamedGroup,
+    ticket_state: *TicketState,
 ) !void {
     defer stream.close(io);
-
     var signer = switch (credential) {
         .ecdsa => try harness.testSigner(),
         .rsa => try harness.testRsaSigner(),
     };
     defer signer.deinit();
 
-    const random = harness.randomBytes(io);
     // RFC 8446 §5.1 — provide storage for fragmented ClientHello reassembly.
     var reassembly_buf: [tls.ServerHandshake.ch_reassembly_buffer_size]u8 = undefined;
     const cert_der = switch (credential) {
@@ -155,73 +207,124 @@ fn handleConnection(
         .{
             .alpn_protocols = &.{ "http/1.1", "h2" },
             .hybrid_groups = groups,
+            .psk_lookup = if (ticket_state.mode == .off) null else .{
+                .context = ticket_state,
+                .lookup = TicketState.lookup,
+            },
+            .early_data_skip_limit = ticket_state.skip_limit,
             .credentials = .{ .single = .{
                 .chain = .init(&.{cert_der}),
                 .signer = signer.signer(),
             } },
         },
         .{
-            .keypairs = .initWithP256P384(
-                .generate(),
-                try .generate(),
-                try .generate(),
-            ),
-            .random = random,
+            .keypairs = .initWithP256P384(.generate(), try .generate(), try .generate()),
+            .random = harness.randomBytes(io),
             .reassembly = &reassembly_buf,
         },
     );
     defer hs.deinit();
-
     var in_buf: [tls.frame.header_len + tls.frame.max_ciphertext_len]u8 = undefined;
     var out_buf: [harness.max_wire_record_len]u8 = undefined;
+    try serveConnection(io, stream, &hs, ticket_state, &in_buf, &out_buf);
+}
 
+fn serveConnection(
+    io: Io,
+    stream: harness.Stream,
+    hs: *tls.ServerHandshake,
+    ticket_state: *TicketState,
+    in_buf: []u8,
+    out_buf: []u8,
+) !void {
     while (true) {
-        const record = harness.readRecord(io, stream, &in_buf) catch |err| switch (err) {
+        if (hs.isConnected() and ticket_state.mode != .off and ticket_state.psk_len == 0) {
+            issueTicket(io, stream, hs, ticket_state, out_buf) catch |err| {
+                harness.sendBestEffortAlert(io, hs, stream, err, out_buf);
+                return err;
+            };
+        }
+        const record = harness.readRecord(io, stream, in_buf) catch |err| switch (err) {
             error.EndOfStream => return,
-            else => return,
+            else => return err,
         };
-
-        const ev = hs.handleRecord(record, &out_buf) catch |err| {
-            harness.sendBestEffortAlert(io, &hs, stream, err, &out_buf);
-            return;
+        const event = hs.handleRecord(record, out_buf) catch |err| {
+            harness.sendBestEffortAlert(io, hs, stream, err, out_buf);
+            return err;
         };
+        const action = try handleEvent(io, stream, hs, event, out_buf);
+        if (action == .closed) return;
+    }
+}
 
-        switch (ev) {
-            .write => |bytes| {
-                try tls.io.writeAll(io, stream, bytes);
+fn handleEvent(
+    io: Io,
+    stream: harness.Stream,
+    hs: *tls.ServerHandshake,
+    event: tls.ServerHandshake.Event,
+    out_buf: []u8,
+) !ConnectionAction {
+    switch (event) {
+        .write => |bytes| {
+            try tls.io.writeAll(io, stream, bytes);
+            hs.completeWrite();
+            if (hs.sendServerFlight(out_buf) catch |err| {
+                harness.sendBestEffortAlert(io, hs, stream, err, out_buf);
+                return err;
+            }) |flight| {
+                try tls.io.writeAll(io, stream, flight);
                 hs.completeWrite();
-                if (hs.sendServerFlight(&out_buf) catch |err| {
-                    harness.sendBestEffortAlert(io, &hs, stream, err, &out_buf);
-                    return;
-                }) |flight| {
-                    try tls.io.writeAll(io, stream, flight);
-                    hs.completeWrite();
-                }
-            },
-            .application_data => |data| {
-                const response = hs.sendApplicationData(data, &out_buf) catch |err| {
-                    harness.sendBestEffortAlert(io, &hs, stream, err, &out_buf);
-                    return;
-                };
+            }
+        },
+        .application_data => |data| {
+            // Early application data is deliberately not echoed before the
+            // server has application write keys; the negative tests need only
+            // its authenticated ordering and accounting behavior.
+            if (hs.isConnected()) {
+                const response = try hs.sendApplicationData(data, out_buf);
                 try tls.io.writeAll(io, stream, response);
                 hs.completeWrite();
-            },
-            .key_update => |ku| {
-                // RFC 8446 §4.6.3 — peer KeyUpdate ratchets traffic keys.
-                // Write the response (if any) and acknowledge it; keep serving.
-                if (ku.response) |bytes| {
-                    try tls.io.writeAll(io, stream, bytes);
-                    hs.completeWrite();
-                }
-            },
-            .closed => {
-                harness.sendBestEffortCloseNotify(io, &hs, stream, &out_buf);
-                return;
-            },
-            .none => {},
-            // Tickets are server-issued (RFC 8446 §4.6.1); this server cannot
-            // be handed one.
-            .new_session_ticket => return,
-        }
+            }
+        },
+        .key_update => |update| {
+            if (update.response) |bytes| {
+                try tls.io.writeAll(io, stream, bytes);
+                hs.completeWrite();
+            }
+        },
+        .closed => {
+            harness.sendBestEffortCloseNotify(io, hs, stream, out_buf);
+            return .closed;
+        },
+        .none => {},
+        .new_session_ticket => return error.UnexpectedEvent,
     }
+    return .open;
+}
+
+fn issueTicket(
+    io: Io,
+    stream: harness.Stream,
+    hs: *tls.ServerHandshake,
+    state: *TicketState,
+    out_buf: []u8,
+) !void {
+    var prepared = try hs.deriveTicketPsk();
+    defer prepared.secureZero();
+    const record = try hs.sendNewSessionTicket(&prepared, .{
+        .ticket_lifetime = 3600,
+        .ticket_age_add = 0,
+        .ticket = ticket_identity,
+        .max_early_data_size = ticket_early_data_limit,
+    }, out_buf);
+    try tls.io.writeAll(io, stream, record);
+    hs.completeWrite();
+
+    @memcpy(state.psk[0..prepared.psk.len], prepared.psk.constSlice());
+    state.psk_len = prepared.psk.len;
+    state.cipher_suite = prepared.cipher_suite;
+    const selected_alpn = hs.selectedAlpnProtocol() orelse "";
+    std.debug.assert(selected_alpn.len <= state.alpn.len);
+    @memcpy(state.alpn[0..selected_alpn.len], selected_alpn);
+    state.alpn_len = @intCast(selected_alpn.len);
 }

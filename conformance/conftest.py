@@ -46,7 +46,10 @@ def _wait_for_ready(proc: subprocess.Popen, host: str, port: int, timeout_s: flo
 
 
 def _start_server(
-    credential: str, hybrid_group: str | None = None
+    credential: str,
+    hybrid_group: str | None = None,
+    early_data: str = "off",
+    early_data_skip_limit: int | None = None,
 ) -> tuple[subprocess.Popen, dict[str, object]]:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -56,6 +59,9 @@ def _start_server(
     env["TLS_CREDENTIAL"] = credential
     if hybrid_group is not None:
         env["TLS_HYBRID_GROUP"] = hybrid_group
+    env["TLS_EARLY_DATA"] = early_data
+    if early_data_skip_limit is not None:
+        env["TLS_EARLY_DATA_SKIP_LIMIT"] = str(early_data_skip_limit)
     proc = subprocess.Popen(
         [str(SERVER_BIN)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
     )
@@ -86,8 +92,8 @@ def tls_server():
 def start_tls_server():
     processes = []
 
-    def start(credential="ecdsa", hybrid_group=None):
-        proc, server = _start_server(credential, hybrid_group)
+    def start(credential="ecdsa", hybrid_group=None, early_data="off", early_data_skip_limit=None):
+        proc, server = _start_server(credential, hybrid_group, early_data, early_data_skip_limit)
         processes.append(proc)
         return server
 

@@ -116,6 +116,11 @@ ci-native:
 anvil-server *ARGS: build-anvil
     uv run python scripts/anvil_server.py {{ ARGS }}
 
+[doc("Run TLS-Anvil server tests with the native crypto backend")]
+[group("conformance")]
+anvil-server-native *ARGS: build-native
+    uv run python scripts/anvil_server.py {{ ARGS }}
+
 [doc("Run TLS-Anvil server with CI-safe sequential defaults")]
 [group("conformance")]
 anvil-ci-server RUN_DIR TIMEOUT_SECS="5400": build-anvil
@@ -181,6 +186,11 @@ anvil-report-skip-list:
 [doc("Run TLS-Anvil client tests against the tls client harness")]
 [group("conformance")]
 anvil-client *ARGS: build-anvil
+    uv run python scripts/anvil_client.py {{ ARGS }}
+
+[doc("Run TLS-Anvil client tests with the native crypto backend")]
+[group("conformance")]
+anvil-client-native *ARGS: build-native
     uv run python scripts/anvil_client.py {{ ARGS }}
 
 [doc("Run TLS-Anvil client with CI-safe sequential defaults")]

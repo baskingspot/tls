@@ -2805,9 +2805,9 @@ fn connectedTestPair() !ConnectedTestPair {
     return .{ .client = client, .server = server };
 }
 
-// RFC 8446 §4.6.1, §7.1 — the server derives the ticket PSK from the transcript
-// through client Finished, emits one encrypted post-handshake record, and the
-// client independently derives the same caller-storable PSK from that record.
+// RFC 8446 §4.2.10, §4.6.1, §7.1 — the server derives the ticket PSK from the
+// transcript through client Finished, emits one encrypted post-handshake record
+// with its early-data limit, and the client derives the same storable PSK.
 test "NewSessionTicket emission derives matching client and server PSKs" {
     var pair = try connectedTestPair();
     defer pair.client.deinit();
@@ -2825,6 +2825,7 @@ test "NewSessionTicket emission derives matching client and server PSKs" {
             .ticket_lifetime = 3600,
             .ticket_age_add = 0x12345678,
             .ticket = "opaque-ticket",
+            .max_early_data_size = 16384,
         },
         &server_out,
     );
@@ -2845,7 +2846,7 @@ test "NewSessionTicket emission derives matching client and server PSKs" {
     try testing.expectEqual(@as(u32, 0x12345678), nst.ticket_age_add);
     try testing.expectEqualSlices(u8, &prepared.ticket_nonce, nst.ticket_nonce);
     try testing.expectEqualStrings("opaque-ticket", nst.ticket);
-    try testing.expectEqual(@as(?u32, null), nst.max_early_data_size);
+    try testing.expectEqual(@as(?u32, 16384), nst.max_early_data_size);
 
     var session = try pair.client.deriveSessionTicket(nst);
     defer session.secureZero();

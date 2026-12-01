@@ -374,6 +374,8 @@ pub const TicketParams = struct {
     ticket_lifetime: u32,
     ticket_age_add: u32,
     ticket: []const u8,
+    /// RFC 8446 §4.2.10 — absent keeps early data disabled for this ticket.
+    max_early_data_size: ?u32 = null,
 };
 
 pub const PrepareTicketError = error{
@@ -444,6 +446,7 @@ pub fn sendNewSessionTicket(
         .ticket_age_add = params.ticket_age_add,
         .ticket_nonce = &prepared.ticket_nonce,
         .ticket = params.ticket,
+        .max_early_data_size = params.max_early_data_size,
     });
     const record = try self.tx.encryptPrepared(.handshake, msg.len, out);
     self.ticket_nonce_state = .{ .next = nonce + 1 };
