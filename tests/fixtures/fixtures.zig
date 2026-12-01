@@ -56,6 +56,17 @@ pub const key_capacity_time: i64 = 1790000000;
 pub const ed25519_cert_der = decodeSection("ed25519_cert_der");
 pub const chain_leaf_der = decodeSection("chain_leaf_der");
 pub const chain_intermediate_der = decodeSection("chain_intermediate_der");
+pub const chain_root_der = decodeSection("chain_root_der");
+pub const crosssigned_root_der = decodeSection("crosssigned_root_der");
+pub const nc_root_der = decodeSection("nc_root_der");
+pub const eku_root_der = decodeSection("eku_root_der");
+pub const eku_root_email_only_der = decodeSection("eku_root_email_only_der");
+pub const audit_s5_root_der = decodeSection("audit_s5_root_der");
+pub const critical_root_der = decodeSection("critical_root_der");
+pub const pathlen_root_der = decodeSection("pathlen_root_der");
+pub const pathlen_root_plc1_der = decodeSection("pathlen_root_plc1_der");
+pub const pathlen_crosssign_root_der = decodeSection("pathlen_crosssign_root_der");
+pub const pathlen_crosssign_untrusted_der = decodeSection("pathlen_crosssign_untrusted_der");
 pub const audit_s5_leaf_der = decodeSection("audit_s5_leaf_der");
 pub const audit_s5_issuer_der = decodeSection("audit_s5_issuer_der");
 pub const name_constraints_der = decodeSection("name_constraints_der");
@@ -64,6 +75,10 @@ pub const nc_intermediate_der = decodeSection("nc_intermediate_der");
 pub const nc_leaf_allowed_der = decodeSection("nc_leaf_allowed_der");
 pub const nc_leaf_excluded_der = decodeSection("nc_leaf_excluded_der");
 pub const nc_leaf_outside_der = decodeSection("nc_leaf_outside_der");
+pub const nc_empty_excluded_intermediate_der = decodeSection("nc_empty_excluded_intermediate_der");
+pub const nc_empty_excluded_leaf_der = decodeSection("nc_empty_excluded_leaf_der");
+pub const nc_empty_permitted_intermediate_der = decodeSection("nc_empty_permitted_intermediate_der");
+pub const nc_empty_permitted_leaf_der = decodeSection("nc_empty_permitted_leaf_der");
 // --- issuer ExtendedKeyUsage family (#155) ----------------------------------
 // Chain shape and per-case OpenSSL 3.6.5 ground truth are documented in
 // tests/fixtures/eku/README.md. The anchor lives there as a loose PEM; every

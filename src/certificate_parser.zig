@@ -2406,10 +2406,19 @@ pub const ParseError = der.Element.ParseError || ParseVersionError || ParseTimeE
     CertificateHasDuplicateExtension,
 };
 
+fn requireCertificateSequence(element: der.Element) ParseError!void {
+    if (element.identifier.class != .universal or
+        element.identifier.tag != .sequence or
+        element.identifier.pc != .constructed)
+        return error.CertificateFieldHasWrongDataType;
+}
+
 pub fn parse(cert: Certificate) ParseError!Parsed {
     const cert_bytes = cert.buffer;
     const certificate = try der.Element.parse(cert_bytes, cert.index);
+    try requireCertificateSequence(certificate);
     const tbs_certificate = try der.Element.parse(cert_bytes, certificate.slice.start);
+    try requireCertificateSequence(tbs_certificate);
     const version_elem = try der.Element.parse(cert_bytes, tbs_certificate.slice.start);
     const version = try parseVersion(cert_bytes, version_elem);
     const serial_number = if (@as(u8, @bitCast(version_elem.identifier)) == 0xa0)
@@ -2420,6 +2429,7 @@ pub fn parse(cert: Certificate) ParseError!Parsed {
     // "This field MUST contain the same algorithm identifier as
     // the signatureAlgorithm field in the sequence Certificate."
     const tbs_signature = try der.Element.parse(cert_bytes, serial_number.slice.end);
+    try requireCertificateSequence(tbs_signature);
     const issuer = try der.Element.parse(cert_bytes, tbs_signature.slice.end);
     const validity = try der.Element.parse(cert_bytes, issuer.slice.end);
     const not_before = try der.Element.parse(cert_bytes, validity.slice.start);
