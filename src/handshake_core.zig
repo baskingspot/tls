@@ -2023,8 +2023,27 @@ pub const Server = struct {
         early_data: EarlyDataState,
     };
 
+    /// Post-server-flight state: carries only what client-flight processing
+    /// and connection accessors need, dropping HRR and offer-negotiation data
+    /// so `wait_client_verify` does not bloat `Server.Phase`.
     const ClientFlight = struct {
-        negotiation: Negotiation,
+        selected_alpn: []const u8,
+        client_server_name: []const u8,
+        ticket_compatibility: TicketCompatibility,
+        selected_group: ?kex.NamedGroup,
+        selected_psk: ?PskSelection,
+        early_data: EarlyDataState,
+
+        fn fromNegotiation(negotiation: Negotiation) ClientFlight {
+            return .{
+                .selected_alpn = negotiation.selected_alpn,
+                .client_server_name = negotiation.client_server_name,
+                .ticket_compatibility = negotiation.ticket_compatibility,
+                .selected_group = negotiation.selected_group,
+                .selected_psk = negotiation.selected_psk,
+                .early_data = negotiation.early_data,
+            };
+        }
     };
 
     const LeafPublicKey = struct {
@@ -2250,6 +2269,9 @@ pub const Server = struct {
             const selected = self.phase.wait_client_hello2.selected_alpn;
             return if (selected.len == 0) null else selected;
         }
+        if (self.currentClientFlight()) |flight| {
+            return if (flight.selected_alpn.len == 0) null else flight.selected_alpn;
+        }
         const negotiation = self.currentNegotiation() orelse return null;
         return if (negotiation.selected_alpn.len == 0) null else negotiation.selected_alpn;
     }
@@ -2263,6 +2285,9 @@ pub const Server = struct {
             const name = self.phase.wait_client_hello2.client_server_name;
             return if (name.len == 0) null else name;
         }
+        if (self.currentClientFlight()) |flight| {
+            return if (flight.client_server_name.len == 0) null else flight.client_server_name;
+        }
         const negotiation = self.currentNegotiation() orelse return null;
         return if (negotiation.client_server_name.len == 0)
             null
@@ -2272,11 +2297,13 @@ pub const Server = struct {
 
     pub fn ticketCompatibility(self: *const Server) TicketCompatibility {
         if (self.phase == .connected) return self.phase.connected.ticket_compatibility;
+        if (self.currentClientFlight()) |flight| return flight.ticket_compatibility;
         const negotiation = self.currentNegotiation() orelse return .unavailable;
         return negotiation.ticket_compatibility;
     }
 
     pub fn negotiatedGroup(self: *const Server) ?kex.NamedGroup {
+        if (self.currentClientFlight()) |flight| return flight.selected_group;
         const negotiation = self.currentNegotiation() orelse return null;
         return negotiation.selected_group;
     }
@@ -2284,6 +2311,10 @@ pub const Server = struct {
     pub fn selectedPsk(self: *const Server) ?PskEntry {
         if (self.phase == .connected) {
             const selected = self.phase.connected.selected_psk orelse return null;
+            return selected.entry;
+        }
+        if (self.currentClientFlight()) |flight| {
+            const selected = flight.selected_psk orelse return null;
             return selected.entry;
         }
         const negotiation = self.currentNegotiation() orelse return null;
@@ -2294,6 +2325,10 @@ pub const Server = struct {
     pub fn selectedPskIndex(self: *const Server) ?u16 {
         if (self.phase == .connected) {
             const selected = self.phase.connected.selected_psk orelse return null;
+            return selected.identity_index;
+        }
+        if (self.currentClientFlight()) |flight| {
+            const selected = flight.selected_psk orelse return null;
             return selected.identity_index;
         }
         const negotiation = self.currentNegotiation() orelse return null;
@@ -3156,7 +3191,7 @@ pub const Server = struct {
         try self.encodeServerFinished(out, &position);
         const application_transcript = self.transcriptHash();
         try self.deriveApplicationSecrets(application_transcript.slice());
-        self.phase = .{ .wait_client_flight = .{ .negotiation = negotiation } };
+        self.phase = .{ .wait_client_flight = .fromNegotiation(negotiation) };
         self.captureApplicationSecrets();
     }
 
@@ -3295,14 +3330,14 @@ pub const Server = struct {
         msg_type: handshake.Type,
         msg: []const u8,
     ) Error!void {
-        if (flight.negotiation.early_data == .accepted and
-            flight.negotiation.early_data.accepted.end == .pending)
+        if (flight.early_data == .accepted and
+            flight.early_data.accepted.end == .pending)
         {
             if (msg_type != .end_of_early_data or msg.len != 4) return error.UnexpectedMessage;
             self.suite.update(msg);
-            flight.negotiation.early_data.accepted.end = .received;
-            crypto.secureZero(u8, &flight.negotiation.early_data.accepted.secret);
-            flight.negotiation.early_data.accepted.len = 0;
+            flight.early_data.accepted.end = .received;
+            crypto.secureZero(u8, &flight.early_data.accepted.secret);
+            flight.early_data.accepted.len = 0;
             if (self.client_auth.policy == .none)
                 self.phase = .{ .wait_client_finished = flight.* }
             else
@@ -3310,8 +3345,8 @@ pub const Server = struct {
             return;
         }
         if (msg_type == .end_of_early_data) return error.UnexpectedMessage;
-        if (flight.negotiation.early_data == .declined)
-            flight.negotiation.early_data.declined.skip = .off;
+        if (flight.early_data == .declined)
+            flight.early_data.declined.skip = .off;
         if (self.client_auth.policy == .none) {
             if (msg_type != .finished) return error.UnexpectedMessage;
             try self.acceptClientFinished(flight, msg);
@@ -3389,16 +3424,16 @@ pub const Server = struct {
         try self.queue.push(.{ .write_level = .application });
         try self.queue.push(.{ .key_available = .application });
         try self.queue.push(.done);
-        const negotiation = flight.negotiation;
-        const early_data_end: EndOfEarlyData = if (negotiation.early_data == .accepted)
-            negotiation.early_data.accepted.end
+        const saved = flight.*;
+        const early_data_end: EndOfEarlyData = if (saved.early_data == .accepted)
+            saved.early_data.accepted.end
         else
             .pending;
         self.phase = .{ .connected = .{
-            .selected_psk = negotiation.selected_psk,
-            .selected_alpn = negotiation.selected_alpn,
-            .client_server_name = negotiation.client_server_name,
-            .ticket_compatibility = negotiation.ticket_compatibility,
+            .selected_psk = saved.selected_psk,
+            .selected_alpn = saved.selected_alpn,
+            .client_server_name = saved.client_server_name,
+            .ticket_compatibility = saved.ticket_compatibility,
             .client_certificate = self.client_auth.certificate_storage.constSlice(),
             .early_data_end = early_data_end,
         } };
@@ -3547,17 +3582,24 @@ pub const Server = struct {
     fn currentNegotiation(self: *const Server) ?*const Negotiation {
         return switch (self.phase) {
             .wait_server_hello, .wait_flight => |*value| value,
+            else => null,
+        };
+    }
+
+    fn currentClientFlight(self: *const Server) ?*const ClientFlight {
+        return switch (self.phase) {
             .wait_client_flight,
             .wait_client_certificate,
             .wait_client_finished,
-            => |*flight| &flight.negotiation,
-            .wait_client_verify => |*verify| &verify.flight.negotiation,
+            => |*flight| flight,
+            .wait_client_verify => |*verify| &verify.flight,
             else => null,
         };
     }
 
     fn earlyData(self: *const Server) ?*const EarlyDataState {
         if (self.phase == .wait_client_hello2) return &self.phase.wait_client_hello2.early_data;
+        if (self.currentClientFlight()) |flight| return &flight.early_data;
         const current = self.currentNegotiation() orelse return null;
         return &current.early_data;
     }
@@ -3569,8 +3611,8 @@ pub const Server = struct {
             .wait_client_flight,
             .wait_client_certificate,
             .wait_client_finished,
-            => |*flight| &flight.negotiation.early_data,
-            .wait_client_verify => |*verify| &verify.flight.negotiation.early_data,
+            => |*flight| &flight.early_data,
+            .wait_client_verify => |*verify| &verify.flight.early_data,
             else => null,
         };
     }

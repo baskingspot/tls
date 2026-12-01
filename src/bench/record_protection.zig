@@ -488,7 +488,6 @@ fn serverFinishedInput(comptime suite: Suite) !ServerFinishedInput {
         .record_len = client_finished.len,
     };
     @memcpy(input.record_buf[0..client_finished.len], client_out[0..client_finished.len]);
-    input.server.client_server_name = null;
     return input;
 }
 
