@@ -1,9 +1,12 @@
 //! Post-error invariance for the phase-isolated handshake core (#242).
 
 const std = @import("std");
+const assert = std.debug.assert;
+const mem = std.mem;
 const testing = std.testing;
 
 const certificate = @import("../certificate.zig");
+const client_hello = @import("../client_hello.zig");
 const core = @import("../handshake_core.zig");
 const encrypted_extensions = @import("../encrypted_extensions.zig");
 const fixtures = @import("fixtures");
@@ -42,7 +45,7 @@ fn clientAfterMessages(slots: []level.Output, wanted: u8) !Client {
     var server_keys: KeyPairs = try .init(.generate());
     defer server_keys.secureZero();
     var server_slots: [16]level.Output = undefined;
-    var server: core.Server = .init(&server_slots);
+    var server: Server = .init(&server_slots);
     defer server.deinit();
     var shares: [core.peer_share_storage_len]u8 = undefined;
     server.useKeypairs(server_keys);
@@ -233,4 +236,326 @@ test "handshake core phases: rejected Finished is retry-safe" {
         try testing.expectEqual(Client.State.wait_finished, client.state());
         try expectFinishedRefused(&client);
     }
+}
+
+const Server = core.Server;
+
+const ServerPair = struct {
+    client: Client,
+    server: Server,
+};
+
+const ServerScenario = enum {
+    plain,
+    client_auth,
+    optional_client_auth,
+    early_data,
+};
+
+fn configureEarlyLookup(server: *Server, entry: *Server.PskEntry) void {
+    server.usePskLookup(.{
+        .context = entry,
+        .lookup = struct {
+            fn get(ctx: *anyopaque, identity: []const u8) ?Server.PskEntry {
+                if (!mem.eql(u8, identity, "tkt1")) return null;
+                const configured: *Server.PskEntry = @ptrCast(@alignCast(ctx));
+                return configured.*;
+            }
+        }.get,
+    });
+}
+
+fn serverPair(
+    client_slots: []level.Output,
+    server_slots: []level.Output,
+    scenario: ServerScenario,
+) !ServerPair {
+    var client_keys: KeyPairs = try .init(.generate());
+    defer client_keys.secureZero();
+    var server_keys: KeyPairs = try .init(.generate());
+    defer server_keys.secureZero();
+    var client: Client = .init(client_slots, testPolicy());
+    errdefer client.deinit();
+    var server: Server = .init(server_slots);
+    errdefer server.deinit();
+    var shares: [core.peer_share_storage_len]u8 = undefined;
+    server.useKeypairs(server_keys);
+    server.usePeerShareStorage(&shares);
+    const psk: [32]u8 = @splat(0x42);
+    var psk_entry: Server.PskEntry = .init(&psk, .aes_128_gcm_sha256);
+    psk_entry.max_early_data_size = 1024;
+    if (scenario == .early_data) configureEarlyLookup(&server, &psk_entry);
+    var ch_buf: [2048]u8 = undefined;
+    const ch = switch (scenario) {
+        .early_data => try client.startEncodedWithPskEarlyData(
+            &ch_buf,
+            .zero,
+            client_keys,
+            null,
+            &.{},
+            &psk,
+            "tkt1",
+            0,
+        ),
+        else => try client.startEncoded(&ch_buf, .zero, client_keys, null, &.{}, &.{}),
+    };
+    if (scenario == .early_data) try client.offerEarlyData(&psk);
+    if (scenario == .client_auth or scenario == .optional_client_auth) {
+        var policy = testPolicy();
+        policy.leaf_usage = .client_auth;
+        if (scenario == .client_auth)
+            server.requireClientCertificate(policy)
+        else
+            server.requestClientCertificate(policy);
+    }
+    try server.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
+    const parsed = try client_hello.parse(ch, .{});
+    var sh_buf: [256]u8 = undefined;
+    const sh = try server.sendServerHello(.zero, parsed.legacy_session_id, &sh_buf);
+    try client.provide(.plaintext, sh);
+    while (server.next()) |_| {}
+    while (client.next()) |_| {}
+    var private_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    defer private_key.deinit();
+    var flight_buf: [2048]u8 = undefined;
+    try server.sendFlight(.{
+        .chain = .{ .single = &fixtures.server_ecdsa_cert_der },
+        .signer = private_key.signer(),
+    }, null, &flight_buf);
+    while (server.next()) |output| switch (output) {
+        .message => |message| try client.provideHandshake(.handshake, message.bytes),
+        else => {},
+    };
+    while (client.next()) |_| {}
+    return .{ .client = client, .server = server };
+}
+
+fn collectClientFlight(client: *Client, out: []u8, messages: *[3][]const u8) !u8 {
+    _ = try client.sendClientFinished(out);
+    var count: u8 = 0;
+    while (client.next()) |output| switch (output) {
+        .message => |message| {
+            assert(count < messages.len);
+            messages[count] = message.bytes;
+            count += 1;
+        },
+        else => {},
+    };
+    return count;
+}
+
+fn expectServerPhaseRetrySafe(server: *Server, expected: Server.State) !void {
+    try testing.expectEqual(expected, server.state());
+    try testing.expect(server.applicationSecrets() != null);
+}
+
+fn completeClientAuth(
+    pair: *ServerPair,
+    private_key: *signature.PrivateKey,
+    start_index: u8,
+) !void {
+    pair.client.credentials = .{
+        .chain = .{ .single = &fixtures.client_ecdsa_cert_der },
+        .signer = private_key.signer(),
+    };
+    var out: [4096]u8 = undefined;
+    var messages: [3][]const u8 = undefined;
+    const count = try collectClientFlight(&pair.client, &out, &messages);
+    for (messages[start_index..count]) |message|
+        try pair.server.provideClientFlight(.handshake, message);
+    try testing.expect(pair.server.isConnected());
+}
+
+// RFC 8446 §4.1.2, Appendix A.2 — malformed ClientHello input commits neither
+// the selected suite nor a partial transcript, and a valid retry still works.
+test "handshake core phases: rejected server ClientHello is retry-safe" {
+    var client_slots: [16]level.Output = undefined;
+    var ch_buf: [2048]u8 = undefined;
+    var ch_len: u32 = 0;
+    var client = try startClient(&client_slots, &ch_buf, &ch_len);
+    defer client.deinit();
+    var server_slots: [16]level.Output = undefined;
+    var server: Server = .init(&server_slots);
+    defer server.deinit();
+    ch_buf[3] +%= 1;
+    for (0..2) |_| {
+        try testing.expectError(
+            error.UnexpectedMessage,
+            server.provideClientHello(.plaintext, ch_buf[0..ch_len], .aes_128_gcm_sha256),
+        );
+        try testing.expectEqual(Server.State.wait_client_hello, server.state());
+        try testing.expect(server.selectedSuite() == null);
+    }
+    ch_buf[3] -%= 1;
+    try server.provideClientHello(.plaintext, ch_buf[0..ch_len], .aes_128_gcm_sha256);
+    try testing.expectEqual(Server.State.wait_server_hello, server.state());
+}
+
+// RFC 8446 §4.1.4, §4.4.1 — rejected ClientHello2 leaves the isolated retry
+// payload active and does not absorb a partial message into the HRR transcript.
+test "handshake core phases: rejected server ClientHello2 is retry-safe" {
+    var keys: KeyPairs = try .init(.generate());
+    defer keys.secureZero();
+    var client_slots: [16]level.Output = undefined;
+    var client: Client = .init(&client_slots, testPolicy());
+    defer client.deinit();
+    var ch1_buf: [2048]u8 = undefined;
+    const ch1 = try client.startEncoded(&ch1_buf, .zero, keys, null, &.{}, &.{});
+    while (client.next()) |_| {}
+    var server_slots: [16]level.Output = undefined;
+    var server: Server = .init(&server_slots);
+    defer server.deinit();
+    var shares: [core.peer_share_storage_len]u8 = undefined;
+    server.useKeypairs(keys);
+    server.usePeerShareStorage(&shares);
+    try server.provideClientHello(.plaintext, ch1, .aes_128_gcm_sha256);
+    var hrr_buf: [256]u8 = undefined;
+    const hrr = try server.sendHelloRetryRequest(.secp256r1, &hrr_buf);
+    _ = try client.acceptHelloRetryRequest(.plaintext, hrr);
+    var ch2_buf: [2048]u8 = undefined;
+    const ch2 = try client.sendClientHello2(.secp256r1, .zero, keys, &ch2_buf);
+    ch2_buf[3] +%= 1;
+    for (0..2) |_| {
+        try testing.expectError(
+            error.UnexpectedMessage,
+            server.provideClientHello(.plaintext, ch2, .aes_128_gcm_sha256),
+        );
+        try testing.expectEqual(Server.State.wait_client_hello2, server.state());
+    }
+    ch2_buf[3] -%= 1;
+    try server.provideClientHello(.plaintext, ch2, .aes_128_gcm_sha256);
+    try testing.expectEqual(Server.State.wait_server_hello, server.state());
+    const parsed = try client_hello.parse(ch2, .{});
+    var sh_buf: [256]u8 = undefined;
+    const sh = try server.sendServerHello(.zero, parsed.legacy_session_id, &sh_buf);
+    try client.provide(.plaintext, sh);
+    try testing.expectEqualSlices(
+        u8,
+        client.handshakeSecrets().?.server[0..32],
+        server.handshakeSecrets().?.server[0..32],
+    );
+}
+
+// RFC 8446 §4.4.2 — a rejected client Certificate installs no leaf key and the
+// same server can subsequently accept the complete authentic client flight.
+test "handshake core phases: rejected server client Certificate is retry-safe" {
+    var client_slots: [16]level.Output = undefined;
+    var server_slots: [16]level.Output = undefined;
+    var pair = try serverPair(&client_slots, &server_slots, .client_auth);
+    defer pair.client.deinit();
+    defer pair.server.deinit();
+    var cert_buf: [2048]u8 = undefined;
+    const cert = try certificate.encode(&cert_buf, &.{}, &.{&fixtures.client_ecdsa_cert_der});
+    cert_buf[3] -%= 1;
+    for (0..2) |_| {
+        try testing.expectError(
+            error.InvalidHandshakeLength,
+            pair.server.provideClientFlight(.handshake, cert),
+        );
+        try expectServerPhaseRetrySafe(&pair.server, .wait_client_flight);
+    }
+    cert_buf[3] +%= 1;
+    try pair.server.provideClientFlight(.handshake, cert);
+    try testing.expectEqual(Server.State.wait_client_verify, pair.server.state());
+    var private_key = try signature.PrivateKey.fromP256Scalar(fixtures.client_ecdsa_scalar[0..32]);
+    defer private_key.deinit();
+    try completeClientAuth(&pair, &private_key, 1);
+}
+
+// RFC 8446 §4.4.3 — a bad client CertificateVerify leaves the retained leaf in
+// wait_client_verify; a later valid signature over the unchanged transcript wins.
+test "handshake core phases: rejected server client CertificateVerify is retry-safe" {
+    var client_slots: [16]level.Output = undefined;
+    var server_slots: [16]level.Output = undefined;
+    var pair = try serverPair(&client_slots, &server_slots, .client_auth);
+    defer pair.client.deinit();
+    defer pair.server.deinit();
+    var cert_buf: [2048]u8 = undefined;
+    const cert = try certificate.encode(&cert_buf, &.{}, &.{&fixtures.client_ecdsa_cert_der});
+    try pair.server.provideClientFlight(.handshake, cert);
+    var cv_buf: [128]u8 = undefined;
+    const cv = try certificate.encodeCertificateVerify(
+        &cv_buf,
+        .ecdsa_secp256r1_sha256,
+        &@as([64]u8, @splat(0)),
+    );
+    for (0..2) |_| {
+        try testing.expectError(
+            error.SignatureVerificationFailed,
+            pair.server.provideClientFlight(.handshake, cv),
+        );
+        try expectServerPhaseRetrySafe(&pair.server, .wait_client_verify);
+    }
+    var private_key = try signature.PrivateKey.fromP256Scalar(fixtures.client_ecdsa_scalar[0..32]);
+    defer private_key.deinit();
+    try completeClientAuth(&pair, &private_key, 1);
+}
+
+// RFC 8446 §4.5 — malformed EndOfEarlyData neither closes the accepted early
+// window nor advances the transcript to the client Finished phase.
+test "handshake core phases: rejected server EndOfEarlyData is retry-safe" {
+    var client_slots: [16]level.Output = undefined;
+    var server_slots: [16]level.Output = undefined;
+    var pair = try serverPair(&client_slots, &server_slots, .early_data);
+    defer pair.client.deinit();
+    defer pair.server.deinit();
+    const malformed = [_]u8{ @backingInt(handshake.Type.end_of_early_data), 0, 0, 1, 0 };
+    for (0..2) |_| {
+        try testing.expectError(
+            error.UnexpectedMessage,
+            pair.server.provideClientFlight(.early, &malformed),
+        );
+        try expectServerPhaseRetrySafe(&pair.server, .wait_client_flight);
+        try testing.expect(!pair.server.endOfEarlyDataReceived());
+    }
+    var out: [128]u8 = undefined;
+    const eoed = try pair.client.sendEndOfEarlyData(&out);
+    try pair.server.provideClientFlight(.early, eoed);
+    try testing.expect(pair.server.endOfEarlyDataReceived());
+    const fin = try pair.client.sendClientFinished(&out);
+    try pair.server.provideClientFlight(.handshake, fin);
+    try testing.expect(pair.server.isConnected());
+}
+
+// RFC 8446 §4.4.4 — a bad client Finished cannot consume application-level
+// transitions or resumption-secret derivation, and a valid retry still connects.
+test "handshake core phases: rejected server client Finished is retry-safe" {
+    var client_slots: [16]level.Output = undefined;
+    var server_slots: [16]level.Output = undefined;
+    var pair = try serverPair(&client_slots, &server_slots, .plain);
+    defer pair.client.deinit();
+    defer pair.server.deinit();
+    var bad: [36]u8 = @splat(0);
+    bad[0] = @backingInt(handshake.Type.finished);
+    bad[3] = 32;
+    for (0..2) |_| {
+        try testing.expectError(
+            error.InvalidVerifyData,
+            pair.server.provideClientFlight(.handshake, &bad),
+        );
+        try expectServerPhaseRetrySafe(&pair.server, .wait_client_flight);
+        try testing.expect(!pair.server.isConnected());
+    }
+    var out: [128]u8 = undefined;
+    const fin = try pair.client.sendClientFinished(&out);
+    try pair.server.provideClientFlight(.handshake, fin);
+    try testing.expect(pair.server.isConnected());
+}
+
+// RFC 8446 §4.4.2 — optional client authentication accepts an empty
+// Certificate, requires no CertificateVerify, and retains no leaf DER.
+test "handshake core phases: optional client authentication accepts no certificate" {
+    var client_slots: [16]level.Output = undefined;
+    var server_slots: [16]level.Output = undefined;
+    var pair = try serverPair(&client_slots, &server_slots, .optional_client_auth);
+    defer pair.client.deinit();
+    defer pair.server.deinit();
+    var out: [2048]u8 = undefined;
+    var messages: [3][]const u8 = undefined;
+    const count = try collectClientFlight(&pair.client, &out, &messages);
+    try testing.expectEqual(@as(u8, 2), count);
+    for (messages[0..count]) |message|
+        try pair.server.provideClientFlight(.handshake, message);
+    try testing.expect(pair.server.isConnected());
+    try testing.expect(pair.server.clientCertificateDer() == null);
 }
