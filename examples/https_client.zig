@@ -68,7 +68,7 @@ pub fn main(init: std.process.Init) !void {
 
     try tls.io.writeAll(io, stream, try hs.start(&out.buffer));
     hs.completeWrite();
-    print("[https]  ClientHello sent → state={s}\n", .{@tagName(hs.state)});
+    print("[https]  ClientHello sent → state={s}\n", .{@tagName(hs.state())});
 
     while (!hs.isConnected()) {
         const n = try tls.io.fill(io, stream, &rb);

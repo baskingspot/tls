@@ -31,6 +31,8 @@ const frame = @import("frame.zig");
 pub const max_out_len = frame.max_wire_record_len;
 pub const OutBuffer = frame.OutBuffer;
 const handshake = @import("handshake.zig");
+const handshake_core = @import("handshake_core.zig");
+const level = @import("level.zig");
 pub const HandshakeReader = handshake.Reader;
 pub const HandshakeType = handshake.Type;
 pub const KeyUpdateRequest = handshake.KeyUpdateRequest;
@@ -45,7 +47,6 @@ const max_post_handshake_new_session_tickets =
 const hkdf = @import("hkdf.zig");
 const PskKind = hkdf.PskKind;
 const handshake_key_pairs = @import("handshake_key_pairs.zig");
-const hybrid_kex = @import("hybrid_kex.zig");
 const traffic_secrets = @import("traffic_secrets.zig");
 const memx = @import("memx.zig");
 /// Named so a caller can spell the type its `Event.new_session_ticket` arm
@@ -74,6 +75,8 @@ const transcript_util = @import("transcript.zig");
 const wiremod = @import("wire.zig");
 const x25519 = @import("x25519.zig");
 const NamedGroup = @import("kex.zig").NamedGroup;
+
+const ClientHandshake = @This();
 
 /// Caller-owned resumption ticket material derived from a NewSessionTicket.
 /// The caller stores these and offers them later in a pre_shared_key
@@ -210,150 +213,6 @@ test "traffic secrets: retained only when requested" {
     try testing.expectEqualSlices(u8, client_bytes, store.client_handshake.?.bytes());
 }
 
-test "SessionTicket.secureZero erases identity, PSK, and metadata" {
-    var ticket: SessionTicket = .init(0x11111111, 0x22222222, .aes_256_gcm_sha384, 0x33333333);
-    ticket.identity.appendSliceAssumeCapacity(&(@as([256]u8, @splat(0xaa))));
-    ticket.psk.appendSliceAssumeCapacity(&(@as([48]u8, @splat(0xbb))));
-    ticket.secureZero();
-    try testing.expect(mem.allEqual(u8, mem.asBytes(&ticket), 0));
-}
-
-const ClientHandshake = @This();
-
-/// Upper bound on a leaf public key we retain across records. Covers RSA-4096
-/// (~525-byte DER) with margin; ECDSA P-256/P-384 are far smaller.
-const max_leaf_pub_key = 1024;
-const LeafPublicKeyBuffer = buffer.Array(u8, max_leaf_pub_key);
-const LegacySessionIdBuffer = buffer.Array(u8, 32);
-const OfferedSuitesBuffer = buffer.Array(CipherSuite, 8);
-// Upper bound on the number of signature schemes a peer may offer in a
-// CertificateRequest / ClientHello. OpenSSL s_server offers ~16+ schemes in
-// its CertificateRequest, so size generously above the backend's own
-// certificate_verify_schemes set. RFC 8446 §4.2.3 has no hard cap; this is a
-// defensive bound that maps overflow to HandshakeBufferTooShort rather than
-// silent truncation (which would make a valid scheme look unoffered).
-const OfferedSignatureSchemesBuffer = buffer.Array(SignatureScheme, 64);
-const SelectedAlpnBuffer = buffer.Array(u8, 255);
-const CertificateRequestContextBuffer = buffer.Array(u8, 255);
-const HandshakeBuffer = buffer.Slice(u8);
-
-/// Caller-owned client certificate chain and signer for client auth.
-/// Mirrors ServerHandshake.ServerCredentials. RFC 8446 §4.4.2, §4.4.3.
-const ClientCredentials = struct {
-    chain: CertificateChain,
-    signer: Signer,
-};
-
-/// Comfortable default for handshake-message reassembly across records, sized
-/// to hold the server's Certificate chain plus margin. Unlike the server's
-/// ClientHello bound this is a caller policy budget, not a protocol limit:
-/// raise it for unusually large chains, lower it for memory-tight clients.
-pub const recommended_handshake_storage = 4 * frame.max_plaintext_len;
-
-/// Caller-owned backing for handshake-message reassembly. Declare one as
-/// `.empty` and hand `&storage.buffer` to useHandshakeBuffer() (or pass it
-/// via `Config.reassembly`).
-pub const Storage = buffer.Array(u8, recommended_handshake_storage);
-
-/// This type owns the client keypairs.
-pub const KeyPairs = handshake_key_pairs.KeyPairs;
-
-pub const HybridPolicyError = capabilities.HybridPolicyError;
-
-pub const HybridPolicy = capabilities.HybridPolicy;
-
-// ast-grep-ignore: public-struct-field-default -- options bag: call sites override one knob
-pub const Config = struct {
-    pub const ValidationError = HybridPolicyError || error{MissingP384KeyPair};
-
-    /// Ephemeral keypairs used for offered ClientHello key_share entries.
-    /// X25519 and P-256 are present by default; P-384 is opt-in to avoid
-    /// unconditional extra scalar generation and ClientHello bloat.
-    keypairs: KeyPairs,
-    /// This ASCII name controls SNI and verification. A DNS name is checked
-    /// against DNS-ID SAN entries, and the caller supplies A-labels after IDNA
-    /// conversion. An IPv4 or IPv6 literal is checked against iPAddress SAN
-    /// entries instead (RFC 9525 §6.2.1) and is not sent as SNI, because
-    /// RFC 6066 §3 forbids an address in HostName. null disables both SNI and
-    /// hostname verification.
-    /// Caller-owned: like alpn_protocols, the slice must outlive the
-    /// handshake. (The C ABI copies the name into handle-owned storage; see
-    /// baskingspot_tls_client_init_insecure in include/baskingspot_tls.h.)
-    host_name: ?[]const u8,
-    /// Current time in seconds since the Unix epoch for certificate validity.
-    /// Required — callers that do not care must pass 0 explicitly.
-    now_sec: i64,
-    /// ClientHello random field (RFC 8446 §4.1.2). Stored and used by start().
-    random: Random,
-    /// Trust anchors for chain validation. null rejects the server Certificate
-    /// unless `insecure_no_chain_anchor` is set.
-    bundle: ?*const crypto.Certificate.Bundle = null,
-    /// Test/demo opt-out from trust-anchor verification. Production clients
-    /// should leave this false and provide `bundle`.
-    insecure_no_chain_anchor: bool = false,
-    /// ALPN protocols offered in ClientHello. Caller-owned; must live through
-    /// ClientHello2 because HelloRetryRequest reuses them.
-    alpn_protocols: AlpnProtocols = &.{},
-    /// RFC 10024 hybrid-group policy. Disabled by default so existing caller
-    /// buffer sizes and ClientHello shape remain unchanged.
-    hybrid: HybridPolicy = .empty,
-    /// Optional caller-owned storage for handshake-message reassembly. When
-    /// non-null, the engine reassembles flight messages that span records.
-    reassembly: ?[]u8 = null,
-    /// Extensions appended to the ClientHello, verbatim. tls frames them and
-    /// rejects a type it emits itself; the data is opaque. RFC 8446 §4.2.
-    extra_extensions: []const extension_type.ExtraExtension = &.{},
-    /// Extension types the server's EncryptedExtensions must carry. A missing
-    /// one fails the handshake with `error.MissingRequiredExtension` and
-    /// `missingExtension()` naming it.
-    required_extensions: []const u16 = &.{},
-    /// Caller storage for the extensions the server sent. Slices borrow the
-    /// handshake message and are valid until the next record is processed.
-    peer_extensions: ?*encrypted_extensions.ExtensionSink = null,
-    /// Optional caller-owned storage for the TLS 1.3 traffic secrets. When
-    /// non-null the engine keeps them for the connection's life and
-    /// `trafficSecrets()` returns them; when null they are derived, used, and
-    /// wiped exactly as before, and the accessor returns `error.NotRetained`.
-    /// Retention is opt-in because it lengthens the window in which keying
-    /// material sits in memory. RFC 8446 §7.1.
-    traffic_secrets: ?*traffic_secrets.TrafficSecrets = null,
-
-    /// Validate local hybrid policy before handshake construction or wire I/O.
-    pub fn validate(self: *const Config) ValidationError!void {
-        try validateHybridPolicy(self.hybrid, &self.keypairs);
-    }
-};
-
-pub const ConfigError = Config.ValidationError;
-
-test "HybridPolicy.validate rejects an initial share outside its group list" {
-    const policy: HybridPolicy = .{
-        .supported_groups = &.{.x25519_mlkem768},
-        .initial_key_share = .secp256r1_mlkem768,
-    };
-    try testing.expectError(error.InvalidHybridPolicy, policy.validate());
-}
-
-test "Config.validate reports unavailable groups and missing P-384 material" {
-    var keypairs: KeyPairs = try .init(.generate());
-    defer keypairs.secureZero();
-    const config: Config = .{
-        .keypairs = keypairs,
-        .host_name = null,
-        .now_sec = 0,
-        .random = .zero,
-        .hybrid = .{
-            .supported_groups = &.{.secp384r1_mlkem1024},
-            .initial_key_share = null,
-        },
-    };
-    if (capabilities.supportsHybridGroup(.client, .secp384r1_mlkem1024)) {
-        try testing.expectError(error.MissingP384KeyPair, config.validate());
-    } else {
-        try testing.expectError(error.HybridGroupUnavailable, config.validate());
-    }
-}
-
 test "start validates hybrid policy before key generation and output" {
     var keypairs: KeyPairs = try .init(.generate());
     defer keypairs.secureZero();
@@ -371,7 +230,7 @@ test "start validates hybrid policy before key generation and output" {
 
     var out: [max_out_len]u8 = @splat(0xaa);
     try testing.expectError(error.InvalidHybridPolicy, client.start(&out));
-    try testing.expect(client.kem_key == null);
+    try testing.expect(client.core.kem_key == null);
     try testing.expect(mem.allEqual(u8, &out, 0xaa));
 }
 
@@ -394,32 +253,87 @@ test "init refuses deferred X25519 or P-256 keypairs" {
     try requireDerivedKeyPairs(&eager);
 }
 
-const ServerFlightProgress = enum {
-    none,
-    certificate_verified,
-    certificate_verify_verified,
-    finished_verified,
+const Core = handshake_core.Client;
+const Suite = suite_state.Suite;
+const CoreError = handshake_core.Error;
+const Level = level.Level;
+const max_leaf_pub_key = 1024;
+const SelectedAlpnBuffer = buffer.Array(u8, 255);
+const HandshakeBuffer = buffer.Slice(u8);
+
+/// Caller-owned client certificate chain and signer for client authentication.
+pub const ClientCredentials = handshake_core.Credentials;
+
+/// Comfortable default for handshake-message reassembly across records.
+pub const recommended_handshake_storage = 4 * frame.max_plaintext_len;
+pub const Storage = buffer.Array(u8, recommended_handshake_storage);
+pub const KeyPairs = handshake_key_pairs.KeyPairs;
+pub const HybridPolicyError = capabilities.HybridPolicyError;
+pub const HybridPolicy = capabilities.HybridPolicy;
+
+// ast-grep-ignore: public-struct-field-default -- options bag: call sites override one knob
+pub const Config = struct {
+    pub const ValidationError = HybridPolicyError || error{MissingP384KeyPair};
+
+    /// Fresh ephemeral shares for ClientHello and any hybrid retry.
+    keypairs: KeyPairs,
+    /// One source for SNI and the certificate reference identity.
+    host_name: ?[]const u8,
+    /// Unix time used for certificate validity checks.
+    now_sec: i64,
+    /// ClientHello random supplied by the caller.
+    random: Random,
+    bundle: ?*const crypto.Certificate.Bundle = null,
+    insecure_no_chain_anchor: bool = false,
+    /// Caller-owned ALPN names, retained through a possible retry.
+    alpn_protocols: AlpnProtocols = &.{},
+    hybrid: HybridPolicy = .empty,
+    /// Caller-owned storage for handshake messages spanning records.
+    reassembly: ?[]u8 = null,
+    /// Optional retention of the verified peer chain, leaf first.
+    peer_cert_buffer: ?[]u8 = null,
+    /// Chain and signer used only when the server requests client authentication.
+    credentials: ?ClientCredentials = null,
+    extra_extensions: []const extension_type.ExtraExtension = &.{},
+    required_extensions: []const u16 = &.{},
+    peer_extensions: ?*encrypted_extensions.ExtensionSink = null,
+    traffic_secrets: ?*traffic_secrets.TrafficSecrets = null,
+
+    pub fn validate(self: *const Config) ValidationError!void {
+        try validateHybridPolicy(self.hybrid, &self.keypairs);
+    }
 };
 
-/// The handshake-traffic RecordLayers derived once the key exchange completes.
-/// `rx` decrypts the server's flight (server handshake traffic secret);
-/// `tx` encrypts our Finished (client handshake traffic secret).
-const HandshakeKeys = struct {
-    rx: RecordLayer,
-    tx: RecordLayer,
+pub const ConfigError = Config.ValidationError;
 
-    /// Application-traffic RecordLayers plus the encoded client Finished
-    /// plaintext (a slice into the caller's buffer).
-    const WithFinished = struct {
-        finished: []const u8,
-        rx: RecordLayer,
-        tx: RecordLayer,
+/// A resumption ticket or an externally provisioned PSK. The tag replaces the
+/// former early-data boolean and makes the two binder labels unambiguous.
+pub const PskStart = union(enum) {
+    // ast-grep-ignore: public-struct-field-default -- early data is an opt-in resumption option.
+    pub const Resumption = struct {
+        ticket: *const SessionTicket,
+        /// Early data remains opt-in even when the ticket permits it.
+        early_data: client_hello.EarlyDataOffer = .none,
     };
+    pub const External = struct {
+        identity: []const u8,
+        /// RFC 9257 §6 requires at least 128 bits.
+        psk: []const u8,
+        /// The suite provisions the binder hash.
+        cipher_suite: CipherSuite,
+    };
+
+    resumption: Resumption,
+    external: External,
 };
 
-/// RFC 8446 Appendix A.1 — client state machine, trimmed to the flows we
-/// support (full 1-RTT handshake, no PSK, no client credentials). HRR is
-/// handled inline in wait_sh without a separate state.
+/// Buffers whose addresses are stable only after an enclosing wrapper is pinned.
+pub const StorageBinding = struct {
+    reassembly: ?[]u8 = null,
+    peer_certificate: ?[]u8 = null,
+};
+
+/// Record-adapter view of the core's phase-tagged client state.
 pub const State = enum {
     start,
     wait_sh,
@@ -428,348 +342,30 @@ pub const State = enum {
     wait_cert,
     wait_cv,
     wait_finished,
-    /// Server flight verified; client must send its Finished next.
     send_finished,
     connected,
 };
 
-// The suite type is shared with the server: one definition of the transcript
-// and key schedule, in `suite_state.zig`. Client-only operations are free
-// functions over it below.
-const Suite = suite_state.Suite;
-
-/// RFC 8446 §4.4.3 — verify the CertificateVerify signature against the
-/// leaf public key (extracted earlier from the Certificate message) and the
-/// transcript through Certificate (snapshotted here, before CV is
-/// absorbed). The digest stays inside the arm.
-fn verifyCertificate(
-    suite: *const Suite,
-    cv_msg: []const u8,
-    pub_key: []const u8,
-    offered_schemes: []const SignatureScheme,
-) certificate.VerifyError!void {
-    switch (suite.*) {
-        .buffering => unreachable,
-        inline .sha256, .sha384 => |*s| {
-            const th = s.transcript.peek();
-            try certificate.verifyCertificateVerify(
-                .server,
-                cv_msg,
-                pub_key,
-                &th,
-                offered_schemes,
-            );
-        },
-    }
-}
-
-/// RFC 8446 §4.4.4 — verify the server's Finished MAC. Snapshots the
-/// transcript through CertificateVerify (the state before Finished is
-/// absorbed) and checks the MAC with the retained server finished key.
-fn verifyServerFinished(
-    suite: *const Suite,
-    finished_msg: []const u8,
-) finished.VerifyError!void {
-    switch (suite.*) {
-        .buffering => unreachable,
-        inline .sha256, .sha384 => |*s| {
-            const th = s.transcript.peek();
-            try finished.verify(
-                @TypeOf(s.transcript),
-                finished_msg,
-                &s.server_finished_key.data,
-                &th,
-            );
-        },
-    }
-}
-
-fn writeTranscriptHash(suite: *const Suite, out: *[48]u8) u8 {
-    switch (suite.*) {
-        .buffering => unreachable,
-        inline .sha256, .sha384 => |*s| {
-            const th = s.transcript.peek();
-            @memcpy(out[0..th.len], th[0..]);
-            return th.len;
-        },
-    }
-}
-
-/// RFC 8446 §4.4.4, §7.1 — encode the client Finished and derive the
-/// application-traffic RecordLayers. Client authentication splits the two
-/// transcript contexts: Finished covers any client Certificate/Verify,
-/// while application secrets are still derived through the server Finished.
-/// The plaintext Finished is written to `out`; rx/tx are application-keyed.
-fn finishHandshake(
-    suite: *Suite,
-    out: []u8,
-    app_transcript_hash: []const u8,
-    capture: ?*traffic_secrets.TrafficSecrets,
-) (error{BufferTooShort} || aead.Error)!HandshakeKeys.WithFinished {
-    switch (suite.*) {
-        .buffering => unreachable,
-        inline .sha256, .sha384 => |*s| {
-            const H = @TypeOf(s.*).Hkdf;
-            const th = s.transcript.peek();
-            const fin = try finished.encode(
-                @TypeOf(s.transcript),
-                out,
-                &s.client_finished_key.data,
-                &th,
-            );
-
-            assert(app_transcript_hash.len == H.prk_len);
-            var app_th: H.TranscriptHash = undefined;
-            @memcpy(app_th.data[0..], app_transcript_hash);
-
-            var master = H.masterSecret(s.handshake_secret);
-            defer master.secureZero();
-            var master_key: H.Keyed = .init(&master.data);
-            defer master_key.secureZero();
-            s.client_app_secret = H.deriveSecretKeyed(&master_key, "c ap traffic", &app_th);
-            s.server_app_secret = H.deriveSecretKeyed(&master_key, "s ap traffic", &app_th);
-            if (capture) |keep| {
-                keep.setClientApplication(s.client_app_secret.data[0..H.prk_len]);
-                keep.setServerApplication(s.server_app_secret.data[0..H.prk_len]);
-            }
-
-            s.transcript.update(fin); // client Finished now part of the transcript
-
-            // RFC 8446 §7.5 — resumption_master_secret over the transcript
-            // through the client Finished. Derived before
-            // forgetHandshakeSecrets wipes the handshake_secret (which feeds
-            // the master secret).
-            const res_th: H.TranscriptHash = .init(s.transcript.peek());
-            s.resumption_master = H.deriveSecretKeyed(&master_key, "res master", &res_th);
-            s.resumption_master_valid = true;
-
-            var tx = try H.makeRecordLayer(s.aead, s.client_app_secret);
-            errdefer tx.deinit();
-            const rx = try H.makeRecordLayer(s.aead, s.server_app_secret);
-            s.forgetHandshakeSecrets();
-
-            return .{
-                .finished = fin,
-                .tx = tx,
-                .rx = rx,
-            };
-        },
-    }
-}
-
-/// RFC 8446 §7.2 — ratchet our sending (client) application key and return
-/// the fresh RecordLayer (sequence number reset to 0).
-pub fn ratchetClientKey(self: *Suite) aead.Error!RecordLayer {
-    switch (self.*) {
-        .buffering => unreachable,
-        inline .sha256, .sha384 => |*s| return s.ratchetClientKey(),
-    }
-}
-
-/// RFC 8446 §7.2 — ratchet the peer's sending (server) application key and
-/// return the fresh RecordLayer (sequence number reset to 0).
-pub fn ratchetServerKey(self: *Suite) aead.Error!RecordLayer {
-    switch (self.*) {
-        .buffering => unreachable,
-        inline .sha256, .sha384 => |*s| return s.ratchetServerKey(),
-    }
-}
-
-/// RFC 8446 §7.1 — mix the DHE shared secret into the key schedule and
-/// derive the handshake-traffic keys. Call once, after the transcript has
-/// absorbed ClientHello and ServerHello.
-///
-/// Snapshots the transcript at the ServerHello point and derives every
-/// secret rooted there — traffic keys and both finished keys — because the
-/// running hash moves on and cannot be rewound. The handshake secret and
-/// finished keys are retained in the arm; the RecordLayers are returned.
-fn deriveHandshakeKeys(
-    suite: *Suite,
-    dhe: []const u8,
-    psk: ?[]const u8,
-    capture: ?*traffic_secrets.TrafficSecrets,
-) aead.Error!HandshakeKeys {
-    switch (suite.*) {
-        .buffering => unreachable,
-        inline .sha256, .sha384 => |*s| {
-            const H = @TypeOf(s.*).Hkdf;
-            s.handshake_secret = H.handshakeSecretFor(psk, dhe);
-
-            const th: H.TranscriptHash = .init(s.transcript.peek());
-            var handshake_key: H.Keyed = .init(&s.handshake_secret.data);
-            defer handshake_key.secureZero();
-            var client_secret = H.deriveSecretKeyed(&handshake_key, "c hs traffic", &th);
-            defer client_secret.secureZero();
-            var server_secret = H.deriveSecretKeyed(&handshake_key, "s hs traffic", &th);
-            defer server_secret.secureZero();
-            if (capture) |keep| keep.setHandshake(
-                client_secret.data[0..H.prk_len],
-                server_secret.data[0..H.prk_len],
-            );
-
-            var rx = try H.makeRecordLayerAndFinishedKey(
-                s.aead,
-                server_secret,
-                &s.server_finished_key,
-            );
-            errdefer rx.deinit();
-            const tx = try H.makeRecordLayerAndFinishedKey(
-                s.aead,
-                client_secret,
-                &s.client_finished_key,
-            );
-
-            return .{ .rx = rx, .tx = tx };
-        },
-    }
-}
-
-state: State,
-suite: Suite,
-/// Ephemeral keypairs for the offered key shares.
-keypairs: KeyPairs,
-/// ClientHello random (RFC 8446 §4.1.2), stored from Config for start().
+core: Core,
 random: Random,
-/// Handshake-traffic RecordLayers, installed by processServerHello.
 rx: RecordLayer,
 tx: RecordLayer,
-/// Set when a method hands the caller bytes that MUST be written to the
-/// transport (Finished, KeyUpdate response, application data). Blocks further
-/// engine calls until completeWrite() acknowledges the write — so a dropped
-/// write can't silently desync the connection.
-pending_write: PendingWrite,
-/// Certificate validation policy, applied during the server flight. Set a trust
-/// bundle or the explicit insecure_no_chain_anchor test/demo opt-in before
-/// processing the server Certificate.
-policy: certificate.Policy,
-/// Leaf public key extracted from the Certificate message, copied here so it
-/// survives until CertificateVerify (which may arrive in a later record —
-/// openssl sends each flight message in its own record). Sized for RSA-4096.
-leaf_pub_key: LeafPublicKeyBuffer,
-/// Optional caller-owned storage for a handshake message that spans encrypted
-/// records. Empty means spanning messages are rejected with UnexpectedEof.
-handshake_buf: HandshakeBuffer,
-/// Caller-owned storage retaining the verified server Certificate message.
-/// Empty disables peer-chain introspection.
-peer_certificate: HandshakeBuffer,
-/// DER views into `peer_certificate`, leaf first.
-peer_chain: buffer.Array([]const u8, 8),
-/// Consecutive KeyUpdates seen with no intervening application data.
-post_handshake_key_update_count: u8,
-/// Consecutive NewSessionTickets seen with no intervening application data.
-post_handshake_new_session_ticket_count: u8,
-/// An inbound KeyUpdate request must be answered before kTLS handoff.
-key_update_obligation: handshake.KeyUpdateObligation,
-/// Most recent non-close_notify peer alert (RFC 8446 §6.2); close_notify (§6.1)
-/// never sets it.
-last_peer_alert: ?alert.Alert,
-/// Ordered verification progress through the server flight. Finished emission
-/// requires Certificate, CertificateVerify, and Finished to verify in sequence.
-server_flight_progress: ServerFlightProgress,
-/// ClientHello legacy_session_id expected back in ServerHello.
-legacy_session_id: LegacySessionIdBuffer,
-/// Recognized cipher suites offered in ClientHello.
-offered_suites: OfferedSuitesBuffer,
-/// Recognized signature schemes offered in ClientHello.signature_algorithms.
-offered_signature_schemes: OfferedSignatureSchemesBuffer,
-/// Effective certificate signature schemes offered in ClientHello:
-/// `signature_algorithms_cert` when present, else `signature_algorithms`.
-offered_cert_signature_schemes: signature.OfferedCertificateSchemes,
-/// Offered ClientHello extensions tracked for validating server responses.
-offered_extensions: OfferedExtensions,
-offered_groups: client_hello.SupportedGroups,
-/// Groups that had KeyShareEntry values in ClientHello1. HRR selected_group
-/// must not be one of these groups. RFC 8446 §4.2.8.
-offered_key_shares: client_hello.SupportedGroups,
-/// ALPN protocols offered in ClientHello. Caller-owned, must live until start().
-alpn_protocols: AlpnProtocols,
-selected_alpn: SelectedAlpnBuffer,
-/// CertificateRequest context echoed in the client Certificate when the server
-/// asks for client authentication. Empty context is valid, so the bool carries
-/// presence separately.
-certificate_request_context: CertificateRequestContextBuffer,
-/// Signature schemes the server offered in CertificateRequest, captured so
-/// the client CertificateVerify scheme can be checked against them at
-/// clientFinished time (RFC 8446 §4.4.3: the scheme MUST be one the server
-/// offered). Slices into the record buffer would not survive across records.
-offered_cr_signature_schemes: OfferedSignatureSchemesBuffer,
-received_certificate_request: bool,
-/// Caller-owned client certificate chain + signer for client authentication.
-/// null sends an empty Certificate when the server sends CertificateRequest
-/// (existing behavior). When set, the client emits a real Certificate chain
-/// and a CertificateVerify signed with the client private key before Finished.
-/// RFC 8446 §4.4.2, §4.4.3. Caller-owned: tls stores references and does not
-/// copy; the chain and signer must outlive the handshake.
-client_credentials: ?ClientCredentials,
-/// PSK offered through startWithPsk or startWithExternalPsk (RFC 8446
-/// §4.2.11), retained so processServerHello can use it as the early secret
-/// when the server selects it. The caller's PSK and identity bytes must
-/// outlive the handshake.
-offered_psk: ?[]const u8,
-offered_psk_identity: ?[]const u8,
-/// Exact value encoded in ClientHello1 and retained for a possible retry.
-offered_psk_obfuscated_ticket_age: u32,
-offered_psk_cipher_suite: CipherSuite,
-/// Binder label provisioned with the PSK. RFC 8446 §7.1.
-offered_psk_kind: PskKind,
-/// ALPN protocol of the session that issued a resumption ticket (RFC 8446
-/// §4.2.10). Empty for an external PSK or a session that negotiated no ALPN.
-offered_psk_alpn: []const u8,
-/// Whether the server selected our offered PSK (RFC 8446 §4.2.11). Set in
-/// processServerHello from ServerHello `pre_shared_key.selected_identity`.
-/// The PSK fast-path (bare Finished after EncryptedExtensions, no
-/// Certificate/CertificateVerify) is only legal when the server actually
-/// selected the PSK — gating on `offered_psk` alone is an authentication
-/// bypass, since a client that offered a ticket but the server declined it
-/// gets pure-DHE keys and must receive a full authenticated flight.
-server_selected_psk: bool,
-/// Early traffic (0-RTT) RecordLayer for sending data before the server
-/// Finished, derived from the PSK early secret + the ClientHello transcript.
-/// null when 0-RTT is not offered. RFC 8446 §4.2.10, §7.1.
 early_tx: ?RecordLayer,
-/// RFC 8446 §4.2.10, §4.5 — set from the EncryptedExtensions early_data
-/// extension. When true, the client MUST send EndOfEarlyData (under the
-/// early traffic key) after the server Finished and before its own Finished.
-/// When false (server declined), the client MUST NOT send EndOfEarlyData and
-/// clears early_tx.
-server_accepted_early_data: bool,
-/// RFC 10024 hybrid-group policy copied from Config.
-hybrid: HybridPolicy,
-/// Pure ML-KEM backend handle plus the selected RFC 10024 hybrid group. The
-/// ECDHE scalar remains in keypairs; tls owns the component ordering.
-kem_key: ?hybrid_kex.ClientKeyPair,
-/// The cipher suite field is needed to pick the right HKDF hash for the early
-/// secret; it must match the negotiated suite for resumption.
-/// Transcript hash through the server Finished. Client-auth messages are sent
-/// after that point, but application traffic secrets are still derived here.
-server_finished_hash: [48]u8,
-server_finished_hash_len: u8,
-/// The named group selected by HelloRetryRequest, or null if no HRR was
-/// received. Set during HRR processing; the real ServerHello must use the
-/// same group. RFC 8446 §4.1.4.
-retry_selected_group: ?NamedGroup,
-/// Caller storage for retained traffic secrets, or null when not requested.
-traffic_secret_storage: ?*traffic_secrets.TrafficSecrets,
-/// Extensions this client offers and requires, plus where the server's land.
-extra_extensions: []const extension_type.ExtraExtension,
-required_extensions: []const u16,
+pending_write: PendingWrite,
+/// Public for advanced leaf-policy overrides; copied into the core per input.
+policy: certificate.Policy,
+handshake_buf: HandshakeBuffer,
+peer_certificate: HandshakeBuffer,
+peer_chain: buffer.Array([]const u8, 8),
+selected_alpn: SelectedAlpnBuffer,
 peer_extensions: ?*encrypted_extensions.ExtensionSink,
-/// The required extension the server omitted, or 0. Set before
-/// `error.MissingRequiredExtension` is returned.
-missing_extension: u16,
+key_update_obligation: handshake.KeyUpdateObligation,
 
-/// A client sends its shares in the first flight: nothing to defer. A
-/// deferred key would go out as an all-zero X25519 or P-256 share.
 fn requireDerivedKeyPairs(keypairs: *const KeyPairs) error{DeferredKeyPair}!void {
     if (!keypairs.derived.eql(.full)) return error.DeferredKeyPair;
 }
 
-/// Start a client handshake from a Config. The Config's `host_name` is the
-/// single source for SNI and certificate validation; `now_sec` is required.
-/// `policy` remains public for advanced overrides (e.g. leaf_usage) after init.
 pub fn init(config: Config) ClientHandshake {
-    // The check must survive ReleaseFast: a caller bug, not a runtime
-    // condition.
     requireDerivedKeyPairs(&config.keypairs) catch
         @panic("ClientHandshake.init: deferred keypair (server-only constructor)");
     var policy: certificate.Policy = .init;
@@ -777,57 +373,29 @@ pub fn init(config: Config) ClientHandshake {
     policy.insecure_no_chain_anchor = config.insecure_no_chain_anchor;
     policy.now_sec = config.now_sec;
     policy.host_name = config.host_name;
+    var core: Core = .init(&.{}, policy);
+    core.keypairs = config.keypairs;
+    core.alpn = config.alpn_protocols;
+    core.hybrid = config.hybrid;
+    core.credentials = config.credentials;
+    core.allowed_extensions = config.extra_extensions;
+    core.required_extensions = config.required_extensions;
+    core.traffic_secret_storage = config.traffic_secrets;
+    if (config.peer_extensions) |sink| core.extension_sink = sink.*;
     return .{
-        .state = .start,
-        // Hash unknown until ServerHello: run both candidate transcripts.
-        .suite = .init(),
-        .keypairs = config.keypairs,
+        .core = core,
         .random = config.random,
         .rx = undefined,
         .tx = undefined,
+        .early_tx = null,
         .pending_write = .idle,
         .policy = policy,
-        .leaf_pub_key = .empty,
         .handshake_buf = if (config.reassembly) |buf| .init(buf) else .empty,
-        .peer_certificate = .empty,
+        .peer_certificate = if (config.peer_cert_buffer) |buf| .init(buf) else .empty,
         .peer_chain = .empty,
-        .post_handshake_key_update_count = 0,
-        .post_handshake_new_session_ticket_count = 0,
-        .key_update_obligation = .none,
-        .last_peer_alert = null,
-        .server_flight_progress = .none,
-        .legacy_session_id = .empty,
-        .offered_suites = .empty,
-        .offered_signature_schemes = .empty,
-        .offered_cert_signature_schemes = .empty,
-        .offered_extensions = .empty,
-        .offered_groups = .empty,
-        .offered_key_shares = .empty,
-        .alpn_protocols = config.alpn_protocols,
         .selected_alpn = .empty,
-        .certificate_request_context = .empty,
-        .offered_cr_signature_schemes = .empty,
-        .received_certificate_request = false,
-        .client_credentials = null,
-        .offered_psk = null,
-        .offered_psk_identity = null,
-        .offered_psk_obfuscated_ticket_age = 0,
-        .offered_psk_cipher_suite = .aes_128_gcm_sha256,
-        .offered_psk_kind = .resumption,
-        .offered_psk_alpn = "",
-        .server_selected_psk = false,
-        .early_tx = null,
-        .server_accepted_early_data = false,
-        .hybrid = config.hybrid,
-        .kem_key = null,
-        .server_finished_hash = @splat(0),
-        .server_finished_hash_len = 0,
-        .retry_selected_group = null,
-        .traffic_secret_storage = config.traffic_secrets,
-        .extra_extensions = config.extra_extensions,
-        .required_extensions = config.required_extensions,
         .peer_extensions = config.peer_extensions,
-        .missing_extension = 0,
+        .key_update_obligation = .none,
     };
 }
 
@@ -837,493 +405,361 @@ fn validateHybridPolicy(policy: HybridPolicy, keypairs: *const KeyPairs) ConfigE
         return error.MissingP384KeyPair;
 }
 
-/// Release backend handles and zero every secret this engine owns inline.
-///
-/// Does NOT touch caller-owned storage. The reassembly buffer from
-/// `useHandshakeBuffer`, the retention buffer from `usePeerCertificateBuffer`,
-/// and the `RecordBuffer` storage are lent to the engine, so zeroing them is
-/// the caller's call at the point they are declared. `self.* = undefined` is
-/// not a wipe either: it is a no-op in ReleaseFast, which is why the secrets
-/// below are cleared explicitly with volatile stores. See #81.
+/// Bind storage only after a self-referential wrapper reaches its final address.
+pub fn bindStorage(self: *ClientHandshake, storage: StorageBinding) void {
+    if (storage.reassembly) |buf| {
+        assert(self.handshake_buf.len == 0);
+        self.handshake_buf = .init(buf);
+    }
+    if (storage.peer_certificate) |buf| {
+        assert(self.state() == .start);
+        assert(self.peer_certificate.buffer.len == 0);
+        self.peer_certificate = .init(buf);
+    }
+}
+
 pub fn deinit(self: *ClientHandshake) void {
-    switch (self.state) {
-        .wait_ee,
-        .wait_cert_or_cr,
-        .wait_cert,
-        .wait_cv,
-        .wait_finished,
-        .send_finished,
-        .connected,
-        => {
+    const old_state = self.state();
+    switch (old_state) {
+        .start, .wait_sh => {},
+        else => {
             self.rx.deinit();
             self.tx.deinit();
         },
-        .start, .wait_sh => {},
     }
-    // Early traffic keys precede ServerHello and survive an aborted wait_sh.
-    if (self.early_tx) |*early_tx| early_tx.deinit();
-    if (self.kem_key) |*key| key.deinit();
-    self.suite.secureZero();
-    self.keypairs.secureZero();
+    if (self.early_tx) |*early| early.deinit();
+    self.core.deinit();
     self.* = undefined;
 }
 
-/// Acknowledge that the bytes from the last engine call were written to the
-/// transport, clearing the pending-write block. Call after writing any
-/// `.write` event or send-method result.
 pub fn completeWrite(self: *ClientHandshake) void {
     self.pending_write.clear();
 }
 
-/// Most recent non-close_notify peer alert (RFC 8446 §6.2), or null if none.
-/// A later peer alert replaces an earlier one; close_notify (§6.1) and
-/// malformed records leave it unchanged. If another task owns RX through
-/// `receiveRecord`, read this only after that task joins.
+pub fn state(self: *const ClientHandshake) State {
+    return switch (self.core.state()) {
+        .start => .start,
+        .wait_server_hello, .server_hello_done, .wait_client_hello2 => .wait_sh,
+        .wait_encrypted_extensions => .wait_ee,
+        .wait_certificate => if (self.core.phase.wait_certificate.certificate_request == null)
+            .wait_cert_or_cr
+        else
+            .wait_cert,
+        .wait_certificate_verify => .wait_cv,
+        .wait_finished => .wait_finished,
+        .server_finished_verified => .send_finished,
+        .connected => .connected,
+    };
+}
+
+pub fn isConnected(self: *const ClientHandshake) bool {
+    return self.core.isConnected();
+}
+
+pub fn hasPendingWrite(self: *const ClientHandshake) bool {
+    return self.pending_write.isPending();
+}
+
+pub fn hasPendingKeyUpdateResponse(self: *const ClientHandshake) bool {
+    return self.key_update_obligation == .response_owed;
+}
+
 pub fn lastPeerAlert(self: *const ClientHandshake) ?alert.Alert {
-    return self.last_peer_alert;
+    return self.core.lastAlert();
 }
 
-pub const StartError = error{
-    BufferTooShort,
-    InvalidServerName,
-    ServerNameTooLong,
-    IdentityTooLong,
-    EmptyIdentity,
-    PskTooShort,
-    InvalidBinderLength,
-    ClientHelloTooLarge,
-} || AlpnError || aead.Error || hybrid_kex.Error || ConfigError ||
-    extension_type.ExtraExtensionError;
-
-/// Provide caller-owned storage for reassembling handshake messages that span
-/// encrypted records (large certificate chains, fragmented flights). Without
-/// this, a spanning message is rejected with UnexpectedEof. The storage must
-/// live at least until the handshake completes.
-///
-/// The caller owns clearing it. Reassembled handshake plaintext stays in this
-/// buffer after `deinit`, which never writes to memory it was lent; zero it
-/// where it is declared if that matters to you. See #81.
-pub fn useHandshakeBuffer(self: *ClientHandshake, storage: []u8) void {
-    assert(self.handshake_buf.len == 0);
-    self.handshake_buf = .init(storage);
-}
-
-/// Retain the verified server certificate chain for connection introspection.
-/// The caller owns `storage`, which must outlive the handshake and any returned
-/// peer-certificate slices.
-///
-/// The caller also owns clearing it. The retained DER stays in this buffer
-/// after `deinit`, which never writes to memory it was lent. Certificates are
-/// public data, so this is hygiene rather than disclosure — but do not read
-/// `deinit` as having handled it. See #81.
-/// Provide caller-owned storage for the traffic secrets. Equivalent to setting
-/// `Config.traffic_secrets` at construction. The caller owns clearing it: the
-/// engine writes the secrets there and never wipes lent memory on teardown.
-pub fn useTrafficSecretStorage(
-    self: *ClientHandshake,
-    storage: *traffic_secrets.TrafficSecrets,
-) void {
-    assert(self.state == .start);
-    storage.* = .init();
-    self.traffic_secret_storage = storage;
-}
-
-/// The retained traffic secrets, or `error.NotRetained` when the caller did not
-/// ask for them. Never returns zeros: an absent request is an error, not an
-/// empty answer. Fields are null until the handshake derives them.
 pub fn trafficSecrets(
     self: *const ClientHandshake,
 ) error{NotRetained}!*const traffic_secrets.TrafficSecrets {
-    return self.traffic_secret_storage orelse error.NotRetained;
+    return self.core.trafficSecrets();
 }
 
-/// The required extension the server omitted, or 0. Meaningful only after
-/// `error.MissingRequiredExtension`.
 pub fn missingExtension(self: *const ClientHandshake) u16 {
-    return self.missing_extension;
+    return self.core.missingExtension();
 }
 
-pub fn usePeerCertificateBuffer(self: *ClientHandshake, storage: []u8) void {
-    assert(self.state == .start);
-    assert(self.peer_certificate.buffer.len == 0);
-    self.peer_certificate = .init(storage);
-}
-
-/// Return the verified server certificate chain, leaf first. The DER slices
-/// are valid until deinit. Empty means no retention buffer was configured.
 pub fn peerCertificateChain(self: *const ClientHandshake) []const []const u8 {
-    if (self.state != .connected) return &.{};
+    if (!self.isConnected()) return &.{};
     return self.peer_chain.constSlice();
 }
 
-/// Offer ALPN protocols in ClientHello. Each protocol must be 1..255 bytes.
-/// The slice is caller-owned and only needs to live until start() encodes it.
-pub fn offerAlpn(self: *ClientHandshake, protocols: AlpnProtocols) void {
-    assert(self.state == .start);
-    self.alpn_protocols = protocols;
-}
-
-/// The ALPN protocol selected by the server, if any. Stable after the
-/// EncryptedExtensions message is processed.
 pub fn selectedAlpnProtocol(self: *const ClientHandshake) ?[]const u8 {
     if (self.selected_alpn.len == 0) return null;
     return self.selected_alpn.constSlice();
 }
 
-/// Return the cipher suite selected in ServerHello. Valid after ServerHello.
 pub fn cipherSuite(self: *const ClientHandshake) CipherSuite {
-    assert(self.state != .start);
-    assert(self.state != .wait_sh);
-    return switch (self.suite) {
-        .buffering => unreachable,
-        .sha256 => |s| s.aead,
-        .sha384 => |s| s.aead,
-    };
+    assert(self.state() != .start);
+    assert(self.state() != .wait_sh);
+    return self.core.selectedSuite().?;
 }
 
-/// Store caller-owned client certificate credentials for client authentication.
-/// `certs_der` is a list of DER certificates (leaf first) and `signer` signs
-/// the client CertificateVerify. Both must outlive the handshake; tls stores
-/// references and does not copy. Call before start(). RFC 8446 §4.4.2, §4.4.3.
-pub fn setCredentials(self: *ClientHandshake, certs_der: []const []const u8, signer: Signer) void {
-    self.setCertificateChain(.init(certs_der), signer);
-}
+pub const StartError = CoreError;
+pub const ServerHelloError = CoreError;
+pub const HelloRetryRequestError = CoreError;
+pub const FlightError = CoreError;
 
-/// Store a caller-owned certificate chain + signer for client auth. See
-/// setCredentials for lifetime requirements.
-pub fn setCertificateChain(self: *ClientHandshake, chain: CertificateChain, signer: Signer) void {
-    assert(self.state == .start);
-    self.client_credentials = .{ .chain = chain, .signer = signer };
-}
-
-/// The `server_name` value to put in a ClientHello, or null for none.
-///
-/// `host_name` is also the certificate reference identity, and an address
-/// literal is a legitimate one (RFC 9525 §6.2.1). It is not a legitimate
-/// HostName, though: RFC 6066 §3 forbids a literal IPv4 or IPv6 address in the
-/// server_name extension. So an address-literal host verifies against
-/// `iPAddress` SANs and sends no SNI, which is what every other TLS stack does.
 fn sniName(self: *const ClientHandshake) ?[]const u8 {
     const host_name = self.policy.host_name orelse return null;
     if (Certificate.Parsed.isAddressLiteral(host_name)) return null;
     return host_name;
 }
 
-/// ClientHello params for this handshake's first flight, given the RFC 10024
-/// share the caller resolved. Both the plain and the PSK encoder read it, so
-/// the two flights cannot drift apart.
-fn clientHelloParams(
-    self: *const ClientHandshake,
-    hybrid_share: ?client_hello.KemShare,
-) client_hello.EncodeParams {
-    return .{
-        .random = self.random,
-        .public_key = self.keypairs.x25519.public_key,
-        .public_key_p256 = self.keypairs.p256.public_key,
-        .public_key_p384 = if (self.keypairs.p384) |keypair| keypair.public_key else null,
-        .server_name = self.sniName(),
-        .alpn_protocols = self.alpn_protocols,
-        .hybrid_groups = self.hybrid.supported_groups,
-        .hybrid_share = hybrid_share,
-        .extra_extensions = self.extra_extensions,
-    };
+fn discardCoreOutputs(self: *ClientHandshake) void {
+    while (self.core.next()) |_| {}
+    self.core.queue = .init(&.{});
 }
 
-/// Begin the handshake: encode a ClientHello using the Config's `host_name`
-/// (for SNI) and `random`, frame it as a plaintext record into `out`, absorb
-/// it into the transcript, and advance start -> wait_sh. Returns the wire-ready
-/// record to send (then completeWrite() once sent). RFC 8446 §4.1.2, §5.1.
-pub fn start(self: *ClientHandshake, out: []u8) StartError![]const u8 {
-    assert(self.state == .start);
-    if (out.len < frame.header_len) return error.BufferTooShort;
-
-    // RFC 10024 §4.1 — a requested hybrid share either succeeds or start()
-    // reports the provider/configuration error. Never silently emit a
-    // classical-only ClientHello after explicit PQ intent.
-    try validateHybridPolicy(self.hybrid, &self.keypairs);
-    var hybrid_public: [hybrid_kex.max_client_share_len]u8 = undefined;
-    var hybrid_share: ?client_hello.KemShare = null;
-    if (self.hybrid.initial_key_share) |group| {
-        if (self.kem_key == null)
-            self.kem_key = try .generate(group);
-        const public_key = try self.kem_key.?.publicKey(&self.keypairs, &hybrid_public);
-        hybrid_share = .{ .group = group, .data = public_key };
-    }
-
-    const ch = try client_hello.encode(
-        out[frame.header_len..],
-        self.clientHelloParams(hybrid_share),
-    );
-    const header: frame.Header = .init(.handshake, @intCast(ch.len));
+fn frameClientHello(self: *ClientHandshake, out: []u8, msg: []const u8) StartError![]const u8 {
+    if (msg.len > frame.max_plaintext_len) return error.ClientHelloTooLarge;
+    const header: frame.Header = .init(.handshake, @intCast(msg.len));
     header.write(out[0..frame.header_len]);
-    self.injectClientHello(ch);
+    self.discardCoreOutputs();
     self.pending_write.mark();
-    return out[0 .. frame.header_len + ch.len];
+    return out[0 .. frame.header_len + msg.len];
 }
 
-/// Begin a PSK resumption handshake: encode a ClientHello offering `ticket` in
-/// a pre_shared_key extension (the last extension, RFC 8446 §4.2.11) with a
-/// psk_dhe_ke key exchange mode, compute the PSK binder over the truncated
-/// ClientHello prefix (§4.2.11.2), and patch it in. The full ClientHello is
-/// absorbed into the transcript. `out` receives the wire-ready record. RFC
-/// 8446 §4.1.3, §4.2.11.
+pub fn start(self: *ClientHandshake, out: []u8) StartError![]const u8 {
+    assert(self.state() == .start);
+    if (out.len < frame.header_len) return error.BufferTooShort;
+    try validateHybridPolicy(self.core.hybrid, &self.core.keypairs.?);
+    var slots: [8]level.Output = undefined;
+    self.core.queue = .init(&slots);
+    const msg = try self.core.startEncoded(
+        out[frame.header_len..],
+        self.random,
+        self.core.keypairs.?,
+        self.sniName(),
+        self.core.alpn,
+        self.core.allowed_extensions,
+    );
+    return self.frameClientHello(out, msg);
+}
+
 pub fn startWithPsk(
     self: *ClientHandshake,
-    ticket: *const SessionTicket,
     out: []u8,
-    offer_early_data: bool,
+    offer: PskStart,
 ) StartError![]const u8 {
-    const offer = offer_early_data and ticket.max_early_data_size != null;
-    return self.startWithPskOffer(
-        ticket.identity.constSlice(),
-        ticket.psk.constSlice(),
-        ticket.cipher_suite,
-        .resumption,
-        ticket.ticket_age_add,
-        ticket.alpn_protocol.constSlice(),
-        offer,
-        out,
-    );
-}
-
-/// Begin a handshake with an externally provisioned PSK. The ClientHello
-/// offers `identity` with an obfuscated ticket age of zero and only the
-/// psk_dhe_ke key exchange mode. External PSKs do not offer early data through
-/// this entry point. Call offerAlpn() first to offer ALPN protocols. The
-/// identity must be non-empty, and the PSK must contain at least 16 bytes
-/// (RFC 9257 §6). Both slices must outlive the handshake. RFC 8446 §2.2,
-/// §4.2.9, §4.2.11.1.
-pub fn startWithExternalPsk(
-    self: *ClientHandshake,
-    identity: []const u8,
-    psk: []const u8,
-    suite: CipherSuite,
-    out: []u8,
-) StartError![]const u8 {
-    if (identity.len == 0) return error.EmptyIdentity;
-    // RFC 9257 §6 requires at least 128 bits for an external PSK.
-    if (psk.len < 16) return error.PskTooShort;
-    return self.startWithPskOffer(identity, psk, suite, .external, 0, "", false, out);
-}
-
-fn startWithPskOffer(
-    self: *ClientHandshake,
-    identity: []const u8,
-    psk: []const u8,
-    suite: CipherSuite,
-    psk_kind: PskKind,
-    obfuscated_ticket_age: u32,
-    ticket_alpn: []const u8,
-    offer_early_data: bool,
-    out: []u8,
-) StartError![]const u8 {
-    assert(self.state == .start);
+    assert(self.state() == .start);
     if (out.len < frame.header_len) return error.BufferTooShort;
-    // The binder hash length is the hash length provisioned with the PSK.
-    const binder_len: u8 = switch (suite) {
-        .aes_128_gcm_sha256, .chacha20_poly1305_sha256 => 32,
-        .aes_256_gcm_sha384 => 48,
+    var slots: [8]level.Output = undefined;
+    self.core.queue = .init(&slots);
+    const msg = switch (offer) {
+        .resumption => |resumption| try self.startResumption(out, resumption),
+        .external => |external| try self.core.startEncodedWithExternalPsk(
+            out[frame.header_len..],
+            self.random,
+            self.core.keypairs.?,
+            self.sniName(),
+            self.core.alpn,
+            external.psk,
+            external.identity,
+            external.cipher_suite,
+        ),
     };
+    return self.frameClientHello(out, msg);
+}
 
-    // PSK authentication retains the full RFC 10024 policy: psk_dhe_ke still
-    // negotiates a fresh (possibly hybrid) shared secret. Explicit hybrid
-    // intent fails closed just as start() does.
-    try validateHybridPolicy(self.hybrid, &self.keypairs);
-    var hybrid_public: [hybrid_kex.max_client_share_len]u8 = undefined;
-    var hybrid_share: ?client_hello.KemShare = null;
-    if (self.hybrid.initial_key_share) |group| {
-        if (self.kem_key == null)
-            self.kem_key = try .generate(group);
-        const public_key = try self.kem_key.?.publicKey(&self.keypairs, &hybrid_public);
-        hybrid_share = .{ .group = group, .data = public_key };
+fn startResumption(
+    self: *ClientHandshake,
+    out: []u8,
+    offer: PskStart.Resumption,
+) StartError![]const u8 {
+    const ticket = offer.ticket;
+    const early_data: client_hello.EarlyDataOffer = if (ticket.max_early_data_size == null)
+        .none
+    else
+        offer.early_data;
+    self.core.psk_suite = ticket.cipher_suite;
+    self.core.psk_alpn = ticket.alpn_protocol.constSlice();
+    const params = .{
+        self.random,
+        self.core.keypairs.?,
+        self.sniName(),
+        self.core.alpn,
+        ticket.psk.constSlice(),
+        ticket.identity.constSlice(),
+        ticket.ticket_age_add,
+    };
+    const msg = if (early_data == .offer)
+        try self.core.startEncodedWithPskEarlyData(
+            out[frame.header_len..],
+            params[0],
+            params[1],
+            params[2],
+            params[3],
+            params[4],
+            params[5],
+            params[6],
+        )
+    else
+        try self.core.startEncodedWithPsk(
+            out[frame.header_len..],
+            params[0],
+            params[1],
+            params[2],
+            params[3],
+            params[4],
+            params[5],
+            params[6],
+        );
+    if (early_data == .offer) {
+        try self.core.offerEarlyData(ticket.psk.constSlice());
+        const secret = self.core.earlySecret().?;
+        self.early_tx = try makeRecordLayer(ticket.cipher_suite, secret);
     }
+    return msg;
+}
 
-    const r = try client_hello.encodeWithPsk(
-        out[frame.header_len..],
-        self.clientHelloParams(hybrid_share),
-        .{
-            .mode = .psk_dhe_ke,
-            .identity = identity,
-            .obfuscated_ticket_age = obfuscated_ticket_age,
-            .binder_len = binder_len,
-            .early_data = if (offer_early_data) .offer else .none,
-        },
-    );
-    const ch = r.msg;
-    if (ch.len > frame.max_plaintext_len) return error.ClientHelloTooLarge;
+/// Internal fixed-transcript seam; production callers use start/startWithPsk.
+fn injectClientHello(self: *ClientHandshake, msg: []const u8) void {
+    assert(self.state() == .start);
+    var slots: [8]level.Output = undefined;
+    self.core.queue = .init(&slots);
+    self.core.start(msg) catch unreachable;
+    self.discardCoreOutputs();
+}
 
-    // Compute the binder over the truncated prefix. RFC 8446 §4.2.11.2:
-    // binder = HMAC(finished_key, Hash(prefix)), where the binder key chain is
-    // pskEarlySecret(psk) -> binderKey(psk_kind) -> finishedKey.
+const RecordLayers = struct { rx: RecordLayer, tx: RecordLayer };
+
+fn makeRecordLayer(suite: CipherSuite, bytes: []const u8) aead.Error!RecordLayer {
     switch (suite) {
         .aes_128_gcm_sha256, .chacha20_poly1305_sha256 => {
             const H = hkdf.HkdfSha256;
-            var early = H.pskEarlySecret(psk);
-            defer early.secureZero();
-            var binder_key = H.binderKey(early, psk_kind);
-            defer binder_key.secureZero();
-            var fin_key = H.finishedKey(.{ .data = binder_key.data });
-            defer fin_key.secureZero();
-            var th: H.TranscriptHash = undefined;
-            Sha256.hash(ch[0..r.prefix_len], &th.data, .{});
-            const binder = H.binder(fin_key, &th);
-            @memcpy(ch[r.binder_offset..][0..binder_len], &binder);
+            var secret: H.TrafficSecret = .init(bytes[0..H.prk_len].*);
+            defer secret.secureZero();
+            return H.makeRecordLayer(suite, secret);
         },
         .aes_256_gcm_sha384 => {
             const H = hkdf.HkdfSha384;
-            var early = H.pskEarlySecret(psk);
-            defer early.secureZero();
-            var binder_key = H.binderKey(early, psk_kind);
-            defer binder_key.secureZero();
-            var fin_key = H.finishedKey(.{ .data = binder_key.data });
-            defer fin_key.secureZero();
-            var th: H.TranscriptHash = undefined;
-            Sha384.hash(ch[0..r.prefix_len], &th.data, .{});
-            const binder = H.binder(fin_key, &th);
-            @memcpy(ch[r.binder_offset..][0..binder_len], &binder);
+            var secret: H.TrafficSecret = .init(bytes[0..H.prk_len].*);
+            defer secret.secureZero();
+            return H.makeRecordLayer(suite, secret);
         },
     }
+}
 
-    const header: frame.Header = .init(.handshake, @intCast(ch.len));
+fn makeRecordLayers(
+    suite: CipherSuite,
+    secrets: handshake_core.HandshakeSecrets,
+) aead.Error!RecordLayers {
+    var tx = try makeRecordLayer(suite, secrets.client[0..secrets.len]);
+    errdefer tx.deinit();
+    const rx = try makeRecordLayer(suite, secrets.server[0..secrets.len]);
+    return .{ .rx = rx, .tx = tx };
+}
+
+pub fn processServerHello(self: *ClientHandshake, msg: []const u8) ServerHelloError!void {
+    assert(self.state() == .wait_sh);
+    var staged = self.*;
+    var slots: [8]level.Output = undefined;
+    staged.core.queue = .init(&slots);
+    try staged.core.provide(.plaintext, msg);
+    const secrets = staged.core.handshakeSecrets().?;
+    const layers = try makeRecordLayers(staged.core.selectedSuite().?, secrets);
+    staged.rx = layers.rx;
+    staged.tx = layers.tx;
+    staged.discardCoreOutputs();
+    self.* = staged;
+}
+
+fn processHelloRetryRequestTransactional(
+    self: *ClientHandshake,
+    msg: []const u8,
+    out: []u8,
+    retired: *RetiredLayers,
+) HelloRetryRequestError!?[]const u8 {
+    assert(self.state() == .wait_sh);
+    if (msg.len < 6 + 32) return null;
+    if (!mem.eql(u8, msg[6..][0..32], &server_hello.hello_retry_request_random))
+        return null;
+    if (out.len < frame.header_len) return error.BufferTooShort;
+
+    try self.validateHrrOffer(msg);
+    const saved_core = self.core;
+    errdefer self.core = saved_core;
+    var slots: [8]level.Output = undefined;
+    self.core.queue = .init(&slots);
+    const group = try self.core.acceptHelloRetryRequest(.plaintext, msg);
+    const available = out.len - frame.header_len;
+    const limited = out[frame.header_len..][0..@min(available, frame.max_plaintext_len)];
+    const encoded = self.core.sendClientHello2(
+        group,
+        self.random,
+        self.core.keypairs.?,
+        limited,
+    ) catch |err| switch (err) {
+        error.BufferTooShort => if (available > frame.max_plaintext_len)
+            return error.ClientHelloTooLarge
+        else
+            return error.BufferTooShort,
+        else => return err,
+    };
+    const header: frame.Header = .init(.handshake, @intCast(encoded.len));
     header.write(out[0..frame.header_len]);
-    // Retain the offered PSK so processServerHello can use it as the early
-    // secret if the server selects it. The caller's PSK and identity bytes
-    // must outlive the handshake.
-    self.offered_psk = psk;
-    self.offered_psk_identity = identity;
-    self.offered_psk_obfuscated_ticket_age = obfuscated_ticket_age;
-    self.offered_psk_cipher_suite = suite;
-    self.offered_psk_kind = psk_kind;
-    self.offered_psk_alpn = ticket_alpn;
-
-    // 0-RTT (RFC 8446 §4.2.10, §7.1): if the caller opted in and the ticket
-    // permits early data, derive the client_early_traffic_secret over the
-    // FULL ClientHello transcript and install an early-traffic RecordLayer.
-    // The caller uses sendEarlyData() to send 0-RTT data before the server
-    // Finished. Replay risk: 0-RTT data is replayable; the caller is
-    // responsible for replay-safe policy (disabled by default).
-    if (offer_early_data) {
-        switch (suite) {
-            .aes_128_gcm_sha256, .chacha20_poly1305_sha256 => {
-                const H = hkdf.HkdfSha256;
-                const early = H.pskEarlySecret(psk);
-                var th: H.TranscriptHash = undefined;
-                Sha256.hash(ch, &th.data, .{});
-                const early_traffic = H.clientEarlyTrafficSecret(early, &th);
-                if (self.traffic_secret_storage) |keep|
-                    keep.setClientEarly(early_traffic.data[0..H.prk_len]);
-                self.early_tx = try H.makeRecordLayer(suite, early_traffic);
-            },
-            .aes_256_gcm_sha384 => {
-                const H = hkdf.HkdfSha384;
-                const early = H.pskEarlySecret(psk);
-                var th: H.TranscriptHash = undefined;
-                Sha384.hash(ch, &th.data, .{});
-                const early_traffic = H.clientEarlyTrafficSecret(early, &th);
-                if (self.traffic_secret_storage) |keep|
-                    keep.setClientEarly(early_traffic.data[0..H.prk_len]);
-                self.early_tx = try H.makeRecordLayer(suite, early_traffic);
-            },
-        }
-    }
-
-    self.injectClientHello(ch);
-    self.pending_write.mark();
-    return out[0 .. frame.header_len + ch.len];
+    self.discardCoreOutputs();
+    retired.early = self.early_tx;
+    self.early_tx = null;
+    return out[0 .. frame.header_len + encoded.len];
 }
 
-/// Low-level: absorb a pre-built ClientHello handshake message into the
-/// transcript and advance start -> wait_sh. For callers that build their own
-/// ClientHello (and tests driving fixed vectors); most use start() instead.
-pub fn injectClientHello(self: *ClientHandshake, client_hello_msg: []const u8) void {
-    assert(self.state == .start);
-    self.legacy_session_id.clear();
-    self.offered_suites.clear();
-    self.offered_signature_schemes.clear();
-    self.offered_cert_signature_schemes.clear();
-    self.offered_extensions = .empty;
-    self.offered_groups = .empty;
-    self.offered_key_shares = .empty;
-    const parsed = client_hello.parse(client_hello_msg, .{}) catch null;
-    if (parsed) |ch| {
-        self.legacy_session_id.appendSlice(ch.legacy_session_id) catch
-            self.legacy_session_id.clear();
-        var i: usize = 0;
-        while (i < ch.cipher_suites.len) : (i += 2) {
-            const wire_suite = memx.readInt(u16, ch.cipher_suites[i..][0..2]);
-            const suite = CipherSuite.fromWire(wire_suite) orelse continue;
-            self.offered_suites.append(suite) catch break;
-        }
-        i = 0;
-        self.offered_extensions = ch.offered_extensions;
-        self.offered_groups = ch.groups;
-        if (ch.public_key != null) self.offered_key_shares.insert(.x25519);
-        if (ch.public_key_p256 != null) self.offered_key_shares.insert(.secp256r1);
-        if (ch.public_key_p384 != null) self.offered_key_shares.insert(.secp384r1);
-        for (ch.hybrid_key_shares.constSlice()) |share| {
-            self.offered_key_shares.insert(share.group);
-        }
-        while (i < ch.signature_schemes.len) : (i += 2) {
-            const wire_scheme = memx.readInt(u16, ch.signature_schemes[i..][0..2]);
-            const scheme: SignatureScheme = @fromBackingInt(wire_scheme);
-            if (!capabilities.supportsCertificateVerifyScheme(scheme)) continue;
-            if (mem.findScalar(
-                SignatureScheme,
-                self.offered_signature_schemes.constSlice(),
-                scheme,
-            ) != null) continue;
-            self.offered_signature_schemes.append(scheme) catch unreachable;
-        }
-        self.offered_cert_signature_schemes.capture(ch.certificateSignatureSchemes());
-    } else {
-        self.offered_signature_schemes.appendSlice(
-            capabilities.current.certificate_verify_schemes,
-        ) catch unreachable;
-        self.offered_cert_signature_schemes.captureSchemes(
-            capabilities.current.certificate_signature_schemes,
-        );
-    }
-    self.suite.update(client_hello_msg);
-    self.state = .wait_sh;
+pub fn processHelloRetryRequest(
+    self: *ClientHandshake,
+    msg: []const u8,
+    out: []u8,
+) HelloRetryRequestError!?[]const u8 {
+    var retired: RetiredLayers = .{};
+    const result = try self.processHelloRetryRequestTransactional(msg, out, &retired);
+    retired.deinit();
+    return result;
 }
 
-/// What a handled inbound record yielded, and the KeyUpdate payload shape it
-/// carries. One definition for both roles, in handshake.zig.
+const RetiredLayers = struct {
+    rx: ?RecordLayer = null,
+    tx: ?RecordLayer = null,
+    early: ?RecordLayer = null,
+
+    fn deinit(self: *RetiredLayers) void {
+        if (self.rx) |*layer| layer.deinit();
+        if (self.tx) |*layer| layer.deinit();
+        if (self.early) |*layer| layer.deinit();
+        self.* = undefined;
+    }
+};
+
 pub const Event = handshake.Event;
 pub const ReceiveEvent = handshake.ReceiveEvent;
 pub const KeyUpdateEvent = handshake.KeyUpdateEvent;
-
 pub const HandleError = ProcessError || ReceiveError || SendError || error{PendingWrite};
+pub const AlertError = handshake.AlertError;
 
-/// True once the handshake completes and application keys are installed.
-pub fn isConnected(self: *const ClientHandshake) bool {
-    return self.state == .connected;
-}
-
-/// True while wire bytes returned by the engine still await transport
-/// acknowledgement through `completeWrite()`.
-pub fn hasPendingWrite(self: *const ClientHandshake) bool {
-    return self.pending_write.isPending();
-}
-
-/// RFC 8446 §4.6.3 — true after receiving update_requested until the required
-/// update_not_requested response has been generated.
-pub fn hasPendingKeyUpdateResponse(self: *const ClientHandshake) bool {
-    return self.key_update_obligation == .response_owed;
-}
-
-/// Feed one complete TLS record to the engine and get back what to do. This is
-/// the single inbound entry point for the whole connection: during the
-/// handshake it drives the flight (auto-emitting the client Finished as
-/// `.write` when the server's flight completes); once connected it returns
-/// decrypted application data, handles post-handshake control messages
-/// (KeyUpdate), and surfaces a KeyUpdate response as `.key_update`. `record` is
-/// decrypted in place; `out` receives any record to send. RFC 8446 §5.
 pub fn handleRecord(self: *ClientHandshake, record: []u8, out: []u8) HandleError!Event {
     if (self.pending_write.isPending()) return error.PendingWrite;
-    const ev: Event = if (self.state == .connected)
-        try self.handleConnected(record, out)
-    else if (try self.processHandshakeRecord(record, out)) |bytes|
+    var staged = self.*;
+    var retired: RetiredLayers = .{};
+    const ev = staged.handleRecordTransactional(record, out, &retired) catch |err| {
+        if (retired.rx != null) staged.rx.deinit();
+        if (retired.tx != null) staged.tx.deinit();
+        if (err == error.PeerAlert) self.core.last_alert = staged.core.last_alert;
+        if (err == error.MissingRequiredExtension)
+            self.core.missing_extension = staged.core.missing_extension;
+        return err;
+    };
+    retired.deinit();
+    self.* = staged;
+    return ev;
+}
+
+fn handleRecordTransactional(
+    self: *ClientHandshake,
+    record: []u8,
+    out: []u8,
+    retired: *RetiredLayers,
+) HandleError!Event {
+    const ev: Event = if (self.isConnected())
+        try self.handleConnected(record, out, retired)
+    else if (try self.processHandshakeRecord(record, out, retired)) |bytes|
         .{ .write = bytes }
     else
         .none;
@@ -1332,11 +768,6 @@ pub fn handleRecord(self: *ClientHandshake, record: []u8, out: []u8) HandleError
     return ev;
 }
 
-pub const AlertError = handshake.AlertError;
-
-/// Encode a TLS alert record (then completeWrite() once sent). Before handshake
-/// keys exist this emits a plaintext alert record; after ServerHello it encrypts
-/// the alert under the current send traffic key. RFC 8446 §6.
 pub fn sendAlert(
     self: *ClientHandshake,
     description: alert.Description,
@@ -1344,10 +775,9 @@ pub fn sendAlert(
 ) AlertError![]const u8 {
     if (self.pending_write.isPending()) return error.PendingWrite;
     var msg: [2]u8 = undefined;
-    const level: alert.Level = if (description == .close_notify) .warning else .fatal;
-    _ = alert.encode(&msg, level, description) catch unreachable;
-
-    const record = switch (self.state) {
+    const alert_level: alert.Level = if (description == .close_notify) .warning else .fatal;
+    _ = alert.encode(&msg, alert_level, description) catch unreachable;
+    const record = switch (self.state()) {
         .start, .wait_sh => alert.plaintextRecord(&msg, out),
         else => try self.tx.encrypt(.alert, &msg, out),
     };
@@ -1355,31 +785,19 @@ pub fn sendAlert(
     return record;
 }
 
-/// Encrypt application data into a wire-ready record (then completeWrite() once
-/// sent). RFC 8446 §5.2.
+pub const SendError = RecordLayer.EncryptError || error{
+    PendingWrite,
+    PendingKeyUpdateResponse,
+    UnexpectedMessage,
+};
+
 pub fn sendApplicationData(
     self: *ClientHandshake,
     plaintext: []const u8,
     out: []u8,
 ) SendError![]const u8 {
+    assert(self.isConnected());
     return handshake.sendApplicationData(self, plaintext, out);
-}
-
-/// Send 0-RTT early data, encrypted under the client_early_traffic_secret.
-/// Only valid after startWithPsk(..., offer_early_data=true) and before the
-/// server Finished is verified. The caller MUST ensure 0-RTT is replay-safe;
-/// 0-RTT data is not forward-secret and can be replayed by a network attacker.
-/// RFC 8446 §4.2.10, §7.1. Returns the encrypted record (then completeWrite).
-pub fn sendEarlyData(
-    self: *ClientHandshake,
-    plaintext: []const u8,
-    out: []u8,
-) SendError![]const u8 {
-    if (self.early_tx == null) return error.BufferTooShort; // no early data offered
-    if (self.pending_write.isPending()) return error.PendingWrite;
-    const record = try self.early_tx.?.encrypt(.application_data, plaintext, out);
-    self.pending_write.mark();
-    return record;
 }
 
 pub fn sendPreparedApplicationData(
@@ -1387,576 +805,200 @@ pub fn sendPreparedApplicationData(
     plaintext_len: usize,
     out: []u8,
 ) SendError![]const u8 {
+    assert(self.isConnected());
     return handshake.sendPreparedApplicationData(self, plaintext_len, out);
 }
 
-/// Export the current client-write traffic key epoch for caller-owned kTLS TX setup.
+pub fn sendEarlyData(
+    self: *ClientHandshake,
+    plaintext: []const u8,
+    out: []u8,
+) SendError![]const u8 {
+    if (self.early_tx == null) return error.BufferTooShort;
+    if (self.pending_write.isPending()) return error.PendingWrite;
+    const record = try self.early_tx.?.encrypt(.application_data, plaintext, out);
+    self.pending_write.mark();
+    return record;
+}
+
 pub fn txKtlsInfo(self: *const ClientHandshake) RecordLayer.KtlsInfo {
-    assert(self.state == .connected);
+    assert(self.isConnected());
     return self.tx.ktlsInfo();
 }
 
-/// Export the current server-write traffic key epoch for caller-owned kTLS RX setup.
 pub fn rxKtlsInfo(self: *const ClientHandshake) RecordLayer.KtlsInfo {
-    assert(self.state == .connected);
+    assert(self.isConnected());
     return self.rx.ktlsInfo();
 }
 
-/// Derive a caller-storable `SessionTicket` (identity + PSK + age/lifetime
-/// metadata) from a parsed NewSessionTicket received post-handshake. The PSK is
-/// HKDF-Expand-Label(resumption_master_secret, "resumption", ticket_nonce,
-/// Hash.length). RFC 8446 §4.6.1, §7.4/§7.5. Returns an error if the
-/// handshake has not completed (no resumption_master_secret yet).
 pub fn deriveSessionTicket(
     self: *const ClientHandshake,
     nst: NewSessionTicket,
 ) error{ NoResumptionSecret, TicketIdentityTooLong }!SessionTicket {
-    assert(self.state == .connected);
+    assert(self.isConnected());
     if (nst.ticket.len > 256) return error.TicketIdentityTooLong;
+    const suite = self.core.selectedSuite().?;
     var ticket: SessionTicket = .init(
         nst.ticket_age_add,
         nst.ticket_lifetime,
-        .aes_128_gcm_sha256,
+        suite,
         nst.max_early_data_size,
     );
     ticket.identity.appendSliceAssumeCapacity(nst.ticket);
-    // RFC 8446 §4.2.10 — record the issuing session's ALPN so a resumption
-    // that accepts early_data can be checked against it (#162).
     ticket.alpn_protocol.appendSliceAssumeCapacity(self.selected_alpn.constSlice());
-    switch (self.suite) {
-        .buffering => return error.NoResumptionSecret,
-        inline .sha256, .sha384 => |*s| {
-            if (!s.resumption_master_valid) return error.NoResumptionSecret;
-            var psk = @TypeOf(s.*).Hkdf.resumptionPsk(s.resumption_master, nst.ticket_nonce);
-            defer psk.secureZero();
-            ticket.psk.appendSliceAssumeCapacity(&psk.data);
-            ticket.cipher_suite = s.aead;
-        },
-    }
+    var psk: [48]u8 = undefined;
+    defer crypto.secureZero(u8, &psk);
+    self.core.resumptionPsk(nst.ticket_nonce, &psk) catch return error.NoResumptionSecret;
+    const len: u8 = if (suite == .aes_256_gcm_sha384) 48 else 32;
+    ticket.psk.appendSliceAssumeCapacity(psk[0..len]);
     return ticket;
 }
 
-pub const ProcessError = frame.ParseError || RecordLayer.DecryptError ||
-    ServerHelloError || HelloRetryRequestError || FlightError || SendError ||
-    ClientFinishedError ||
-    alert.ParseError ||
+pub const ProcessError = frame.ParseError || RecordLayer.DecryptError || CoreError ||
+    SendError || ClientFinishedError || alert.ParseError ||
     error{ IncompleteRecord, UnexpectedRecord, UnexpectedMessage, PeerAlert };
 
-// Handshake-phase inbound: drive the flight from one record, returning the
-// client Finished to send when the flight completes, else null.
 fn processHandshakeRecord(
     self: *ClientHandshake,
     record: []u8,
     out: []u8,
+    retired: *RetiredLayers,
 ) ProcessError!?[]const u8 {
     const hdr = try frame.parseHeader(record);
     if (record.len < frame.header_len + hdr.length()) return error.IncompleteRecord;
-
     switch (hdr.content_type) {
-        // RFC 8446 §D.4 — middlebox-compat ChangeCipherSpec is silently
-        // dropped only after our first ClientHello and before the peer Finished.
         .change_cipher_spec => {
-            if (self.state == .start or self.state == .send_finished) return error.UnexpectedRecord;
+            if (self.state() == .start or self.state() == .send_finished)
+                return error.UnexpectedRecord;
             try handshake.validateChangeCipherSpec(record[frame.header_len..][0..hdr.length()]);
             return null;
         },
-        // ServerHello is the only handshake message that arrives unencrypted.
-        // RFC 8446 §4.1.4: a HelloRetryRequest has the same wire type (0x02)
-        // but a fixed Random value. Detect HRR before normal ServerHello
-        // processing; if it is an HRR, generate ClientHello2 and stay in
-        // wait_sh for the real ServerHello.
         .handshake => {
-            if (self.state != .wait_sh) return error.UnexpectedRecord;
+            if (self.state() != .wait_sh) return error.UnexpectedRecord;
             if (hdr.length() == 0) return error.UnexpectedRecord;
             const msg = record[frame.header_len..][0..hdr.length()];
-            if (try self.processHelloRetryRequest(msg, out)) |ch2| return ch2;
+            if (try self.processHelloRetryRequestTransactional(msg, out, retired)) |ch2| return ch2;
             try self.processServerHello(msg);
             return null;
         },
-        // Encrypted records: decrypt with rx, then feed the server flight. rx
-        // isn't installed until ServerHello, so reject app-data before wait_ee.
         .application_data => {
-            if (self.state == .start or self.state == .wait_sh) return error.UnexpectedRecord;
+            if (self.state() == .start or self.state() == .wait_sh)
+                return error.UnexpectedRecord;
             const dec = try handshake.decryptProtected(&self.rx, record);
             switch (dec.content_type) {
                 .handshake => {
                     if (dec.content.len == 0) return error.UnexpectedMessage;
-                    try self.processFlight(dec.content, self.policy);
-                    return if (self.state == .send_finished) try self.clientFinished(out) else null;
+                    try self.processFlightTransactional(dec.content, self.policy, retired);
+                    return if (self.state() == .send_finished)
+                        try self.clientFinishedTransactional(out, retired)
+                    else
+                        null;
                 },
-                .alert => {
-                    const a = try alert.parse(dec.content);
-                    if (a.isCloseNotify()) return null;
-                    self.last_peer_alert = a;
-                    return error.PeerAlert;
-                },
+                .alert => return self.processHandshakeAlert(.handshake, dec.content),
                 else => return error.UnexpectedRecord,
             }
         },
-        .alert => {
-            const a = try alert.parse(record[frame.header_len..][0..hdr.length()]);
-            if (a.isCloseNotify()) return null;
-            self.last_peer_alert = a;
-            return error.PeerAlert;
-        },
+        .alert => return self.processHandshakeAlert(
+            .plaintext,
+            record[frame.header_len..][0..hdr.length()],
+        ),
         else => return error.UnexpectedRecord,
     }
 }
 
-pub const ServerHelloError = server_hello.ParseError || aead.Error ||
-    hybrid_kex.Error ||
-    error{
-        UnsupportedCipherSuite,
-        IdentityElement,
-        LibcryptoFailed,
-        UnexpectedMessage,
-    };
-
-/// Errors from HelloRetryRequest processing and ClientHello2 generation.
-pub const HelloRetryRequestError = server_hello.HrrParseError ||
-    client_hello.RetryEncodeError || hybrid_kex.Error ||
-    error{
-        UnsupportedCipherSuite,
-        UnsupportedKeyShareGroup,
-        ClientHelloTooLarge,
-        IllegalParameter,
-        UnexpectedMessage,
-        BufferTooShort,
-    };
-
-fn offeredSuite(self: *const ClientHandshake, suite: CipherSuite) bool {
-    for (self.offered_suites.constSlice()) |offered| {
-        if (offered == suite) return true;
-    }
-    return false;
-}
-
-fn retryPskOffer(
+fn processHandshakeAlert(
     self: *ClientHandshake,
-    hrr_suite: CipherSuite,
-) error{IllegalParameter}!?client_hello.RetryPsk {
-    if (self.offered_psk == null) return null;
-    // RFC 8446 §4.1.2 permits dropping PSKs incompatible with the cipher suite
-    // selected by HelloRetryRequest.
-    if (self.offered_psk_cipher_suite.hash() != hrr_suite.hash()) {
-        self.offered_psk = null;
-        self.offered_psk_identity = null;
-        return null;
-    }
-    const identity = self.offered_psk_identity orelse return error.IllegalParameter;
-    return .{
-        .identity = identity,
-        .obfuscated_ticket_age = self.offered_psk_obfuscated_ticket_age,
-        .binder_len = switch (self.offered_psk_cipher_suite) {
-            .aes_128_gcm_sha256, .chacha20_poly1305_sha256 => 32,
-            .aes_256_gcm_sha384 => 48,
-        },
-        .mode = .psk_dhe_ke,
-    };
+    provided: Level,
+    content: []const u8,
+) ProcessError!?[]const u8 {
+    var slots: [2]level.Output = undefined;
+    self.core.queue = .init(&slots);
+    try self.core.provideAlert(provided, content);
+    self.discardCoreOutputs();
+    const parsed = try alert.parse(content);
+    if (parsed.isCloseNotify()) return null;
+    return error.PeerAlert;
 }
 
-fn patchRetryBinderSha(
-    comptime H: type,
-    comptime Hash: type,
-    initial_transcript: *const Hash,
-    psk: []const u8,
-    psk_kind: PskKind,
-    encoded: client_hello.PskEncodeResult,
-) void {
-    assert(encoded.binder_len == H.prk_len);
-    var transcript = initial_transcript.*;
-    transcript.update(encoded.msg[0..encoded.prefix_len]);
-    const digest = transcript.peek();
-    var th: H.TranscriptHash = undefined;
-    @memcpy(th.data[0..], digest[0..]);
-    var early = H.pskEarlySecret(psk);
-    defer early.secureZero();
-    var binder_key = H.binderKey(early, psk_kind);
-    defer binder_key.secureZero();
-    var fin_key = H.finishedKey(.{ .data = binder_key.data });
-    defer fin_key.secureZero();
-    const binder = H.binder(fin_key, &th);
-    @memcpy(encoded.msg[encoded.binder_offset..][0..encoded.binder_len], &binder);
-}
-
-fn patchRetryPskBinder(
-    self: *const ClientHandshake,
-    encoded: client_hello.PskEncodeResult,
-) void {
-    const psk = self.offered_psk orelse unreachable;
-    switch (self.offered_psk_cipher_suite) {
-        .aes_128_gcm_sha256, .chacha20_poly1305_sha256 => switch (self.suite) {
-            .sha256 => |*s| patchRetryBinderSha(
-                hkdf.HkdfSha256,
-                Sha256,
-                &s.transcript,
-                psk,
-                self.offered_psk_kind,
-                encoded,
-            ),
-            else => unreachable,
-        },
-        .aes_256_gcm_sha384 => switch (self.suite) {
-            .sha384 => |*s| patchRetryBinderSha(
-                hkdf.HkdfSha384,
-                Sha384,
-                &s.transcript,
-                psk,
-                self.offered_psk_kind,
-                encoded,
-            ),
-            else => unreachable,
-        },
-    }
-}
-
-/// Check if `msg` is a HelloRetryRequest and, if so, process it: validate the
-/// selected group and cipher suite, perform the RFC 8446 §4.4.1 transcript
-/// collapse, generate ClientHello2 with only the selected group's key_share
-/// (and cookie if present), and absorb it into the transcript. Returns a framed
-/// ClientHello2 handshake record or null if `msg` is not an HRR. Stays in
-/// wait_sh for the real ServerHello.
-///
-/// RFC 8446 §4.1.4, §4.4.1.
-pub fn processHelloRetryRequest(
-    self: *ClientHandshake,
-    msg: []const u8,
-    out: []u8,
-) HelloRetryRequestError!?[]const u8 {
-    assert(self.state == .wait_sh);
-    // Fast path: if the Random field doesn't match the HRR sentinel, this is
-    // a normal ServerHello. The Random is at offset 6 (after the 4-byte
-    // handshake header + 2-byte legacy_version), but bounds-check first.
-    if (msg.len < 6 + 32) return null;
-    if (!mem.eql(u8, msg[6..][0..32], &server_hello.hello_retry_request_random))
-        return null;
-
-    // RFC 8446 §4.1.4: a second HelloRetryRequest is illegal. The client must
-    // abort with unexpected_message.
-    if (self.retry_selected_group != null) return error.UnexpectedMessage;
-
-    const hrr = try server_hello.parseHelloRetryRequestWithSessionIdEcho(
+fn validateHrrOffer(self: *const ClientHandshake, msg: []const u8) HelloRetryRequestError!void {
+    const waiting = self.core.phase.wait_server_hello;
+    const parsed = try server_hello.parseHelloRetryRequestWithSessionIdEcho(
         msg,
-        self.legacy_session_id.constSlice(),
+        waiting.offer.legacy_session_id.constSlice(),
     );
-
-    // Validate the cipher suite was offered in ClientHello1.
-    if (!self.offeredSuite(hrr.cipher_suite)) return error.UnsupportedCipherSuite;
-
-    // Validate the selected group is one we offered and support, but did not
-    // already include as a KeyShareEntry in ClientHello1. RFC 8446 §4.2.8.
-    const group = hrr.selected_group orelse return error.IllegalParameter;
-    if (!self.offered_groups.contains(group)) return error.UnsupportedKeyShareGroup;
-    if (self.offered_key_shares.contains(group)) return error.IllegalParameter;
-    switch (group) {
-        .x25519, .secp256r1, .secp384r1 => {},
-        .x25519_mlkem768,
-        .secp256r1_mlkem768,
-        .secp384r1_mlkem1024,
-        => {
-            if (!capabilities.supportsHybridGroup(.client, group) or
-                mem.findScalar(
-                    NamedGroup,
-                    self.hybrid.supported_groups,
-                    group,
-                ) == null)
-            {
-                return error.UnsupportedKeyShareGroup;
-            }
-            const spec = group.hybridSpec().?;
-            if (spec.classical_group == .secp384r1 and self.keypairs.p384 == null)
-                return error.UnsupportedKeyShareGroup;
-        },
-        else => return error.UnsupportedKeyShareGroup,
-    }
-
-    // #158 — this handler is transactional: every fallible step (ClientHello2
-    // length check, hybrid key generation, PSK-offer retry, encoding) runs
-    // before any committed state changes, and the Suite is restored on error.
-    // A failed HRR leaves the client exactly in its pre-message wait_sh state,
-    // so a retried HRR or the real ServerHello is processed under the original
-    // invariants (self.suite still .buffering). There is deliberately no
-    // terminal .failed state: retrying after BufferTooShort (larger out slice)
-    // or IncompleteRecord is part of the API contract.
-    if (out.len < frame.header_len) return error.BufferTooShort;
-    const saved_suite = self.suite;
-    errdefer self.suite = saved_suite;
-    // retryPskOffer may drop an incompatible PSK offer; restore it on error.
-    const saved_offered_psk = self.offered_psk;
-    const saved_offered_psk_identity = self.offered_psk_identity;
-    errdefer {
-        self.offered_psk = saved_offered_psk;
-        self.offered_psk_identity = saved_offered_psk_identity;
-    }
-
-    // Collapse the dual transcript to the negotiated hash's arm, carrying over
-    // the hasher that already absorbed ClientHello1. RFC 8446 §4.4.1.
-    const b = self.suite.buffering;
-    self.suite = switch (hrr.cipher_suite) {
-        .aes_128_gcm_sha256, .chacha20_poly1305_sha256 => .{
-            .sha256 = HashArm(hkdf.HkdfSha256, Sha256).init(b.sha256, hrr.cipher_suite),
-        },
-        .aes_256_gcm_sha384 => .{
-            .sha384 = HashArm(hkdf.HkdfSha384, Sha384).init(b.sha384, hrr.cipher_suite),
-        },
-    };
-
-    // RFC 8446 §4.4.1 transcript collapse:
-    //   Transcript-Hash(ClientHello1, HelloRetryRequest, ... Mn) =
-    //     Hash(message_hash || 00 00 Hash.length || Hash(ClientHello1) ||
-    //          HelloRetryRequest || ... || Mn)
-    // Reset the running hash, feed the synthetic message_hash, then feed HRR.
-    switch (self.suite) {
-        .sha256 => |*s| {
-            const ch1_hash = s.transcript.peek();
-            s.transcript = .init(.{});
-            const synthetic = transcript_util.messageHashSynthetic(32, ch1_hash);
-            s.transcript.update(&synthetic);
-            s.transcript.update(msg);
-        },
-        .sha384 => |*s| {
-            const ch1_hash = s.transcript.peek();
-            s.transcript = .init(.{});
-            const synthetic = transcript_util.messageHashSynthetic(48, ch1_hash);
-            s.transcript.update(&synthetic);
-            s.transcript.update(msg);
-        },
-        .buffering => unreachable,
-    }
-
-    // Generate ClientHello2 with only the selected group's key_share, leaving
-    // room for the TLSPlaintext header. RFC 8446 §4.1.4, §5.1. A hybrid HRR
-    // replaces any ClientHello1 ML-KEM key so the handle matches the new group;
-    // the new key is generated into a local and committed only after
-    // ClientHello2 encoding succeeds (#158).
-    var hybrid_public: [hybrid_kex.max_client_share_len]u8 = undefined;
-    var hybrid_share: ?client_hello.KemShare = null;
-    var new_kem_key: ?hybrid_kex.ClientKeyPair = null;
-    errdefer if (new_kem_key) |*key| key.deinit();
-    if (group.hybridSpec() != null) {
-        new_kem_key = try .generate(group);
-        const public_key = try new_kem_key.?.publicKey(
-            &self.keypairs,
-            &hybrid_public,
-        );
-        hybrid_share = .{ .group = group, .data = public_key };
-    }
-    // A compatible PSK remains in ClientHello2 with a fresh binder over
-    // ClientHello1 || HRR || Truncate(ClientHello2). RFC 8446 §4.2.11.2.
-    const retry_psk = try self.retryPskOffer(hrr.cipher_suite);
-    const encoded = try client_hello.encodeRetry(out[frame.header_len..], .{
-        .random = self.random,
-        .x25519_public_key = self.keypairs.x25519.public_key,
-        .p256_public_key = self.keypairs.p256.public_key,
-        .p384_public_key = if (self.keypairs.p384) |keypair| keypair.public_key else null,
-        .selected_group = group,
-        .cookie = hrr.cookie,
-        .server_name = self.sniName(),
-        .alpn_protocols = self.alpn_protocols,
-        .hybrid_groups = self.hybrid.supported_groups,
-        .hybrid_share = hybrid_share,
-        .psk = retry_psk,
-    });
-    if (encoded.msg.len > frame.max_plaintext_len) return error.ClientHelloTooLarge;
-
-    if (retry_psk != null) self.patchRetryPskBinder(encoded);
-
-    // Encoding succeeded: commit the deferred state changes (#158). Nothing
-    // below this point can fail.
-    if (self.kem_key) |*key| key.deinit();
-    self.kem_key = new_kem_key;
-    new_kem_key = null;
-    // RFC 8446 §4.1.4: 0-RTT is not compatible with HelloRetryRequest. A
-    // client that offered early data MUST NOT send 0-RTT data after an HRR,
-    // so invalidate the early-data offer now that ClientHello2 is committed.
-    if (self.early_tx) |*early_tx| {
-        early_tx.deinit();
-        self.early_tx = null;
-    }
-
-    // The transcript covers the full ClientHello2, including the patched
-    // binder, but not the record header. RFC 8446 §4.2.11.2, §4.4.1.
-    self.suite.update(encoded.msg);
-    const header: frame.Header = .init(.handshake, @intCast(encoded.msg.len));
-    header.write(out[0..frame.header_len]);
-
-    self.retry_selected_group = group;
-    // Stay in wait_sh for the real ServerHello.
-    return out[0 .. frame.header_len + encoded.msg.len];
+    if (mem.findScalar(
+        CipherSuite,
+        waiting.offer.suites.constSlice(),
+        parsed.cipher_suite,
+    ) == null) return error.UnsupportedCipherSuite;
+    const group = parsed.selected_group orelse return error.IllegalParameter;
+    if (!waiting.offer.groups.contains(group)) return error.UnsupportedKeyShareGroup;
+    if (waiting.offer.key_shares.contains(group)) return error.IllegalParameter;
 }
 
-/// Process the server's ServerHello: parse it, absorb it into the transcript,
-/// compute the DHE shared secret, and install the handshake-traffic keys.
-/// RFC 8446 §4.1.3, §7.1. Advances wait_sh -> wait_ee.
-pub fn processServerHello(self: *ClientHandshake, msg: []const u8) ServerHelloError!void {
-    assert(self.state == .wait_sh);
-    var sh: server_hello.ServerHello = undefined;
-    try server_hello.parseWithSessionIdEcho(msg, self.legacy_session_id.constSlice(), &sh);
-    if (!self.offeredSuite(sh.cipher_suite)) return error.UnsupportedCipherSuite;
-    if (!self.offered_groups.contains(sh.key_share.group())) return error.UnsupportedKeyShareGroup;
-
-    // #158 — this handler is transactional: the Suite is a plain copyable
-    // value (the libcrypto hash contexts are stack structs), so snapshot it
-    // before the collapse and restore it if any later step (key exchange, PSK
-    // validation, handshake-key derivation) fails. A rejected ServerHello
-    // leaves the client exactly in its pre-message wait_sh state; there is
-    // deliberately no terminal .failed state, so a later ServerHello/HRR must
-    // still find self.suite in its original arm.
-    const saved_suite = self.suite;
-    errdefer self.suite = saved_suite;
-
-    if (self.retry_selected_group) |hrr_group| {
-        // Post-HRR ServerHello: the suite is already collapsed, and the
-        // cipher suite and key_share group must match the HRR.
-        // RFC 8446 §4.1.3: the server MUST select the same cipher suite in
-        // the HelloRetryRequest and the ServerHello.
-        const hrr_suite = switch (self.suite) {
-            .sha256 => |s| s.aead,
-            .sha384 => |s| s.aead,
-            .buffering => unreachable,
+fn processFlightTransactional(
+    self: *ClientHandshake,
+    payload: []const u8,
+    policy: certificate.Policy,
+    retired: *RetiredLayers,
+) FlightError!void {
+    var staged = self.*;
+    staged.core.policy = policy;
+    var slots: [8]level.Output = undefined;
+    staged.core.queue = .init(&slots);
+    if (staged.handshake_buf.len != 0) {
+        try staged.appendHandshakeFragment(payload);
+        staged.processFlightBuffer() catch |err| {
+            if (err == error.MissingRequiredExtension)
+                self.core.missing_extension = staged.core.missing_extension;
+            return err;
         };
-        if (sh.cipher_suite != hrr_suite) return error.IllegalParameter;
-        if (sh.key_share.group() != hrr_group) return error.IllegalParameter;
     } else {
-        // First (and only) ServerHello with no prior HRR: collapse the dual
-        // transcript to the negotiated hash's arm.
-        const b = self.suite.buffering;
-        self.suite = switch (sh.cipher_suite) {
-            .aes_128_gcm_sha256, .chacha20_poly1305_sha256 => .{
-                .sha256 = HashArm(hkdf.HkdfSha256, Sha256).init(b.sha256, sh.cipher_suite),
-            },
-            .aes_256_gcm_sha384 => .{
-                .sha384 = HashArm(hkdf.HkdfSha384, Sha384).init(b.sha384, sh.cipher_suite),
-            },
+        staged.processFlightBytes(payload) catch |err| {
+            if (err == error.MissingRequiredExtension)
+                self.core.missing_extension = staged.core.missing_extension;
+            return err;
         };
     }
-
-    self.suite.update(msg); // transcript now covers ... || ServerHello
-    var dhe: [80]u8 = undefined;
-    const dhe_len: usize = switch (sh.key_share) {
-        .x25519 => |key| blk: {
-            try x25519.sharedSecret(self.keypairs.x25519.secret_key, key, dhe[0..32]);
-            break :blk @as(usize, 32);
-        },
-        .secp256r1 => |key| blk: {
-            try p256.sharedSecret(self.keypairs.p256.secret_key, key, dhe[0..32]);
-            break :blk @as(usize, 32);
-        },
-        .secp384r1 => |key| blk: {
-            const keypair = if (self.keypairs.p384) |*pair| pair else unreachable;
-            try p384.sharedSecret(keypair.secret_key, key, dhe[0..48]);
-            break :blk @as(usize, 48);
-        },
-        // RFC 10024 §4.2-§4.3 — tls validates/splits the selected server
-        // share, derives both components, and combines them in group order.
-        // Pointer capture avoids the Zig x86_64 large-union bug from #65.
-        .kem => |*k| blk: {
-            const client_key = if (self.kem_key) |*key| key else return error.UnexpectedMessage;
-            if (client_key.group != k.group) return error.UnexpectedMessage;
-            var secret: [hybrid_kex.max_shared_secret_len]u8 = undefined;
-            defer crypto.secureZero(u8, &secret);
-            const shared = try hybrid_kex.decapsulate(
-                client_key,
-                k.data.constSlice(),
-                &self.keypairs,
-                &secret,
-            );
-            @memcpy(dhe[0..shared.len], shared);
-            break :blk shared.len;
-        },
-    };
-    defer crypto.secureZero(u8, dhe[0..dhe_len]);
-    // PSK resumption (RFC 8446 §4.2.11): if the server selected our offered
-    // PSK, use it as the early secret. tls offers a single identity, so the
-    // selected index must be 0.
-    const psk: ?[]const u8 = if (sh.selected_identity) |idx| blk: {
-        if (idx != 0) return error.IllegalParameter;
-        if (self.offered_psk == null) return error.UnexpectedExtension;
-        if (self.offered_psk_cipher_suite.hash() != sh.cipher_suite.hash())
-            return error.IllegalParameter;
-        break :blk self.offered_psk;
-    } else null;
-    const keys = try deriveHandshakeKeys(
-        &self.suite,
-        dhe[0..dhe_len],
-        psk,
-        self.traffic_secret_storage,
-    );
-    // Commit only after every fallible step succeeded (#158).
-    self.server_selected_psk = sh.selected_identity != null;
-    self.rx = keys.rx;
-    self.tx = keys.tx;
-    self.state = .wait_ee;
+    staged.discardCoreOutputs();
+    if (staged.early_tx == null) retired.early = self.early_tx;
+    self.* = staged;
 }
 
-pub const FlightError = error{
-    UnexpectedMessage,
-    UnexpectedEof,
-    CertificateKeyTooLarge,
-    HandshakeBufferTooShort,
-    // RFC 8446 §4.2.10 — accepted 0-RTT under a cipher suite or ALPN that
-    // differs from the ticket's (#162).
-    IllegalParameter,
-} ||
-    encrypted_extensions.ParseError ||
-    certificate_request.ParseError ||
-    certificate.ParseError ||
-    certificate.VerifyError ||
-    finished.VerifyError;
-
-/// Process the server's encrypted flight: EncryptedExtensions, Certificate,
-/// CertificateVerify, Finished. `payload` is the decrypted handshake content,
-/// commonly carrying all four messages coalesced in one record.
-///
-/// Each message is absorbed into the transcript, and the two verifications run
-/// against the transcript snapshotted *before* the message they cover is
-/// absorbed (CV signature: through Certificate; Finished MAC: through CV).
-/// RFC 8446 §4.3-§4.4. Advances wait_ee -> connected.
-///
-/// The flight may be split across records at message boundaries (openssl sends
-/// one message per record): self.state persists and each call resumes. A
-/// single handshake message must still fit within one payload — message-
-/// spanning-records reassembly is not yet supported.
 pub fn processFlight(
     self: *ClientHandshake,
     payload: []const u8,
     policy: certificate.Policy,
 ) FlightError!void {
-    if (self.handshake_buf.len != 0) {
-        try self.appendHandshakeFragment(payload);
-        return self.processFlightBuffer(policy);
-    }
-    return self.processFlightBytes(payload, policy);
+    var retired: RetiredLayers = .{};
+    try self.processFlightTransactional(payload, policy, &retired);
+    retired.deinit();
 }
 
-fn processFlightBytes(
-    self: *ClientHandshake,
-    payload: []const u8,
-    policy: certificate.Policy,
-) FlightError!void {
+fn processFlightBytes(self: *ClientHandshake, payload: []const u8) FlightError!void {
     if (payload.len == 0) return error.UnexpectedMessage;
-    var hr: HandshakeReader = .init(payload);
+    var reader: HandshakeReader = .init(payload);
     while (true) {
-        const msg = hr.next() catch |err| switch (err) {
+        const msg = reader.next() catch |err| switch (err) {
             error.UnexpectedEof => {
-                try self.stashHandshakeFragment(payload[hr.r.end..]);
+                try self.stashHandshakeFragment(payload[reader.r.end..]);
                 return;
             },
         } orelse return;
-        try self.processFlightMessage(msg, policy);
-        if (self.state == .send_finished) {
-            if (hr.r.remaining().len != 0) return error.UnexpectedMessage;
+        try self.processFlightMessage(msg);
+        if (self.state() == .send_finished) {
+            if (reader.r.remaining().len != 0) return error.UnexpectedMessage;
             return;
         }
     }
 }
 
-fn processFlightBuffer(self: *ClientHandshake, policy: certificate.Policy) FlightError!void {
-    var hr: HandshakeReader = .init(self.handshake_buf.constSlice());
+fn processFlightBuffer(self: *ClientHandshake) FlightError!void {
+    var reader: HandshakeReader = .init(self.handshake_buf.constSlice());
     while (true) {
-        const msg = hr.next() catch |err| switch (err) {
+        const msg = reader.next() catch |err| switch (err) {
             error.UnexpectedEof => {
-                const partial = self.handshake_buf.constSlice()[hr.r.end..];
+                const partial = self.handshake_buf.constSlice()[reader.r.end..];
                 self.handshake_buf.retainFrom(partial) catch unreachable;
                 return;
             },
@@ -1964,179 +1006,51 @@ fn processFlightBuffer(self: *ClientHandshake, policy: certificate.Policy) Fligh
             self.handshake_buf.clear();
             return;
         };
-        try self.processFlightMessage(msg, policy);
-        if (self.state == .send_finished) {
-            if (hr.r.remaining().len != 0) return error.UnexpectedMessage;
+        try self.processFlightMessage(msg);
+        if (self.state() == .send_finished) {
+            if (reader.r.remaining().len != 0) return error.UnexpectedMessage;
             self.handshake_buf.clear();
             return;
         }
     }
 }
 
-fn processServerCertificate(
-    self: *ClientHandshake,
-    msg: HandshakeReader.Message,
-    policy: certificate.Policy,
-) FlightError!void {
-    if (msg.type != .certificate) return error.UnexpectedMessage;
-    var effective_schemes: [
-        signature.max_certificate_signature_schemes
-    ]SignatureScheme = undefined;
-    var effective_policy = policy;
-    effective_policy.certificate_signature_schemes =
-        self.offered_cert_signature_schemes.intersect(
-            policy.certificate_signature_schemes,
-            &effective_schemes,
-        );
-    // Extract and copy the leaf public key now; it must survive until
-    // CertificateVerify, which may arrive in a later record.
-    const pk = try certificate.parse(msg.raw, effective_policy);
-    try self.retainPeerCertificate(msg.raw);
-    self.leaf_pub_key.clear();
-    self.leaf_pub_key.appendSlice(pk) catch return error.CertificateKeyTooLarge;
-    self.server_flight_progress = .certificate_verified;
-    self.suite.update(msg.raw);
-    self.state = .wait_cv;
+fn processFlightMessage(self: *ClientHandshake, msg: HandshakeReader.Message) FlightError!void {
+    const before = self.core.state();
+    self.core.provideHandshake(.handshake, msg.raw) catch |err| return switch (err) {
+        error.WrongLevel => error.UnexpectedMessage,
+        else => err,
+    };
+    if (before == .wait_certificate and msg.type == .certificate)
+        try self.retainPeerCertificate(msg.raw);
+    if (before == .wait_encrypted_extensions) {
+        if (self.core.selectedAlpn()) |protocol| {
+            self.selected_alpn.clear();
+            self.selected_alpn.appendSliceAssumeCapacity(protocol);
+        }
+        if (self.peer_extensions) |sink| sink.* = self.core.extension_sink;
+        if (self.core.earlyDataStatus() == .accepted and self.early_tx == null)
+            return error.UnexpectedMessage;
+        if (self.core.earlyDataStatus() == .not_accepted) self.early_tx = null;
+    }
 }
 
-fn retainPeerCertificate(
-    self: *ClientHandshake,
-    msg: []const u8,
-) error{HandshakeBufferTooShort}!void {
+fn retainPeerCertificate(self: *ClientHandshake, msg: []const u8) FlightError!void {
     if (self.peer_certificate.buffer.len == 0) return;
     self.peer_certificate.retainFrom(msg) catch return error.HandshakeBufferTooShort;
     self.peer_chain.clear();
-
-    var r: wiremod.Reader = .init(self.peer_certificate.constSlice());
-    r.assumeSkip(4); // Handshake header already validated by certificate.parse.
-    r.assumeSkip(r.assumeRead(u8)); // certificate_request_context
-    const list_len = r.assumeRead(u24);
-    const list_end = r.end + list_len;
-    while (r.end < list_end) {
-        const cert_len = r.assumeRead(u24);
-        const cert_der = r.assumeReadSlice(cert_len);
-        r.assumeSkip(r.assumeRead(u16)); // CertificateEntry.extensions
+    var reader: wiremod.Reader = .init(self.peer_certificate.constSlice());
+    reader.assumeSkip(4);
+    reader.assumeSkip(reader.assumeRead(u8));
+    const list_len = reader.assumeRead(u24);
+    const list_end = reader.end + list_len;
+    while (reader.end < list_end) {
+        const cert_len = reader.assumeRead(u24);
+        const cert_der = reader.assumeReadSlice(cert_len);
+        reader.assumeSkip(reader.assumeRead(u16));
         self.peer_chain.append(cert_der) catch unreachable;
     }
-    assert(r.end == list_end);
-}
-
-fn saveServerFinishedHash(self: *ClientHandshake) void {
-    self.server_finished_hash_len = writeTranscriptHash(&self.suite, &self.server_finished_hash);
-}
-
-fn processFlightMessage(
-    self: *ClientHandshake,
-    msg: HandshakeReader.Message,
-    policy: certificate.Policy,
-) FlightError!void {
-    switch (self.state) {
-        .wait_ee => {
-            if (msg.type != .encrypted_extensions) return error.UnexpectedMessage;
-            const ee = try encrypted_extensions.parse(msg.raw, self.alpn_protocols, .{
-                .offered_extensions = self.offered_extensions,
-                .allowed_extensions = self.extra_extensions,
-                .received = self.peer_extensions,
-                .required_extensions = self.required_extensions,
-                .missing_out = &self.missing_extension,
-            });
-            if (ee.alpn_protocol) |protocol| {
-                self.selected_alpn.clear();
-                self.selected_alpn.appendSliceAssumeCapacity(protocol);
-            }
-            // RFC 8446 §4.2.10, §4.5 — accepting 0-RTT requires our PSK,
-            // installed early keys, and no HelloRetryRequest. Otherwise the
-            // client could report acceptance without being able to send EOED.
-            if (ee.early_data_accepted) {
-                if (!self.server_selected_psk or
-                    self.early_tx == null or
-                    self.retry_selected_group != null)
-                {
-                    return error.UnexpectedMessage;
-                }
-                // RFC 8446 §4.2.10 — when the server accepts early_data, the
-                // negotiated cipher suite (full identity, not just the HKDF
-                // hash) and the selected ALPN MUST equal the ticket's; a
-                // server whose preferences drifted must decline early data
-                // instead. Abort with illegal_parameter on mismatch (#162).
-                if (self.cipherSuite() != self.offered_psk_cipher_suite)
-                    return error.IllegalParameter;
-                const ee_alpn: []const u8 = ee.alpn_protocol orelse "";
-                if (!mem.eql(u8, ee_alpn, self.offered_psk_alpn))
-                    return error.IllegalParameter;
-                self.server_accepted_early_data = true;
-            } else {
-                self.server_accepted_early_data = false;
-                if (self.early_tx != null) {
-                    self.early_tx.?.deinit();
-                    self.early_tx = null;
-                }
-            }
-            self.suite.update(msg.raw);
-            self.state = .wait_cert_or_cr;
-        },
-        .wait_cert_or_cr => switch (msg.type) {
-            .certificate_request => {
-                const cr = try certificate_request.parse(msg.raw);
-                if (cr.request_context.len != 0) return error.UnexpectedCertificateRequestContext;
-                self.certificate_request_context.clear();
-                self.certificate_request_context.appendSlice(cr.request_context) catch unreachable;
-                // Capture the server-offered signature schemes so clientFinished
-                // can reject a signer whose scheme the server did not offer
-                // (RFC 8446 §4.4.3).
-                self.offered_cr_signature_schemes.clear();
-                var it = cr.schemeIterator();
-                while (try it.next()) |scheme| {
-                    self.offered_cr_signature_schemes.append(scheme) catch
-                        return error.HandshakeBufferTooShort;
-                }
-                self.received_certificate_request = true;
-                self.suite.update(msg.raw);
-                self.state = .wait_cert;
-            },
-            .certificate => try self.processServerCertificate(msg, policy),
-            // PSK resumption (psk_dhe_ke without server Certificate): the
-            // server sends Finished directly after EncryptedExtensions.
-            // RFC 8446 §4.1.3, §2.2. Only legal when the server selected our
-            // offered PSK — a declined-PSK client gets pure-DHE keys and must
-            // receive a full authenticated flight (Certificate + CV).
-            .finished => {
-                if (!self.server_selected_psk) return error.UnexpectedMessage;
-                verifyServerFinished(&self.suite, msg.raw) catch return error.InvalidVerifyData;
-                self.server_flight_progress = .finished_verified;
-                self.suite.update(msg.raw);
-                self.saveServerFinishedHash();
-                self.state = .send_finished;
-            },
-            else => return error.UnexpectedMessage,
-        },
-        .wait_cert => try self.processServerCertificate(msg, policy),
-        .wait_cv => {
-            if (msg.type != .certificate_verify) return error.UnexpectedMessage;
-            if (self.server_flight_progress != .certificate_verified)
-                return error.UnexpectedMessage;
-            try verifyCertificate(
-                &self.suite,
-                msg.raw,
-                self.leaf_pub_key.constSlice(),
-                self.offered_signature_schemes.constSlice(),
-            );
-            self.server_flight_progress = .certificate_verify_verified;
-            self.suite.update(msg.raw);
-            self.state = .wait_finished;
-        },
-        .wait_finished => {
-            if (msg.type != .finished) return error.UnexpectedMessage;
-            if (self.server_flight_progress != .certificate_verify_verified)
-                return error.UnexpectedMessage;
-            try verifyServerFinished(&self.suite, msg.raw);
-            self.server_flight_progress = .finished_verified;
-            self.suite.update(msg.raw);
-            self.saveServerFinishedHash();
-            self.state = .send_finished;
-        },
-        else => return error.UnexpectedMessage,
-    }
+    assert(reader.end == list_end);
 }
 
 fn appendHandshakeFragment(self: *ClientHandshake, payload: []const u8) FlightError!void {
@@ -2149,379 +1063,225 @@ fn stashHandshakeFragment(self: *ClientHandshake, fragment: []const u8) FlightEr
     self.handshake_buf.appendSlice(fragment) catch return error.HandshakeBufferTooShort;
 }
 
-/// Errors from encrypting an outbound record into the caller's buffer.
-pub const SendError = RecordLayer.EncryptError || error{
-    PendingWrite,
-    PendingKeyUpdateResponse,
-    UnexpectedMessage,
-};
-
-/// Produce the client Finished as a wire-ready (encrypted) record and promote
-/// to application traffic keys. RFC 8446 §4.4.4, §7.1. Advances
-/// send_finished -> connected.
-///
-/// The Finished is encrypted under the still-active handshake-traffic key, then
-/// rx/tx are swapped to application-traffic keys. After this returns, both
-/// directions carry application data. `out` receives the encrypted record and
-/// the returned slice is the bytes to send.
-pub const ClientFinishedError = SendError || signature.SignError || aead.Error || error{
-    UnexpectedMessage,
-    SignatureSchemeNotOffered,
-    BufferTooShort,
-    /// The bare-message path cannot carry a 0-RTT handshake: EndOfEarlyData
-    /// travels under the early traffic key and RFC 9001 §5 omits it from the
-    /// handshake entirely. Not implemented, not a peer fault, and deliberately
-    /// not `UnexpectedMessage` - a caller that forwards this to
-    /// `alert.alertForError` gets `internal_error`, not an alert that blames a
-    /// legal handshake.
+pub const ClientFinishedError = SendError || CoreError || error{
     EarlyDataUnsupported,
+    SignatureSchemeNotOffered,
 };
 
-/// Produce the client Finished as a wire-ready (encrypted) record and promote
-/// to application traffic keys. RFC 8446 §4.4.4, §7.1. Advances
-/// send_finished -> connected.
-///
-/// The plaintext flight is [Certificate] [CertificateVerify] Finished, all
-/// encrypted under the still-active handshake-traffic key, then rx/tx are
-/// promoted to application-traffic keys. The optional Certificate +
-/// CertificateVerify carry client authentication when the server sent
-/// CertificateRequest and the client has credentials (RFC 8446 §4.4.2,
-/// §4.4.3). A client with no credentials sends an empty Certificate, matching
-/// the pre-client-auth behavior. `out` receives the encrypted record. Any
-/// error is terminal for this handshake because flight assembly advances the
-/// transcript; send an alert when possible, then deinit.
-///
-/// A successful call installs application keys without transport I/O.
-/// The caller can then use receiveRecord before Finished reaches the peer.
-pub fn clientFinished(self: *ClientHandshake, out: []u8) ClientFinishedError![]const u8 {
-    assert(self.state == .send_finished);
-    if (self.server_flight_progress != .finished_verified) return error.UnexpectedMessage;
-    if (self.server_finished_hash_len == 0) return error.UnexpectedMessage;
-
-    // RFC 8446 §4.5 — if the server accepted 0-RTT (EE included early_data),
-    // the client MUST send EndOfEarlyData after the server Finished and before
-    // its own Finished. EndOfEarlyData is encrypted under the
-    // client_early_traffic_secret (early_tx) and is the last record under the
-    // early traffic key. The Finished is then encrypted under the handshake
-    // traffic key. Both records are coalesced in the output buffer.
-    var out_pos: usize = 0;
-    if (self.server_accepted_early_data) {
-        if (self.early_tx) |*early_tx| {
-            // EndOfEarlyData: handshake type 0x05, empty body (4 bytes total).
-            const eoe_msg: [4]u8 = .{
-                @backingInt(HandshakeType.end_of_early_data),
-                0,
-                0,
-                0,
-            };
-            // Absorb EndOfEarlyData into the transcript before the Finished
-            // is computed (RFC 8446 §4.5).
-            self.suite.update(&eoe_msg);
-            const eoe_record = early_tx.encrypt(
-                .handshake,
-                &eoe_msg,
-                out[out_pos..],
-            ) catch return error.BufferTooShort;
-            out_pos += eoe_record.len;
-            early_tx.deinit();
-            self.early_tx = null;
-        }
-    } else if (self.early_tx != null) {
-        // Server declined 0-RTT: early_tx was already cleared in wait_ee, but
-        // clean up defensively if it's still set.
-        self.early_tx.?.deinit();
-        self.early_tx = null;
+fn clientFinishedTransactional(
+    self: *ClientHandshake,
+    out: []u8,
+    retired: *RetiredLayers,
+) ClientFinishedError![]const u8 {
+    assert(self.state() == .send_finished);
+    var staged = self.*;
+    var slots: [8]level.Output = undefined;
+    staged.core.queue = .init(&slots);
+    var out_pos: u32 = 0;
+    if (staged.core.earlyDataAccepted()) {
+        out_pos = try staged.sendEndOfEarlyData(out);
+        staged.core.queue = .init(&slots);
+    } else if (staged.early_tx != null) {
+        staged.early_tx = null;
     }
-
-    // The whole client flight (Certificate [+ CertificateVerify] + Finished)
-    // is encrypted into one record, so the plaintext is bounded by the record
-    // plaintext limit. RFC 8446 §5.2.
-    var plain_buf: [frame.max_plaintext_len]u8 = undefined;
-    defer crypto.secureZero(u8, &plain_buf);
-    var flight = try self.assembleClientFlight(&plain_buf);
+    var plaintext: [frame.max_plaintext_len]u8 = undefined;
+    defer crypto.secureZero(u8, &plaintext);
+    _ = staged.core.sendClientFinished(&plaintext) catch |err| return switch (err) {
+        error.NoCommonSignatureScheme => error.SignatureSchemeNotOffered,
+        else => err,
+    };
+    const flight_len = staged.drainCoreMessageBytes();
+    const layers = try makeRecordLayers(
+        staged.core.selectedSuite().?,
+        staged.core.applicationSecrets().?,
+    );
     errdefer {
-        flight.keys.tx.deinit();
-        flight.keys.rx.deinit();
+        var owned = layers;
+        owned.rx.deinit();
+        owned.tx.deinit();
     }
-
-    // Encrypt under the handshake-traffic key that is still installed, then
-    // promote: the Finished is the last handshake-protected message.
-    const record = self.tx.encrypt(
+    const record = staged.tx.encrypt(
         .handshake,
-        flight.plaintext,
+        plaintext[0..flight_len],
         out[out_pos..],
     ) catch return error.BufferTooShort;
-    self.promoteToApplicationKeys(flight.keys);
+    staged.rx = layers.rx;
+    staged.tx = layers.tx;
+    retired.rx = self.rx;
+    retired.tx = self.tx;
+    retired.early = self.early_tx;
+    self.* = staged;
     return out[0 .. out_pos + record.len];
 }
 
-/// Assemble [Certificate] [CertificateVerify] Finished into `scratch` and
-/// derive the application traffic keys. Does not encrypt and does not promote:
-/// the record path encrypts the plaintext with the handshake keys and then
-/// calls `promoteToApplicationKeys`, and the bare-message path does the same
-/// without a record.
-///
-/// Shared by `clientFinished` and `clientFinishedMessage` so the two entry
-/// points cannot drift.
-fn assembleClientFlight(
-    self: *ClientHandshake,
-    scratch: []u8,
-) ClientFinishedError!struct {
-    plaintext: []const u8,
-    keys: HandshakeKeys.WithFinished,
-} {
-    var plain_len: usize = 0;
+pub fn clientFinished(self: *ClientHandshake, out: []u8) ClientFinishedError![]const u8 {
+    var retired: RetiredLayers = .{};
+    const record = try self.clientFinishedTransactional(out, &retired);
+    retired.deinit();
+    return record;
+}
 
-    if (self.received_certificate_request) {
-        const creds = self.client_credentials;
-        const ctx = self.certificate_request_context.constSlice();
+fn sendEndOfEarlyData(self: *ClientHandshake, out: []u8) ClientFinishedError!u32 {
+    var msg: [4]u8 = undefined;
+    _ = try self.core.sendEndOfEarlyData(&msg);
+    const record = self.early_tx.?.encrypt(.handshake, &msg, out) catch
+        return error.BufferTooShort;
+    self.early_tx = null;
+    self.discardCoreOutputs();
+    return @intCast(record.len);
+}
 
-        // Certificate: real chain when credentials are configured, empty
-        // otherwise (existing behavior). RFC 8446 §4.4.2.
-        const cert = if (creds) |c|
-            c.chain.encode(scratch[plain_len..], ctx) catch
-                return error.BufferTooShort
-        else
-            certificate.encode(
-                scratch[plain_len..],
-                ctx,
-                &.{},
-            ) catch unreachable;
-        self.suite.update(cert);
-        plain_len += cert.len;
-
-        // CertificateVerify only when the client has a signer. RFC 8446 §4.4.3:
-        // the signature scheme MUST be one the server offered in the
-        // CertificateRequest, and the signature is over
-        // client_context || transcript_hash (through Certificate).
-        if (creds) |c| {
-            if (mem.findScalar(
-                SignatureScheme,
-                self.offered_cr_signature_schemes.constSlice(),
-                c.signer.scheme,
-            ) == null) return error.SignatureSchemeNotOffered;
-
-            const cv_ctx_len = certificate.client_certificate_verify_context.len;
-            var cv_input: [cv_ctx_len + 48]u8 = undefined;
-            cv_input[0..cv_ctx_len].* = certificate.client_certificate_verify_context.*;
-            const th_len: usize = switch (self.suite) {
-                .buffering => unreachable,
-                inline .sha256, .sha384 => |*s| blk: {
-                    const th = s.transcript.peek();
-                    @memcpy(cv_input[cv_ctx_len..][0..th.len], &th);
-                    break :blk th.len;
-                },
-            };
-            var sig_buf: [512]u8 = undefined;
-            const sig = c.signer.sign(
-                c.signer.context,
-                cv_input[0 .. cv_ctx_len + th_len],
-                &sig_buf,
-            ) catch |err| return switch (err) {
-                error.BufferTooShort => error.BufferTooShort,
-                else => |e| e,
-            };
-            const cv = certificate.encodeCertificateVerify(
-                scratch[plain_len..],
-                c.signer.scheme,
-                sig,
-            ) catch return error.BufferTooShort;
-            self.suite.update(cv);
-            plain_len += cv.len;
-        }
-    }
-
-    var keys = finishHandshake(
-        &self.suite,
-        scratch[plain_len..],
-        self.server_finished_hash[0..self.server_finished_hash_len],
-        self.traffic_secret_storage,
-    ) catch |err| return switch (err) {
-        error.BufferTooShort => error.BufferTooShort,
-        else => |e| e,
+fn drainCoreMessageBytes(self: *ClientHandshake) u32 {
+    var len: u32 = 0;
+    while (self.core.next()) |output| switch (output) {
+        .message => |msg| len += @intCast(msg.bytes.len),
+        else => {},
     };
-    errdefer {
-        keys.tx.deinit();
-        keys.rx.deinit();
-    }
-    plain_len += keys.finished.len;
-    return .{ .plaintext = scratch[0..plain_len], .keys = keys };
+    self.core.queue = .init(&.{});
+    return len;
 }
 
-/// Swap the handshake traffic layers for the application ones. The Finished is
-/// the last handshake-protected message; after this both directions carry
-/// application data.
-fn promoteToApplicationKeys(
-    self: *ClientHandshake,
-    keys: HandshakeKeys.WithFinished,
-) void {
-    self.tx.deinit();
-    self.rx.deinit();
-    self.tx = keys.tx;
-    self.rx = keys.rx;
-    self.state = .connected;
-}
-
-/// Produce the client Finished as a bare handshake message and promote to
-/// application traffic keys. The wire framing and encryption belong to the
-/// caller: QUIC places these bytes in a CRYPTO frame. RFC 8446 §4.4.4, §7.1.
-///
-/// Same state machine as `clientFinished`: both assemble the flight through
-/// `assembleClientFlight`, so the two entry points cannot drift. `out`
-/// receives the plaintext flight, which is [Certificate] [CertificateVerify]
-/// Finished, and the returned slice is exactly what `clientFinished` would
-/// encrypt into a record.
-///
-/// 0-RTT is rejected with `error.EarlyDataUnsupported`: EndOfEarlyData travels
-/// under the early traffic key and is not part of this plaintext flight
-/// (RFC 9001 §5 omits it entirely). This is a missing feature in the bare
-/// path, not a peer protocol error.
 pub fn clientFinishedMessage(
     self: *ClientHandshake,
     out: []u8,
 ) ClientFinishedError![]const u8 {
-    assert(self.state == .send_finished);
-    if (self.server_flight_progress != .finished_verified) return error.UnexpectedMessage;
-    if (self.server_finished_hash_len == 0) return error.UnexpectedMessage;
-    if (self.server_accepted_early_data) return error.EarlyDataUnsupported;
-    if (self.early_tx != null) {
-        self.early_tx.?.deinit();
-        self.early_tx = null;
-    }
-
-    var flight = try self.assembleClientFlight(out);
-    errdefer {
-        flight.keys.tx.deinit();
-        flight.keys.rx.deinit();
-    }
-    self.promoteToApplicationKeys(flight.keys);
-    return flight.plaintext;
-}
-
-pub const ReceiveError = RecordLayer.DecryptError || alert.ParseError ||
-    NewSessionTicket.ParseError ||
-    error{
-        UnexpectedEof,
-        UnexpectedRecord,
-        UnexpectedMessage,
-        IllegalParameter,
-        TooManyKeyUpdates,
-        TooManyNewSessionTickets,
-        PeerAlert,
+    assert(self.state() == .send_finished);
+    if (self.core.earlyDataAccepted()) return error.EarlyDataUnsupported;
+    var staged = self.*;
+    staged.early_tx = null;
+    var slots: [8]level.Output = undefined;
+    staged.core.queue = .init(&slots);
+    _ = staged.core.sendClientFinished(out) catch |err| return switch (err) {
+        error.NoCommonSignatureScheme => error.SignatureSchemeNotOffered,
+        else => err,
     };
-
-/// Process one connected-state record without touching TX state or the
-/// pending-write latch. The caller owns any KeyUpdate response. This permits a
-/// full-duplex driver to continue RX while a TX record drains. RFC 8446 §4.6.3.
-pub fn receiveRecord(self: *ClientHandshake, record: []u8) ReceiveError!ReceiveEvent {
-    assert(self.state == .connected);
-    const dec = try handshake.decryptProtected(&self.rx, record);
-    return self.receivePlaintextRecord(dec.content_type, dec.content);
+    const flight_len = staged.drainCoreMessageBytes();
+    const layers = try makeRecordLayers(
+        staged.core.selectedSuite().?,
+        staged.core.applicationSecrets().?,
+    );
+    staged.rx = layers.rx;
+    staged.tx = layers.tx;
+    self.rx.deinit();
+    self.tx.deinit();
+    if (self.early_tx) |*early| early.deinit();
+    self.* = staged;
+    return out[0..flight_len];
 }
 
-/// Process one complete record already decrypted by Linux kTLS. Call exactly
-/// once per `TLS_GET_RECORD_TYPE` result; the record boundary is security-
-/// relevant for KeyUpdate. The kernel owns record sequence advancement.
+pub const ReceiveError = RecordLayer.DecryptError || CoreError || alert.ParseError ||
+    error{ UnexpectedRecord, PeerAlert };
+
+pub fn receiveRecord(self: *ClientHandshake, record: []u8) ReceiveError!ReceiveEvent {
+    assert(self.isConnected());
+    var staged = self.*;
+    var retired_rx: ?RecordLayer = null;
+    errdefer if (retired_rx != null) staged.rx.deinit();
+    const dec = try handshake.decryptProtected(&staged.rx, record);
+    const event = staged.receivePlaintextRecord(
+        dec.content_type,
+        dec.content,
+        &retired_rx,
+    ) catch |err| {
+        if (err == error.PeerAlert) self.core.last_alert = staged.core.last_alert;
+        return err;
+    };
+    if (retired_rx) |*old| old.deinit();
+    self.* = staged;
+    return event;
+}
+
 pub fn receiveKtlsRecord(
     self: *ClientHandshake,
     content_type: frame.ContentType,
     content: []u8,
 ) ReceiveError!ReceiveEvent {
-    assert(self.state == .connected);
-    return self.receivePlaintextRecord(content_type, content);
+    assert(self.isConnected());
+    var staged = self.*;
+    var retired_rx: ?RecordLayer = null;
+    errdefer if (retired_rx != null) staged.rx.deinit();
+    const event = staged.receivePlaintextRecord(content_type, content, &retired_rx) catch |err| {
+        if (err == error.PeerAlert) self.core.last_alert = staged.core.last_alert;
+        return err;
+    };
+    if (retired_rx) |*old| old.deinit();
+    self.* = staged;
+    return event;
 }
 
 fn receivePlaintextRecord(
     self: *ClientHandshake,
     content_type: frame.ContentType,
     content: []u8,
+    retired_rx: *?RecordLayer,
 ) ReceiveError!ReceiveEvent {
+    var slots: [8]level.Output = undefined;
+    self.core.queue = .init(&slots);
     switch (content_type) {
         .application_data => {
-            if (content.len > 0) {
-                self.post_handshake_key_update_count = 0;
-                self.post_handshake_new_session_ticket_count = 0;
-            }
+            try self.core.provideApplicationData(content);
+            self.discardCoreOutputs();
             return .{ .application_data = content };
         },
-        .handshake => {
-            if (content.len == 0) return error.UnexpectedMessage;
-            var respond = false;
-            var saw_key_update = false;
-            var nst_event: ?NewSessionTicket = null;
-            var hr: HandshakeReader = .init(content);
-            while (try hr.next()) |msg| {
-                switch (msg.type) {
-                    .key_update => {
-                        self.post_handshake_key_update_count +|= 1;
-                        if (self.post_handshake_key_update_count >
-                            max_post_handshake_key_updates)
-                        {
-                            return error.TooManyKeyUpdates;
-                        }
-                        // RFC 8446 §5.1: a message immediately preceding a key
-                        // change MUST align with a record boundary. A KeyUpdate
-                        // sharing its record with anything that follows would be
-                        // protected under a different key epoch than it implies.
-                        // Reject before ratcheting (cf. Go CVE-2026-32283).
-                        if (hr.r.remaining().len != 0) return error.UnexpectedMessage;
-                        if (try handshake.parseKeyUpdate(msg.raw) == .update_requested) {
-                            respond = true;
-                        }
-                        // Ratchet the receive key only after consuming the
-                        // KeyUpdate (RFC 8446 §4.6.3).
-                        const next_rx = try self.suite.ratchetServerKey();
-                        self.rx.deinit();
-                        self.rx = next_rx;
-                        saw_key_update = true;
-                    },
-                    .new_session_ticket => {
-                        self.post_handshake_new_session_ticket_count +|= 1;
-                        if (self.post_handshake_new_session_ticket_count >
-                            max_post_handshake_new_session_tickets)
-                        {
-                            return error.TooManyNewSessionTickets;
-                        }
-                        // Parse and surface to the caller; the caller calls
-                        // deriveSessionTicket to store resumption material.
-                        // RFC 8446 §4.6.1. If multiple tickets are coalesced in
-                        // one record, the last one is surfaced.
-                        nst_event = try NewSessionTicket.parse(msg.raw);
-                    },
-                    else => return error.UnexpectedMessage,
-                }
-            }
-            // A KeyUpdate must be last in its record (§5.1). A preceding
-            // NewSessionTicket is therefore secondary to the epoch change.
-            if (saw_key_update) {
-                if (respond) self.key_update_obligation = .response_owed;
-                return .{ .key_update = if (respond)
-                    .update_requested
-                else
-                    .update_not_requested };
-            }
-            if (nst_event) |nst| return .{ .new_session_ticket = nst };
-            return .none;
-        },
+        .handshake => return self.receiveHandshake(content, retired_rx),
         .alert => {
-            const a = try alert.parse(content);
-            if (a.isCloseNotify()) return .closed;
-            self.last_peer_alert = a;
+            try self.core.provideAlert(.application, content);
+            self.discardCoreOutputs();
+            const parsed = try alert.parse(content);
+            if (parsed.isCloseNotify()) return .closed;
             return error.PeerAlert;
         },
         else => return error.UnexpectedRecord,
     }
 }
 
+fn receiveHandshake(
+    self: *ClientHandshake,
+    content: []const u8,
+    retired_rx: *?RecordLayer,
+) ReceiveError!ReceiveEvent {
+    if (content.len == 0) return error.UnexpectedMessage;
+    var response = false;
+    var saw_key_update = false;
+    var reader: HandshakeReader = .init(content);
+    while (try reader.next()) |msg| {
+        if (msg.type == .key_update and reader.r.remaining().len != 0)
+            return error.UnexpectedMessage;
+        try self.core.provideApplication(.application, msg.raw);
+        if (msg.type == .key_update) {
+            const request = try handshake.parseKeyUpdate(msg.raw);
+            response = request == .update_requested;
+            saw_key_update = true;
+            const next_rx = try makeRecordLayer(
+                self.core.selectedSuite().?,
+                self.core.applicationSecrets().?.server[0..self.core.applicationSecrets().?.len],
+            );
+            retired_rx.* = self.rx;
+            self.rx = next_rx;
+        }
+    }
+    self.discardCoreOutputs();
+    if (response) self.key_update_obligation = .response_owed;
+    if (saw_key_update) return .{ .key_update = if (response)
+        .update_requested
+    else
+        .update_not_requested };
+    if (self.core.lastTicket()) |ticket| return .{ .new_session_ticket = ticket };
+    return .none;
+}
+
 fn handleConnected(
     self: *ClientHandshake,
     record: []u8,
     out: []u8,
+    retired: *RetiredLayers,
 ) (ReceiveError || SendError)!Event {
-    return switch (try self.receiveRecord(record)) {
+    const dec = try handshake.decryptProtected(&self.rx, record);
+    const received = try self.receivePlaintextRecord(dec.content_type, dec.content, &retired.rx);
+    return switch (received) {
         .application_data => |data| .{ .application_data = data },
         .key_update => |request| if (request == .update_requested) blk: {
-            const response = try self.sendKeyUpdate(out, .update_not_requested);
+            const response = try self.sendKeyUpdateDirect(out, .update_not_requested, &retired.tx);
             break :blk .{ .key_update = .{ .response = response, .rx = true, .tx = true } };
         } else .{ .key_update = .{ .response = null, .rx = true, .tx = false } },
         .new_session_ticket => |ticket| .{ .new_session_ticket = ticket },
@@ -2530,25 +1290,87 @@ fn handleConnected(
     };
 }
 
-/// Send a KeyUpdate. Encrypts the message under the current (old) send key,
-/// then ratchets our send key so subsequent records use the next generation
-/// (RFC 8446 §4.6.3, §7.2). `request` asks the peer to update in return.
 pub fn sendKeyUpdate(
     self: *ClientHandshake,
     out: []u8,
     request: KeyUpdateRequest,
 ) SendError![]const u8 {
-    return handshake.sendKeyUpdate(.client, self, out, request);
+    assert(self.isConnected());
+    if (self.pending_write.isPending()) return error.PendingWrite;
+    var staged = self.*;
+    var retired_tx: ?RecordLayer = null;
+    errdefer if (retired_tx != null) staged.tx.deinit();
+    const record = try staged.sendKeyUpdateDirect(out, request, &retired_tx);
+    if (retired_tx) |*old| old.deinit();
+    self.* = staged;
+    return record;
 }
 
-/// Advance client TX after Linux kTLS has accepted a KeyUpdate control record
-/// under the old key. `request` must match that record; a not-requested update
-/// satisfies any owed response. Install `txKtlsInfo()` before any later send.
+fn sendKeyUpdateDirect(
+    self: *ClientHandshake,
+    out: []u8,
+    request: KeyUpdateRequest,
+    retired_tx: *?RecordLayer,
+) SendError![]const u8 {
+    var msg: [5]u8 = undefined;
+    var slots: [4]level.Output = undefined;
+    self.core.queue = .init(&slots);
+    _ = self.core.sendKeyUpdate(request, &msg) catch |err| switch (err) {
+        error.BufferTooShort, error.QueueFull => unreachable,
+        error.UnexpectedMessage => return error.UnexpectedMessage,
+        error.AuthenticationFailed,
+        error.AeadSetupFailed,
+        error.AeadEncryptFailed,
+        error.InputAliasesOutput,
+        error.SliceLengthMismatch,
+        => |failure| return failure,
+        else => unreachable,
+    };
+    self.discardCoreOutputs();
+    const record = try self.tx.encrypt(.handshake, &msg, out);
+    const secrets = self.core.applicationSecrets().?;
+    const next_tx = try makeRecordLayer(
+        self.core.selectedSuite().?,
+        secrets.client[0..secrets.len],
+    );
+    retired_tx.* = self.tx;
+    self.tx = next_tx;
+    if (request == .update_not_requested) self.key_update_obligation = .none;
+    self.pending_write.mark();
+    return record;
+}
+
 pub fn ratchetKtlsTx(
     self: *ClientHandshake,
     request: KeyUpdateRequest,
 ) SendError!void {
-    return handshake.ratchetKtlsTx(.client, self, request);
+    assert(self.isConnected());
+    if (self.pending_write.isPending()) return error.PendingWrite;
+    var staged = self.*;
+    var msg: [5]u8 = undefined;
+    var slots: [4]level.Output = undefined;
+    staged.core.queue = .init(&slots);
+    _ = staged.core.sendKeyUpdate(request, &msg) catch |err| switch (err) {
+        error.BufferTooShort, error.QueueFull => unreachable,
+        error.UnexpectedMessage => return error.UnexpectedMessage,
+        error.AuthenticationFailed,
+        error.AeadSetupFailed,
+        error.AeadEncryptFailed,
+        error.InputAliasesOutput,
+        error.SliceLengthMismatch,
+        => |failure| return failure,
+        else => unreachable,
+    };
+    staged.discardCoreOutputs();
+    const secrets = staged.core.applicationSecrets().?;
+    const next_tx = try makeRecordLayer(
+        staged.core.selectedSuite().?,
+        secrets.client[0..secrets.len],
+    );
+    self.tx.deinit();
+    staged.tx = next_tx;
+    if (request == .update_not_requested) staged.key_update_obligation = .none;
+    self.* = staged;
 }
 
 // RFC 8448 §3 raw handshake messages (4-byte handshake header included, no
@@ -2603,11 +1425,11 @@ const rfc8448_server_hello = [_]u8{
 test "transcript hash: RFC 8448 §3 ClientHello || ServerHello" {
     var hs: ClientHandshake = .init(try testConfig(.{ .secret_key = .zero, .public_key = .zero }));
     defer hs.deinit();
-    hs.suite.update(&rfc8448_client_hello);
-    hs.suite.update(&rfc8448_server_hello);
+    hs.core.suite.update(&rfc8448_client_hello);
+    hs.core.suite.update(&rfc8448_server_hello);
 
     // Still buffering (no ServerHello processed); check the SHA-256 candidate.
-    const th = hs.suite.buffering.sha256.peek();
+    const th = hs.core.suite.buffering.sha256.peek();
     try testing.expectEqualSlices(u8, &.{
         0x86, 0x0c, 0x06, 0xed, 0xc0, 0x78, 0x58, 0xee,
         0x8e, 0x78, 0xf0, 0xe7, 0x42, 0x8c, 0x58, 0xed,
@@ -2620,22 +1442,14 @@ test "transcript hash: RFC 8448 §3 ClientHello || ServerHello" {
 // Vectors from RFC 8448 §3. The DHE shared secret and the resulting server
 // handshake write_key / write_iv and server finished_key are ground truth.
 test "deriveHandshakeKeys: RFC 8448 §3 server handshake key/iv/finished" {
-    const dhe = [_]u8{
-        0x8b, 0xd4, 0x05, 0x4f, 0xb5, 0x5b, 0x9d, 0x63,
-        0xfd, 0xfb, 0xac, 0xf9, 0xf0, 0x4b, 0x9f, 0x0d,
-        0x35, 0xe6, 0xd6, 0x3f, 0x53, 0x75, 0x63, 0xef,
-        0xd4, 0x62, 0x72, 0x90, 0x0f, 0x89, 0x49, 0x2d,
-    };
-
-    var hs: ClientHandshake = .init(try testConfig(.{ .secret_key = .zero, .public_key = .zero }));
+    var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
-    hs.suite.update(&rfc8448_client_hello);
-    hs.suite.update(&rfc8448_server_hello);
-    // Collapse to the SHA-256 arm (as processServerHello would for this suite).
-    const b = hs.suite.buffering;
-    hs.suite = .{ .sha256 = HashArm(hkdf.HkdfSha256, Sha256).init(b.sha256, .aes_128_gcm_sha256) };
-
-    var keys = try deriveHandshakeKeys(&hs.suite, &dhe, null, null);
+    hs.injectClientHello(&rfc8448_client_hello);
+    try hs.processServerHello(&rfc8448_server_hello);
+    var keys: RecordLayers = .{
+        .rx = try hs.rx.clone(),
+        .tx = try hs.tx.clone(),
+    };
     defer keys.rx.deinit();
     defer keys.tx.deinit();
 
@@ -2655,7 +1469,7 @@ test "deriveHandshakeKeys: RFC 8448 §3 server handshake key/iv/finished" {
         0x9f, 0x96, 0xb5, 0x37, 0xe8, 0x85, 0xc3, 0x1f,
         0xc0, 0x68, 0xbf, 0x49, 0x2c, 0x65, 0x2f, 0x01,
         0xf2, 0x88, 0xa1, 0xd8, 0xcd, 0xc1, 0x9f, 0xc8,
-    }, &hs.suite.sha256.server_finished_key.data);
+    }, &hs.core.suite.sha256.server_finished_key.data);
 }
 
 // RFC 8448 §3 client ephemeral X25519 keypair (secret + the public from the
@@ -2704,7 +1518,7 @@ test "processServerHello: RFC 8448 §3 installs server handshake keys" {
 
     try hs.processServerHello(&rfc8448_server_hello);
 
-    try testing.expectEqual(.wait_ee, hs.state);
+    try testing.expectEqual(.wait_ee, hs.state());
     try testing.expectEqualSlices(u8, &.{
         0x3f, 0xce, 0x51, 0x60, 0x09, 0xc2, 0x17, 0x27,
         0xd0, 0xf2, 0xe4, 0xe8, 0x6e, 0xe4, 0x03, 0xbc,
@@ -2726,8 +1540,8 @@ test "processServerHello: accepts secp256r1 key_share" {
     var ch_buf: [512]u8 = undefined;
     const ch = try client_hello.encode(&ch_buf, .{
         .random = .zero,
-        .public_key = hs.keypairs.x25519.public_key,
-        .public_key_p256 = hs.keypairs.p256.public_key,
+        .public_key = hs.core.keypairs.?.x25519.public_key,
+        .public_key_p256 = hs.core.keypairs.?.p256.public_key,
         .server_name = null,
         .alpn_protocols = &.{},
     });
@@ -2744,7 +1558,7 @@ test "processServerHello: accepts secp256r1 key_share" {
         &server_ks,
     );
     try hs.processServerHello(sh);
-    try testing.expectEqual(.wait_ee, hs.state);
+    try testing.expectEqual(.wait_ee, hs.state());
 }
 
 // RFC 8446 §4.2.8.2, §6.2 — malformed P-256 key_exchange is illegal_parameter.
@@ -2762,8 +1576,8 @@ test "processServerHello: rejects invalid secp256r1 point" {
     var ch_buf: [512]u8 = undefined;
     const ch = try client_hello.encode(&ch_buf, .{
         .random = .zero,
-        .public_key = hs.keypairs.x25519.public_key,
-        .public_key_p256 = hs.keypairs.p256.public_key,
+        .public_key = hs.core.keypairs.?.x25519.public_key,
+        .public_key_p256 = hs.core.keypairs.?.p256.public_key,
         .server_name = null,
         .alpn_protocols = &.{},
     });
@@ -2788,7 +1602,7 @@ test "processServerHello: rejects unoffered secp256r1 key_share" {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
     var ch_buf: [512]u8 = undefined;
-    const ch = try encodeClientHelloForTest(&ch_buf, hs.keypairs.x25519.public_key);
+    const ch = try encodeClientHelloForTest(&ch_buf, hs.core.keypairs.?.x25519.public_key);
     hs.injectClientHello(ch);
 
     var sh_buf: [192]u8 = undefined;
@@ -2843,7 +1657,7 @@ test "processServerHello: rejects a missing key_share after TLS 1.3 selection" {
     else |err|
         err;
     try testing.expectEqual(error.MissingExtension, failure);
-    try testing.expectEqual(.wait_sh, hs.state);
+    try testing.expectEqual(.wait_sh, hs.state());
     var out: [64]u8 = undefined;
     const response = try hs.sendAlert(alert.alertForError(failure).?, &out);
     try expectPlaintextAlert(response, .missing_extension);
@@ -2854,7 +1668,7 @@ test "processServerHello: rejects unoffered cipher suite" {
     var hs: ClientHandshake = .init(try testConfig(.generate()));
     defer hs.deinit();
     var ch_buf: [512]u8 = undefined;
-    const ch = try encodeClientHelloForTest(&ch_buf, hs.keypairs.x25519.public_key);
+    const ch = try encodeClientHelloForTest(&ch_buf, hs.core.keypairs.?.x25519.public_key);
     // Keep TLS_AES_128_GCM_SHA256 and replace the other recognized suites with unknowns.
     ch_buf[43..47].* = .{ 0x12, 0x34, 0x56, 0x78 };
     hs.injectClientHello(ch);
@@ -2966,9 +1780,10 @@ fn encryptAllZeroInnerForTest(tx: *RecordLayer, inner_len: usize, out: []u8) ![]
 // RFC 8448 uses self-contained test certificates; tests that drive the full
 // Certificate message opt into signature-only chain handling explicitly.
 test "processFlight: stores selected ALPN" {
-    var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
+    var config = try testConfig(rfc8448_client_keypair);
+    config.alpn_protocols = &.{ "h2", "http/1.1" };
+    var hs: ClientHandshake = .init(config);
     defer hs.deinit();
-    hs.offerAlpn(&.{ "h2", "http/1.1" });
     hs.injectClientHello(&rfc8448_client_hello);
     try hs.processServerHello(&rfc8448_server_hello);
 
@@ -2980,13 +1795,14 @@ test "processFlight: stores selected ALPN" {
     };
     try hs.processFlight(&ee, hs.policy);
     try testing.expectEqualStrings("h2", hs.selectedAlpnProtocol().?);
-    try testing.expectEqual(.wait_cert_or_cr, hs.state);
+    try testing.expectEqual(.wait_cert_or_cr, hs.state());
 }
 
 test "processFlight: rejects unoffered ALPN" {
-    var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
+    var config = try testConfig(rfc8448_client_keypair);
+    config.alpn_protocols = &.{"http/1.1"};
+    var hs: ClientHandshake = .init(config);
     defer hs.deinit();
-    hs.offerAlpn(&.{"http/1.1"});
     hs.injectClientHello(&rfc8448_client_hello);
     try hs.processServerHello(&rfc8448_server_hello);
 
@@ -3010,7 +1826,7 @@ test "processFlight: rejects unanchored Certificate by default" {
         error.MissingTrustAnchor,
         hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.policy),
     );
-    try testing.expectEqual(.wait_cert_or_cr, hs.state);
+    try testing.expectEqual(.wait_ee, hs.state());
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
@@ -3041,7 +1857,7 @@ test "processFlight: rejects non-empty server Certificate request context" {
         error.UnexpectedCertificateRequestContext,
         hs.processFlight(bad_cert[0 .. cert.raw.len + 1], hs.policy),
     );
-    try testing.expectEqual(.wait_cert_or_cr, hs.state);
+    try testing.expectEqual(.wait_cert_or_cr, hs.state());
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
@@ -3065,7 +1881,7 @@ test "processFlight: rejects empty server Certificate list" {
         0x00,                                   0x00, 0x00, 0x00,
     };
     try testing.expectError(error.EmptyCertificateList, hs.processFlight(&empty_cert, hs.policy));
-    try testing.expectEqual(.wait_cert_or_cr, hs.state);
+    try testing.expectEqual(.wait_cert_or_cr, hs.state());
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
@@ -3087,7 +1903,7 @@ test "processFlight: rejects unsolicited EncryptedExtensions ALPN" {
         0x02,                                            'h',  '2',
     };
     try testing.expectError(error.UnsupportedExtension, hs.processFlight(&bad_ee, hs.policy));
-    try testing.expectEqual(.wait_ee, hs.state);
+    try testing.expectEqual(.wait_ee, hs.state());
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
@@ -3114,7 +1930,7 @@ test "processFlight: rejects unrequested server CertificateEntry status_request"
     const with_ext = appendLeafCertificateExtensions(&bad_cert, cert.raw.len, &ext);
 
     try testing.expectError(error.UnsupportedExtension, hs.processFlight(with_ext, hs.policy));
-    try testing.expectEqual(.wait_cert_or_cr, hs.state);
+    try testing.expectEqual(.wait_cert_or_cr, hs.state());
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
@@ -3167,8 +1983,7 @@ test "processFlight: RFC 8448 §3 full server flight to connected" {
 
     var flight_buf: [1024]u8 = undefined;
     try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.policy);
-    try testing.expectEqual(.send_finished, hs.state);
-    try testing.expectEqual(.finished_verified, hs.server_flight_progress);
+    try testing.expectEqual(.send_finished, hs.state());
 }
 
 // RFC 8446 §4.4 — Finished is the final message in the server authentication
@@ -3209,7 +2024,7 @@ test "processFlight: reassembles handshake message split across records" {
     defer hs.deinit();
     hs.policy.insecure_no_chain_anchor = true;
     var reassembly: [1024]u8 = undefined;
-    hs.useHandshakeBuffer(&reassembly);
+    hs.bindStorage(.{ .reassembly = &reassembly });
     hs.injectClientHello(&rfc8448_client_hello);
     try hs.processServerHello(&rfc8448_server_hello);
 
@@ -3219,7 +2034,7 @@ test "processFlight: reassembles handshake message split across records" {
     try testing.expectEqual(@as(usize, 2), hs.handshake_buf.len);
     try hs.processFlight(flight[2..], hs.policy);
     try testing.expectEqual(@as(usize, 0), hs.handshake_buf.len);
-    try testing.expectEqual(.send_finished, hs.state);
+    try testing.expectEqual(.send_finished, hs.state());
 }
 
 // RFC 8446 §4.4, §5.1 — reassembly must not discard a handshake message
@@ -3228,7 +2043,7 @@ test "processFlight: buffered path rejects handshake message after server Finish
     var hs = try flightReadyClient();
     defer hs.deinit();
     var reassembly: [2048]u8 = undefined;
-    hs.useHandshakeBuffer(&reassembly);
+    hs.bindStorage(.{ .reassembly = &reassembly });
 
     var flight_buf: [2048]u8 = undefined;
     const flight = rfc8448Fixture("server_flight.b64", &flight_buf);
@@ -3254,7 +2069,7 @@ test "processFlight: RFC 8448 §3 flight split one message per record" {
     while (try hr.next()) |msg| {
         try hs.processFlight(msg.raw, hs.policy);
     }
-    try testing.expectEqual(.send_finished, hs.state);
+    try testing.expectEqual(.send_finished, hs.state());
 }
 
 // RFC 8446 §4.1.3 — a malformed ServerHello is a decode_error failure.
@@ -3266,7 +2081,7 @@ test "handleRecord: malformed ServerHello is rejected" {
     var sh_record = [_]u8{ 0x16, 0x03, 0x03, 0x00, 0x04 } ++ rfc8448_server_hello[0..4].*;
     var out: [64]u8 = undefined;
     try testing.expectError(error.InvalidHandshakeLength, hs.handleRecord(&sh_record, &out));
-    try testing.expectEqual(.wait_sh, hs.state);
+    try testing.expectEqual(.wait_sh, hs.state());
 
     const rec = try hs.sendAlert(.decode_error, &out);
     try expectPlaintextAlert(rec, .decode_error);
@@ -3282,7 +2097,7 @@ test "processFlight: rejects Finished before EncryptedExtensions" {
         @backingInt(HandshakeType.finished), 0x00, 0x00, 0x20,
     } ++ @as([32]u8, @splat(0xaa));
     try testing.expectError(error.UnexpectedMessage, hs.processFlight(&bad_finished, hs.policy));
-    try testing.expectEqual(.wait_ee, hs.state);
+    try testing.expectEqual(.wait_ee, hs.state());
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
@@ -3304,7 +2119,7 @@ test "processFlight: rejects CertificateVerify before Certificate" {
     const cv = (try hr.next()).?;
 
     try testing.expectError(error.UnexpectedMessage, hs.processFlight(cv.raw, hs.policy));
-    try testing.expectEqual(.wait_cert_or_cr, hs.state);
+    try testing.expectEqual(.wait_cert_or_cr, hs.state());
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
@@ -3328,7 +2143,7 @@ test "processFlight: rejects Finished before CertificateVerify" {
     const fin = (try hr.next()).?;
 
     try testing.expectError(error.UnexpectedMessage, hs.processFlight(fin.raw, hs.policy));
-    try testing.expectEqual(.wait_cv, hs.state);
+    try testing.expectEqual(.wait_cv, hs.state());
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
@@ -3452,8 +2267,8 @@ test "processFlight: omitted signature_algorithms_cert falls back to signature_a
 test "processFlight: rejects unoffered CertificateVerify scheme" {
     var hs = try flightReadyClient();
     defer hs.deinit();
-    hs.offered_signature_schemes.clear();
-    try hs.offered_signature_schemes.append(.ecdsa_secp256r1_sha256);
+    hs.core.offered_client_signature_schemes.clear();
+    try hs.core.offered_client_signature_schemes.append(.ecdsa_secp256r1_sha256);
 
     var flight_buf: [1024]u8 = undefined;
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
@@ -3464,7 +2279,7 @@ test "processFlight: rejects unoffered CertificateVerify scheme" {
     const cv = (try hr.next()).?;
 
     try testing.expectError(error.UnsupportedSignatureScheme, hs.processFlight(cv.raw, hs.policy));
-    try testing.expectEqual(.wait_cv, hs.state);
+    try testing.expectEqual(.wait_cv, hs.state());
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
@@ -3494,7 +2309,7 @@ test "processFlight: rejects wrong CertificateVerify signature" {
         error.SignatureVerificationFailed,
         hs.processFlight(bad_cv[0..cv.raw.len], hs.policy),
     );
-    try testing.expectEqual(.wait_cv, hs.state);
+    try testing.expectEqual(.wait_cv, hs.state());
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
@@ -3525,7 +2340,7 @@ test "processFlight: rejects wrong server Finished verify_data" {
         error.InvalidVerifyData,
         hs.processFlight(bad_fin[0..fin.raw.len], hs.policy),
     );
-    try testing.expectEqual(.wait_finished, hs.state);
+    try testing.expectEqual(.wait_finished, hs.state());
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
@@ -3545,7 +2360,7 @@ test "handleRecord: plaintext fatal alert in wait_sh" {
     var alert_record = [_]u8{ 0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28 };
     var out: [64]u8 = undefined;
     try testing.expectError(error.PeerAlert, hs.handleRecord(&alert_record, &out));
-    try testing.expectEqual(.wait_sh, hs.state);
+    try testing.expectEqual(.wait_sh, hs.state());
     try testing.expectEqual(
         @as(?alert.Alert, .{ .level = .fatal, .description = .handshake_failure }),
         hs.lastPeerAlert(),
@@ -3644,7 +2459,7 @@ test "handleRecord: drops valid ChangeCipherSpec after ClientHello" {
     var ccs = [_]u8{ 0x14, 0x03, 0x03, 0x00, 0x01, 0x01 };
     var out: [64]u8 = undefined;
     try testing.expectEqual(Event.none, try hs.handleRecord(&ccs, &out));
-    try testing.expectEqual(.wait_sh, hs.state);
+    try testing.expectEqual(.wait_sh, hs.state());
 }
 
 // RFC 8446 §D.4 — a compatibility CCS must carry exactly byte 0x01.
@@ -3673,7 +2488,7 @@ test "handleRecord: encrypted fatal alert during server flight" {
     @memcpy(wire[0..rec.len], rec);
     var out: [64]u8 = undefined;
     try testing.expectError(error.PeerAlert, hs.handleRecord(wire[0..rec.len], &out));
-    try testing.expectEqual(.wait_ee, hs.state);
+    try testing.expectEqual(.wait_ee, hs.state());
     try testing.expectEqual(
         @as(?alert.Alert, .{ .level = .fatal, .description = .handshake_failure }),
         hs.lastPeerAlert(),
@@ -3698,7 +2513,7 @@ test "handleRecord: rejects server KeyUpdate before Finished" {
     @memcpy(wire[0..rec.len], rec);
     var out: [64]u8 = undefined;
     try testing.expectError(error.UnexpectedMessage, hs.handleRecord(wire[0..rec.len], &out));
-    try testing.expectEqual(.wait_ee, hs.state);
+    try testing.expectEqual(.wait_ee, hs.state());
 }
 
 // RFC 8446 §5 — a record length that exceeds the supplied bytes is incomplete.
@@ -3713,7 +2528,7 @@ test "handleRecord: truncated encrypted flight is rejected" {
         error.IncompleteRecord,
         hs.handleRecord(flight[0 .. flight.len - 1], &out),
     );
-    try testing.expectEqual(.wait_ee, hs.state);
+    try testing.expectEqual(.wait_ee, hs.state());
 }
 
 // RFC 8446 §5.2 — AEAD authentication failure maps to bad_record_mac.
@@ -3727,7 +2542,7 @@ test "handleRecord: corrupted encrypted flight is rejected" {
 
     var out: [128]u8 = undefined;
     try testing.expectError(error.AuthenticationFailed, hs.handleRecord(flight, &out));
-    try testing.expectEqual(.wait_ee, hs.state);
+    try testing.expectEqual(.wait_ee, hs.state());
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
@@ -3749,7 +2564,7 @@ test "handleRecord: post-handshake unexpected inner content type is rejected" {
     @memcpy(wire[0..rec.len], rec);
     var out: [64]u8 = undefined;
     try testing.expectError(error.UnexpectedRecord, hs.handleRecord(wire[0..rec.len], &out));
-    try testing.expectEqual(.connected, hs.state);
+    try testing.expectEqual(.connected, hs.state());
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
@@ -3771,7 +2586,7 @@ test "handleRecord: encrypted application data during server flight is rejected"
     @memcpy(wire[0..rec.len], rec);
     var out: [64]u8 = undefined;
     try testing.expectError(error.UnexpectedRecord, hs.handleRecord(wire[0..rec.len], &out));
-    try testing.expectEqual(.wait_ee, hs.state);
+    try testing.expectEqual(.wait_ee, hs.state());
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
@@ -3802,7 +2617,7 @@ test "clientFinishedMessage: 0-RTT is unsupported, not unexpected_message" {
     try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.policy);
 
     // Simulate a server that accepted 0-RTT for an otherwise complete flight.
-    hs.server_accepted_early_data = true;
+    hs.core.phase.server_finished_verified.early_data = .accepted;
 
     var out: [128]u8 = undefined;
     try testing.expectError(error.EarlyDataUnsupported, hs.clientFinishedMessage(&out));
@@ -3846,8 +2661,8 @@ test "clientFinishedMessage: bare flight equals what the record path encrypts" {
     try testing.expectEqualSlices(u8, message, dec.content);
     try testing.expectEqualSlices(u8, &rfc8448_client_finished, message);
 
-    try testing.expectEqual(.connected, by_record.state);
-    try testing.expectEqual(.connected, by_message.state);
+    try testing.expectEqual(.connected, by_record.state());
+    try testing.expectEqual(.connected, by_message.state());
     try testing.expectEqual(by_record.cipherSuite(), by_message.cipherSuite());
 }
 
@@ -3871,7 +2686,7 @@ test "clientFinished: RFC 8448 §3 emits Finished and upgrades to app keys" {
 
     var out: [128]u8 = undefined;
     const record = try hs.clientFinished(&out);
-    try testing.expectEqual(.connected, hs.state);
+    try testing.expectEqual(.connected, hs.state());
 
     var dec_buf: [128]u8 = undefined;
     @memcpy(dec_buf[0..record.len], record);
@@ -3899,16 +2714,15 @@ test "processFlight: accepts CertificateRequest before server Certificate" {
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
     const ee = (try hr.next()).?;
     try hs.processFlight(ee.raw, hs.policy);
-    try testing.expectEqual(.wait_cert_or_cr, hs.state);
+    try testing.expectEqual(.wait_cert_or_cr, hs.state());
 
     const schemes = [_]SignatureScheme{.ecdsa_secp256r1_sha256};
     var cr_buf: [64]u8 = undefined;
     const cr = try certificate_request.encode(&cr_buf, &schemes);
     try hs.processFlight(cr, hs.policy);
 
-    try testing.expectEqual(.wait_cert, hs.state);
-    try testing.expect(hs.received_certificate_request);
-    try testing.expectEqualSlices(u8, &.{}, hs.certificate_request_context.constSlice());
+    try testing.expectEqual(.wait_cert, hs.state());
+    try testing.expect(hs.core.phase.wait_certificate.certificate_request != null);
 }
 
 // RFC 8446 §4.3.2 — handshake-time CertificateRequest request_context MUST be empty.
@@ -3933,7 +2747,7 @@ test "processFlight: rejects non-empty handshake CertificateRequest context" {
         error.UnexpectedCertificateRequestContext,
         hs.processFlight(&cr, hs.policy),
     );
-    try testing.expectEqual(.wait_cert_or_cr, hs.state);
+    try testing.expectEqual(.wait_cert_or_cr, hs.state());
 }
 
 // RFC 8446 §4.4.2, §4.4.4, §7.1 — when the server requests client auth and
@@ -3947,15 +2761,14 @@ test "clientFinished: sends empty Certificate before Finished for CertificateReq
     try hs.processServerHello(&rfc8448_server_hello);
     var flight_buf: [1024]u8 = undefined;
     try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.policy);
-    hs.received_certificate_request = true;
-    hs.certificate_request_context.clear();
+    hs.core.phase.server_finished_verified.certificate_request = .{ .offered_schemes = .empty };
 
     var peer = try hs.tx.clone();
     defer peer.deinit();
 
     var out: [256]u8 = undefined;
     const record = try hs.clientFinished(&out);
-    try testing.expectEqual(.connected, hs.state);
+    try testing.expectEqual(.connected, hs.state());
 
     var dec_buf: [256]u8 = undefined;
     @memcpy(dec_buf[0..record.len], record);
@@ -3990,27 +2803,29 @@ test "clientFinished: empty CertificateRequest with no credentials still finishe
 
     // No credentials, but simulate a CertificateRequest: clientFinished must
     // still emit the empty-Certificate + Finished path without hanging.
-    hs.received_certificate_request = true;
-    hs.certificate_request_context.clear();
-    hs.offered_cr_signature_schemes.clear();
+    hs.core.phase.server_finished_verified.certificate_request = .{ .offered_schemes = .empty };
 
     var out: [4096]u8 = undefined;
     const record = try hs.clientFinished(&out);
     try testing.expect(record.len > 0);
 }
 
-// Isolate: fromP256Scalar + setCredentials alone (no clientFinished sign path).
-test "client auth: setCredentials stores client credentials" {
+// RFC 8446 §4.4.2, §4.4.3 — Config carries the chain and signer together.
+test "client auth: Config stores client credentials" {
     // ziglint-ignore: Z007 -- Fixture imports stay test-local for published packages (#66).
     const fixtures = @import("fixtures");
-    var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
-    defer hs.deinit();
     var signer: signature.PrivateKey = try .fromP256Scalar(
         fixtures.client_ecdsa_scalar[0..32],
     );
     defer signer.deinit();
-    hs.setCredentials(&.{&fixtures.client_ecdsa_cert_der}, signer.signer());
-    try testing.expect(hs.client_credentials != null);
+    var config = try testConfig(rfc8448_client_keypair);
+    config.credentials = .{
+        .chain = .init(&.{&fixtures.client_ecdsa_cert_der}),
+        .signer = signer.signer(),
+    };
+    var hs: ClientHandshake = .init(config);
+    defer hs.deinit();
+    try testing.expect(hs.core.credentials != null);
 }
 
 // RFC 8446 §7.2 — KeyUpdate key ratchet. After the handshake, ratchet the
@@ -4028,7 +2843,7 @@ test "ratchetClientKey: RFC 8446 §7.2 next application write key" {
     var out: [128]u8 = undefined;
     _ = try hs.clientFinished(&out);
 
-    var rl = try hs.suite.ratchetClientKey();
+    var rl = try hs.core.suite.ratchetClientKey();
     defer rl.deinit();
     try testing.expectEqualSlices(u8, &.{
         0x38, 0x79, 0xd8, 0x2f, 0x5f, 0x14, 0x05, 0x6e,
@@ -4058,15 +2873,15 @@ fn connectedTestClient() !ClientHandshake {
     try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.policy);
     var out: [128]u8 = undefined;
     _ = try hs.clientFinished(&out);
-    try expectHandshakeSecretsZero(&hs.suite);
+    try expectHandshakeSecretsZero(&hs.core.suite);
     return hs;
 }
 
 test "handleRecord: application data resets both post-handshake flood counters" {
     var hs = try connectedTestClient();
     defer hs.deinit();
-    hs.post_handshake_key_update_count = 5;
-    hs.post_handshake_new_session_ticket_count = 7;
+    hs.core.phase.connected.key_update_count = 5;
+    hs.core.phase.connected.new_session_ticket_count = 7;
 
     // The server's sending layer mirrors our rx (server app key, seq 0).
     var server_tx = try hs.rx.clone();
@@ -4079,8 +2894,8 @@ test "handleRecord: application data resets both post-handshake flood counters" 
     var out: [64]u8 = undefined;
     const ev = try hs.handleRecord(rx_buf[0..app_record.len], &out);
     try testing.expectEqualSlices(u8, "ping", ev.application_data);
-    try testing.expectEqual(@as(u8, 0), hs.post_handshake_key_update_count);
-    try testing.expectEqual(@as(u8, 0), hs.post_handshake_new_session_ticket_count);
+    try testing.expectEqual(@as(u8, 0), hs.core.phase.connected.key_update_count);
+    try testing.expectEqual(@as(u8, 0), hs.core.phase.connected.new_session_ticket_count);
 }
 
 // RFC 8446 §4.6.3, §5.2 — RX state is independent from an outstanding TX
@@ -4216,7 +3031,7 @@ test "handleRecord: server KeyUpdate(update_requested) ratchets rx and responds"
     // Server's sending layer (mirrors our rx at seq 0) and our pre-ratchet
     // send-key mirror to decrypt the response. Capture the server's secret_0
     // before receive() ratchets our rx, so we can advance it independently.
-    const server_secret_0 = hs.suite.sha256.server_app_secret;
+    const server_secret_0 = hs.core.suite.sha256.server_app_secret;
     const rx_ktls_0 = hs.rxKtlsInfo();
     const tx_ktls_0 = hs.txKtlsInfo();
     var server_tx = try hs.rx.clone();
@@ -4404,17 +3219,6 @@ test "handleRecord: self-initiated sendKeyUpdate response surfaces rx only" {
     try testing.expectEqualSlices(u8, &(@as([8]u8, @splat(0))), &rx_ktls_1.rec_seq);
 }
 
-// RFC 8446 §6.1 — close_notify is the only alert that cleanly closes.
-// RFC 8446 §6 — alerts before handshake protection are plaintext records.
-test "sendAlert: plaintext fatal alert before ServerHello" {
-    var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
-    defer hs.deinit();
-    var out: [16]u8 = undefined;
-    const rec = try hs.sendAlert(.decode_error, &out);
-    try testing.expectEqualSlices(u8, &.{ 0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x32 }, rec);
-    try testing.expectError(error.PendingWrite, hs.sendAlert(.decode_error, &out));
-}
-
 // RFC 8446 §6.1 — close_notify is sent as a warning-level alert.
 test "sendAlert: encrypted close_notify after handshake" {
     var hs = try connectedTestClient();
@@ -4479,7 +3283,7 @@ test "handleRecord: fatal alert returns PeerAlert" {
 test "handleRecord: NewSessionTicket is surfaced as an event" {
     var hs = try connectedTestClient();
     defer hs.deinit();
-    const next_rx = try hs.suite.ratchetServerKey();
+    const next_rx = try hs.core.suite.ratchetServerKey();
     hs.rx.deinit();
     hs.rx = next_rx;
     var out: [128]u8 = undefined;
@@ -4519,7 +3323,7 @@ test "handleRecord: NewSessionTicket is surfaced as an event" {
 test "clientFinished: RFC 8448 §4 resumption_master_secret over the live transcript" {
     var hs = try connectedTestClient();
     defer hs.deinit();
-    switch (hs.suite) {
+    switch (hs.core.suite) {
         .sha256 => |*s| {
             try testing.expect(s.resumption_master_valid);
             try testing.expectEqualSlices(u8, &.{
@@ -4542,254 +3346,6 @@ test "clientFinished: RFC 8448 §4 resumption_master_secret over the live transc
     }
 }
 
-// RFC 8446 §4.2.11.2 — startWithPsk encodes a ClientHello offering a PSK
-// with the binder computed over the truncated prefix and patched in. Verify
-// the binder matches an independent HMAC over the same prefix.
-test "startWithPsk: binder matches an independent HMAC over the prefix" {
-    var hs: ClientHandshake = .init(.{
-        .keypairs = try .init(.generate()),
-        .host_name = null,
-        .now_sec = 0,
-        .random = .zero,
-    });
-    defer hs.deinit();
-    // Use the RFC 8448 §4 PSK (nonce 00 00 from the §3 resumption master) so
-    // the binder key chain is the vector-tested one.
-    const resumption_master: hkdf.HkdfSha256.Prk = .init(.{
-        0x7d, 0xf2, 0x35, 0xf2, 0x03, 0x1d, 0x2a, 0x05,
-        0x12, 0x87, 0xd0, 0x2b, 0x02, 0x41, 0xb0, 0xbf,
-        0xda, 0xf8, 0x6c, 0xc8, 0x56, 0x23, 0x1f, 0x2d,
-        0x5a, 0xba, 0x46, 0xc4, 0x34, 0xec, 0x19, 0x6c,
-    });
-    const psk = hkdf.HkdfSha256.resumptionPsk(resumption_master, &.{ 0x00, 0x00 });
-    const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
-    var ticket: SessionTicket = .init(0x262a6494, 0, .aes_128_gcm_sha256, null);
-    ticket.identity.appendSliceAssumeCapacity(&identity);
-    ticket.psk.appendSliceAssumeCapacity(&psk.data);
-
-    var out: [1024]u8 = undefined;
-    const record = try hs.startWithPsk(&ticket, &out, false);
-    const ch = record[frame.header_len..];
-
-    // Re-derive the binder independently over the prefix (everything before
-    // the binders list). The prefix length = ch.len - 2 (binders list len) - 2
-    // (binder entry len) - 32 (binder).
-    const prefix_len = ch.len - 2 - 1 - 32;
-    const early = hkdf.HkdfSha256.pskEarlySecret(&psk.data);
-    const binder_key = hkdf.HkdfSha256.resumptionBinderKey(early);
-    const fin_key = hkdf.HkdfSha256.finishedKey(.{ .data = binder_key.data });
-    var th: hkdf.HkdfSha256.TranscriptHash = undefined;
-    Sha256.hash(ch[0..prefix_len], &th.data, .{});
-    const expected = hkdf.HkdfSha256.binder(fin_key, &th);
-
-    // The binder is at the end of the CH (last 32 bytes).
-    try testing.expectEqualSlices(u8, &expected, ch[ch.len - 32 ..][0..32]);
-
-    // The offered identity appears in the pre_shared_key extension.
-    try testing.expect(mem.find(u8, ch, &identity) != null);
-}
-
-// RFC 8446 §4.2.11.1, §4.2.9, §7.1 — an external PSK has age zero and offers
-// only psk_dhe_ke. Both entry points share every ClientHello byte through the
-// binder prefix. Their binders differ because external and resumption PSKs use
-// different labels.
-test "startWithExternalPsk: shares the resumption ClientHello path" {
-    const identity = "nvme0n1";
-    const psk: [32]u8 = @splat(0x42);
-    const keypairs: KeyPairs = .initWithP256(.generate(), try .generate());
-    var resumption: ClientHandshake = .init(.{
-        .keypairs = keypairs,
-        .host_name = null,
-        .now_sec = 0,
-        .random = .zero,
-    });
-    defer resumption.deinit();
-    var external: ClientHandshake = .init(.{
-        .keypairs = keypairs,
-        .host_name = null,
-        .now_sec = 0,
-        .random = .zero,
-    });
-    defer external.deinit();
-
-    var ticket: SessionTicket = .init(0, 0, .aes_128_gcm_sha256, 16384);
-    ticket.identity.appendSliceAssumeCapacity(identity);
-    ticket.psk.appendSliceAssumeCapacity(&psk);
-    var resumption_out: [1024]u8 = undefined;
-    var external_out: [1024]u8 = undefined;
-    const expected = try resumption.startWithPsk(&ticket, &resumption_out, false);
-    const record = try external.startWithExternalPsk(
-        identity,
-        &psk,
-        .aes_128_gcm_sha256,
-        &external_out,
-    );
-    const parsed = try client_hello.parse(record[frame.header_len..], .{});
-    const prefix_len = frame.header_len + parsed.binders_offset;
-    try testing.expectEqualSlices(u8, expected[0..prefix_len], record[0..prefix_len]);
-    try testing.expect(!mem.eql(
-        u8,
-        expected[expected.len - 32 ..],
-        record[record.len - 32 ..],
-    ));
-    try testing.expectEqualSlices(
-        u8,
-        &.{@backingInt(client_hello.PskKeyExchangeMode.psk_dhe_ke)},
-        parsed.psk_key_exchange_modes.?,
-    );
-    try testing.expect(!parsed.offered_early_data);
-    try testing.expectEqual(@as(usize, 0), parsed.alpn_protocols.len);
-    try testing.expect(external.early_tx == null);
-
-    const psk_ext = parsed.psk_ext.?;
-    const age_offset = 2 + 2 + identity.len;
-    try testing.expectEqual(@as(u32, 0), memx.readInt(u32, psk_ext[age_offset..][0..4]));
-    var offers: client_hello.PskOfferIter = try .init(psk_ext);
-    const offer = (try offers.next()).?;
-    try testing.expectEqualStrings(identity, offer.identity);
-    try testing.expectEqual(@as(usize, 32), offer.binder.len);
-    try testing.expect((try offers.next()) == null);
-
-    const H = hkdf.HkdfSha256;
-    const early = H.pskEarlySecret(&psk);
-    const binder_key = H.externalBinderKey(early);
-    const fin_key = H.finishedKey(.{ .data = binder_key.data });
-    var th: H.TranscriptHash = undefined;
-    Sha256.hash(record[frame.header_len..][0..parsed.binders_offset], &th.data, .{});
-    const expected_binder = H.binder(fin_key, &th);
-    try testing.expectEqualSlices(u8, &expected_binder, offer.binder);
-}
-
-// RFC 8446 §4.2.11 — an external identity borrows caller storage and can
-// exceed the 256-byte fixed capacity of a resumption SessionTicket.
-test "startWithExternalPsk: accepts an identity longer than ticket storage" {
-    const identity: [512]u8 = @splat(0x61);
-    const psk: [32]u8 = @splat(0x42);
-    var hs: ClientHandshake = .init(.{
-        .keypairs = try .init(.generate()),
-        .host_name = null,
-        .now_sec = 0,
-        .random = .zero,
-    });
-    defer hs.deinit();
-    var out: [2048]u8 = undefined;
-    const record = try hs.startWithExternalPsk(
-        &identity,
-        &psk,
-        .aes_128_gcm_sha256,
-        &out,
-    );
-    const parsed = try client_hello.parse(record[frame.header_len..], .{});
-    var offers: client_hello.PskOfferIter = try .init(parsed.psk_ext.?);
-    try testing.expectEqualSlices(u8, &identity, (try offers.next()).?.identity);
-}
-
-// RFC 8446 §4.2.11 and RFC 9257 §6 — an external identity is non-empty and an
-// external PSK carries at least 128 bits. Reject caller mistakes before encoding.
-test "startWithExternalPsk: rejects an empty identity and a short key" {
-    const psk: [32]u8 = @splat(0x42);
-    var hs: ClientHandshake = .init(.{
-        .keypairs = try .init(.generate()),
-        .host_name = null,
-        .now_sec = 0,
-        .random = .zero,
-    });
-    defer hs.deinit();
-    var out: [1024]u8 = undefined;
-    try testing.expectError(
-        error.EmptyIdentity,
-        hs.startWithExternalPsk("", &psk, .aes_128_gcm_sha256, &out),
-    );
-    try testing.expectError(
-        error.PskTooShort,
-        hs.startWithExternalPsk("identity", psk[0..15], .aes_128_gcm_sha256, &out),
-    );
-    try testing.expectEqual(.start, hs.state);
-    _ = try hs.startWithExternalPsk("identity", &psk, .aes_128_gcm_sha256, &out);
-}
-
-fn startExternalForTest(identity: []const u8, psk: []const u8, out: []u8) StartError![]const u8 {
-    var hs: ClientHandshake = .init(.{
-        .keypairs = try .init(.generate()),
-        .host_name = null,
-        .now_sec = 0,
-        .random = .zero,
-    });
-    defer hs.deinit();
-    return hs.startWithExternalPsk(identity, psk, .aes_128_gcm_sha256, out);
-}
-
-// RFC 8446 §5.1 — one ClientHello record carries at most 2^14 bytes. The
-// extension vector also retains its u16 bound at larger caller input sizes.
-test "startWithExternalPsk: bounds the encoded ClientHello" {
-    const psk: [32]u8 = @splat(0x42);
-    var probe_out: [1024]u8 = undefined;
-    const probe = try startExternalForTest("x", &psk, &probe_out);
-    const overhead = probe.len - 1;
-    const exact_identity_len = frame.max_plaintext_len + frame.header_len - overhead;
-
-    var identity: [std.math.maxInt(u16)]u8 = @splat(0x61);
-    var out: [std.math.maxInt(u16) + 1024]u8 = undefined;
-    const exact = try startExternalForTest(identity[0..exact_identity_len], &psk, &out);
-    try testing.expectEqual(frame.max_plaintext_len + frame.header_len, exact.len);
-    try testing.expectError(
-        error.ClientHelloTooLarge,
-        startExternalForTest(identity[0 .. exact_identity_len + 1], &psk, &out),
-    );
-    try testing.expectError(
-        error.ExtensionTooLong,
-        startExternalForTest(&identity, &psk, &out),
-    );
-}
-
-// RFC 8446 §5.1, §4.2.11 — the low-level PSK encoder reports extension
-// overflow instead of treating it as an invariant violation.
-test "encodeWithPsk rejects an oversized extension vector" {
-    const identity: [std.math.maxInt(u16)]u8 = @splat(0x61);
-    var out: [std.math.maxInt(u16) + 1024]u8 = undefined;
-    try testing.expectError(
-        error.ExtensionTooLong,
-        client_hello.encodeWithPsk(&out, .{
-            .random = .zero,
-            .public_key = x25519.KeyPair.generate().public_key,
-            .public_key_p256 = (try p256.KeyPair.generate()).public_key,
-        }, .{
-            .mode = .psk_dhe_ke,
-            .identity = &identity,
-            .obfuscated_ticket_age = 0,
-            .binder_len = 32,
-        }),
-    );
-}
-
-// RFC 8446 §5.1, §4.2.11 — a large retained identity and an HRR cookie cannot
-// overflow the ClientHello2 extension vector.
-test "ClientHello2 encoder rejects oversized PSK extensions" {
-    const identity: [std.math.maxInt(u16)]u8 = @splat(0x61);
-    const offer: client_hello.RetryPsk = .{
-        .identity = &identity,
-        .obfuscated_ticket_age = 0,
-        .binder_len = 32,
-        .mode = .psk_dhe_ke,
-    };
-    const selected_group: NamedGroup = if (root.capabilities.supportsGroup(.client, .x25519))
-        .x25519
-    else
-        .secp256r1;
-    var out: [64]u8 = undefined;
-    try testing.expectError(
-        error.ExtensionTooLong,
-        client_hello.encodeRetry(&out, .{
-            .random = .zero,
-            .x25519_public_key = x25519.KeyPair.generate().public_key,
-            .p256_public_key = (try p256.KeyPair.generate()).public_key,
-            .selected_group = selected_group,
-            .cookie = "cookie",
-            .psk = offer,
-        }),
-    );
-}
-
 // RFC 8446 §5.1, §4.1.4 — a peer-supplied HRR cookie cannot push ClientHello2
 // past the single-record plaintext limit.
 test "processHelloRetryRequest rejects an oversized ClientHello2" {
@@ -4806,7 +3362,11 @@ test "processHelloRetryRequest rejects an oversized ClientHello2" {
     });
     defer hs.deinit();
     var ch1_out: [frame.max_plaintext_len + frame.header_len]u8 = undefined;
-    _ = try hs.startWithExternalPsk(&identity, &psk, .aes_128_gcm_sha256, &ch1_out);
+    _ = try hs.startWithPsk(&ch1_out, .{ .external = .{
+        .identity = &identity,
+        .psk = &psk,
+        .cipher_suite = .aes_128_gcm_sha256,
+    } });
     hs.completeWrite();
 
     const cookie: [32]u8 = @splat(0x5a);
@@ -4822,60 +3382,6 @@ test "processHelloRetryRequest rejects an oversized ClientHello2" {
         error.ClientHelloTooLarge,
         hs.processHelloRetryRequest(hrr, &ch2_out),
     );
-}
-
-// RFC 8446 §4.2.9, RFC 10024 §4.1 — psk_dhe_ke retains the configured
-// hybrid supported-group and initial key-share policy.
-test "startWithPsk: advertises configured RFC 10024 key share" {
-    if (!capabilities.supportsHybridGroup(.client, .secp256r1_mlkem768))
-        return error.SkipZigTest;
-
-    const psk: [32]u8 = @splat(0x42);
-    var ticket: SessionTicket = .init(0, 0, .aes_128_gcm_sha256, null);
-    ticket.identity.appendSliceAssumeCapacity("ticket");
-    ticket.psk.appendSliceAssumeCapacity(&psk);
-
-    var hs: ClientHandshake = .init(.{
-        .keypairs = try .init(.generate()),
-        .host_name = null,
-        .now_sec = 0,
-        .random = .zero,
-        .hybrid = .{
-            .supported_groups = &.{.secp256r1_mlkem768},
-            .initial_key_share = .secp256r1_mlkem768,
-        },
-    });
-    defer hs.deinit();
-
-    var out: [4096]u8 = undefined;
-    const record = try hs.startWithPsk(&ticket, &out, false);
-    const parsed = try client_hello.parse(record[frame.header_len..], .{});
-
-    try testing.expect(parsed.groups.contains(.secp256r1_mlkem768));
-    try testing.expectEqual(
-        NamedGroup.secp256r1_mlkem768,
-        parsed.hybrid_key_shares.get(0).group,
-    );
-    try testing.expect(parsed.psk_ext != null);
-}
-
-// RFC 8446 §4.2.10 — a client MUST NOT offer early_data unless the selected
-// ticket permits sending early data.
-test "startWithPsk: ticket without early-data permission omits early_data" {
-    const psk: [32]u8 = @splat(0x42);
-    const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
-    var ticket: SessionTicket = .init(0, 0, .aes_128_gcm_sha256, null);
-    ticket.identity.appendSliceAssumeCapacity(&identity);
-    ticket.psk.appendSliceAssumeCapacity(&psk);
-
-    var hs: ClientHandshake = .init(try testConfig(x25519.KeyPair.generate()));
-    defer hs.deinit();
-    var out: [1024]u8 = undefined;
-    const record = try hs.startWithPsk(&ticket, &out, true);
-    const parsed = try client_hello.parse(record[frame.header_len..], .{});
-
-    try testing.expect(!parsed.offered_early_data);
-    try testing.expect(hs.early_tx == null);
 }
 
 const TestPskSelection = enum { declined, selected };
@@ -4937,7 +3443,7 @@ test "EncryptedExtensions: rejects early_data when server declined PSK" {
         error.UnexpectedMessage,
         hs.processFlight(&accepted_early_data_ee, hs.policy),
     );
-    try testing.expect(!hs.server_accepted_early_data);
+    try testing.expect(!hs.core.earlyDataAccepted());
 }
 
 // RFC 8446 §4.2.10, §4.5 — accepting early data requires installed client
@@ -4959,7 +3465,7 @@ test "EncryptedExtensions: rejects early_data without early traffic keys" {
         error.UnexpectedMessage,
         hs.processFlight(&accepted_early_data_ee, hs.policy),
     );
-    try testing.expect(!hs.server_accepted_early_data);
+    try testing.expect(!hs.core.earlyDataAccepted());
 }
 
 // RFC 8446 §4.2.10, §4.5 — 0-RTT is incompatible with HelloRetryRequest, so
@@ -4974,13 +3480,13 @@ test "EncryptedExtensions: rejects early_data after HelloRetryRequest" {
     var hs = try setupZeroRttClientForFuzz(&ticket, &.{});
     defer hs.deinit();
     try advanceZeroRttClientToEe(&hs, x25519.KeyPair.generate(), .selected, .aes_128_gcm_sha256);
-    hs.retry_selected_group = .secp256r1;
+    hs.core.phase.wait_encrypted_extensions.retry_group = .secp256r1;
 
     try testing.expectError(
         error.UnexpectedMessage,
         hs.processFlight(&accepted_early_data_ee, hs.policy),
     );
-    try testing.expect(!hs.server_accepted_early_data);
+    try testing.expect(!hs.core.earlyDataAccepted());
 }
 
 // RFC 8446 §4.2.11.2 — a server selecting the offered PSK MUST negotiate a
@@ -5001,7 +3507,9 @@ test "processServerHello rejects selected PSK with incompatible cipher suite has
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(&psk);
     var client_out: [1024]u8 = undefined;
-    _ = try client.startWithPsk(&ticket, &client_out, false);
+    _ = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
 
     // The ServerHello repeats the group the client's first flight carried.
     const offers_x25519 = comptime root.capabilities.supportsGroup(.client, .x25519);
@@ -5022,7 +3530,7 @@ test "processServerHello rejects selected PSK with incompatible cipher suite has
         0,
     );
     try testing.expectError(error.IllegalParameter, client.processServerHello(sh));
-    try testing.expect(!client.server_selected_psk);
+    try testing.expect(!client.core.serverSelectedPsk());
 }
 
 // RFC 8446 §4.2.11, §4.4.4 — PSK-offering client rejects a bare Finished when the
@@ -5057,7 +3565,9 @@ test "handleRecord: PSK-offering client rejects bare Finished unless server sele
     defer client.deinit();
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, false);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
     client.completeWrite();
     _ = ch_record;
 
@@ -5072,8 +3582,7 @@ test "handleRecord: PSK-offering client rejects bare Finished unless server sele
     try client.processServerHello(sh);
 
     // The server did not select the PSK, but the client offered one.
-    try testing.expect(!client.server_selected_psk);
-    try testing.expect(client.offered_psk != null);
+    try testing.expect(!client.core.serverSelectedPsk());
 
     // Encrypt EE + bare Finished under the pure DHE handshake key (the server's
     // write key equals the client's rx key when no PSK was selected).
@@ -5096,7 +3605,7 @@ test "handleRecord: PSK-offering client rejects bare Finished unless server sele
         client.handleRecord(no_psk_mutable[0..no_psk_record.len], &client_out),
     );
     try testing.expect(!client.isConnected());
-    try testing.expect(client.state != .connected);
+    try testing.expect(client.state() != .connected);
 
     // ---- Legitimate case: server selects the PSK and sends a valid bare Finished. ----
     var client2: ClientHandshake = .init(.{
@@ -5109,7 +3618,9 @@ test "handleRecord: PSK-offering client rejects bare Finished unless server sele
     defer client2.deinit();
 
     var client2_out: [4096]u8 = undefined;
-    const ch2_record = try client2.startWithPsk(&ticket, &client2_out, false);
+    const ch2_record = try client2.startWithPsk(&client2_out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
     client2.completeWrite();
     const ch2 = ch2_record[frame.header_len..];
 
@@ -5124,8 +3635,7 @@ test "handleRecord: PSK-offering client rejects bare Finished unless server sele
     );
     try client2.processServerHello(sh2);
 
-    try testing.expect(client2.server_selected_psk);
-    try testing.expect(client2.offered_psk != null);
+    try testing.expect(client2.core.serverSelectedPsk());
 
     // Compute the valid server Finished for the PSK fast path independently.
     var dhe: [x25519.secret_length]u8 = undefined;
@@ -5227,7 +3737,7 @@ test "handleRecord: NewSessionTicket flood is rejected with ticket-specific erro
 test "handleRecord: malformed NewSessionTicket is rejected" {
     var hs = try connectedTestClient();
     defer hs.deinit();
-    const next_rx = try hs.suite.ratchetServerKey();
+    const next_rx = try hs.core.suite.ratchetServerKey();
     hs.rx.deinit();
     hs.rx = next_rx;
     var out: [128]u8 = undefined;
@@ -5249,7 +3759,7 @@ test "handleRecord: KeyUpdate flood is rejected" {
     // server advances its send key after each, in lockstep with our rx ratchet;
     // track the server's secret independently of hs.
     const H = hkdf.HkdfSha256;
-    var server_secret = hs.suite.sha256.server_app_secret;
+    var server_secret = hs.core.suite.sha256.server_app_secret;
     var i: usize = 0;
     const result = while (i < max_post_handshake_key_updates + 1) : (i += 1) {
         var server_tx = try H.makeRecordLayer(.aes_128_gcm_sha256, server_secret);
@@ -5271,8 +3781,8 @@ test "handleRecord: KeyUpdate flood is rejected" {
 test "handleRecord: empty application data does not reset flood counters" {
     var hs = try connectedTestClient();
     defer hs.deinit();
-    hs.post_handshake_key_update_count = 7;
-    hs.post_handshake_new_session_ticket_count = 9;
+    hs.core.phase.connected.key_update_count = 7;
+    hs.core.phase.connected.new_session_ticket_count = 9;
 
     var server_tx = try hs.rx.clone();
     defer server_tx.deinit();
@@ -5284,8 +3794,8 @@ test "handleRecord: empty application data does not reset flood counters" {
     var out: [64]u8 = undefined;
     const ev = try hs.handleRecord(rx_buf[0..app_record.len], &out);
     try testing.expectEqualSlices(u8, "", ev.application_data);
-    try testing.expectEqual(@as(u8, 7), hs.post_handshake_key_update_count);
-    try testing.expectEqual(@as(u8, 9), hs.post_handshake_new_session_ticket_count);
+    try testing.expectEqual(@as(u8, 7), hs.core.phase.connected.key_update_count);
+    try testing.expectEqual(@as(u8, 9), hs.core.phase.connected.new_session_ticket_count);
 }
 
 // RFC 8446 §4.6.3, §5.1 — the KeyUpdate flood cap must fire even when
@@ -5296,7 +3806,7 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
     var out: [64]u8 = undefined;
 
     const H = hkdf.HkdfSha256;
-    var server_secret = hs.suite.sha256.server_app_secret;
+    var server_secret = hs.core.suite.sha256.server_app_secret;
     var peer_tx = try H.makeRecordLayer(.aes_128_gcm_sha256, server_secret);
 
     var i: usize = 0;
@@ -5328,71 +3838,6 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
     try testing.expectEqual(error.TooManyKeyUpdates, result);
 }
 
-/// Whether the ClientHello record carries a server_name extension.
-fn hasServerNameExtension(record: []const u8) bool {
-    const readU16 = struct {
-        fn read(bytes: []const u8) u16 {
-            return mem.readInt(u16, bytes[0..2], .big);
-        }
-    }.read;
-    // Record header, handshake header, legacy_version, random.
-    var i: usize = frame.header_len + 4 + 2 + 32;
-    i += 1 + record[i]; // legacy_session_id
-    i += 2 + readU16(record[i..]); // cipher_suites
-    i += 1 + record[i]; // legacy_compression_methods
-    const end = i + 2 + readU16(record[i..]); // extensions
-    i += 2;
-    const sni_type: u16 = @backingInt(extension_type.ExtensionType.server_name);
-    while (i < end) {
-        const value_len = readU16(record[i + 2 ..]);
-        if (readU16(record[i..]) == sni_type) return true;
-        i += 4 + value_len;
-    }
-    return false;
-}
-
-// RFC 8446 §4.1.2, §4.4.2.2 — Config.host_name is the single source for SNI
-// (server_name extension) and certificate SAN validation.
-test "start: uses Config host_name for SNI and policy" {
-    var hs: ClientHandshake = .init(.{
-        .keypairs = try .init(rfc8448_client_keypair),
-        .host_name = "example.com",
-        .now_sec = 0,
-        .random = .{ .data = @splat(0xaa) },
-    });
-    defer hs.deinit();
-    var out: [256]u8 = undefined;
-    const record = try hs.start(&out);
-    try testing.expectEqualStrings("example.com", hs.policy.host_name.?);
-    try testing.expect(hasServerNameExtension(record));
-}
-
-// RFC 6066 §3 — a literal IPv4 or IPv6 address is not a HostName. An
-// address-literal host still verifies, against iPAddress SANs (RFC 9525
-// §6.2.1), and puts nothing in the server_name extension.
-test "start: an address-literal host sends no SNI" {
-    const literals = [_][]const u8{
-        "127.0.0.1",
-        "::1",
-        "2001:db8::1",
-        "::ffff:127.0.0.1",
-    };
-    for (literals) |literal| {
-        var hs: ClientHandshake = .init(.{
-            .keypairs = try .init(rfc8448_client_keypair),
-            .host_name = literal,
-            .now_sec = 0,
-            .random = .{ .data = @splat(0xaa) },
-        });
-        defer hs.deinit();
-        var out: [512]u8 = undefined;
-        const record = try hs.start(&out);
-        try testing.expect(!hasServerNameExtension(record));
-        // Dropping SNI must not drop the check.
-        try testing.expectEqualStrings(literal, hs.policy.host_name.?);
-    }
-}
-
 // RFC 8446 §5 — the full driver path: pump real wire records through
 // handleRecord (plaintext ServerHello, a ChangeCipherSpec to discard, then the
 // encrypted flight) and confirm it auto-emits the client Finished as .write and
@@ -5409,7 +3854,7 @@ test "handleRecord: drives RFC 8448 §3 handshake to connected" {
     // ServerHello as a plaintext handshake record (header + 90-byte body).
     var sh_record = [_]u8{ 0x16, 0x03, 0x03, 0x00, 0x5a } ++ rfc8448_server_hello;
     try testing.expectEqual(Event.none, try hs.handleRecord(&sh_record, &out));
-    try testing.expectEqual(.wait_ee, hs.state);
+    try testing.expectEqual(.wait_ee, hs.state());
 
     // Mirror of the client handshake-traffic encryptor (seq 0), captured before
     // the flight completes and swaps tx to the application key.
@@ -5419,7 +3864,7 @@ test "handleRecord: drives RFC 8448 §3 handshake to connected" {
     // ChangeCipherSpec — middlebox compat, discarded (RFC 8446 §D.4).
     var ccs = [_]u8{ 0x14, 0x03, 0x03, 0x00, 0x01, 0x01 };
     try testing.expectEqual(Event.none, try hs.handleRecord(&ccs, &out));
-    try testing.expectEqual(.wait_ee, hs.state);
+    try testing.expectEqual(.wait_ee, hs.state());
 
     // Encrypted server flight: completes the handshake and emits client Finished.
     var flight_buf: [1024]u8 = undefined;
@@ -5462,7 +3907,7 @@ test "0.5-RTT: coalesced server data precedes client Finished delivery" {
             .flight => blk: {
                 const decrypted = try hs.rx.decrypt(transport[0..flight.len]);
                 try hs.processFlight(decrypted.content, hs.policy);
-                try testing.expectEqual(.send_finished, hs.state);
+                try testing.expectEqual(.send_finished, hs.state());
                 break :blk try hs.clientFinished(&client_output);
             },
         };
@@ -5513,7 +3958,10 @@ test "sendEarlyData: unacknowledged write blocks further early data" {
     var hs: ClientHandshake = .init(try testConfig(x25519.KeyPair.generate()));
     defer hs.deinit();
     var out: [1024]u8 = undefined;
-    _ = try hs.startWithPsk(&ticket, &out, true);
+    _ = try hs.startWithPsk(&out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     hs.completeWrite();
 
     _ = try hs.sendEarlyData("one", &out);
@@ -5571,56 +4019,6 @@ test "handleRecord: all-zero inner plaintext maps to unexpected_message" {
     try expectEncryptedAlert(&peer, alert_record, .unexpected_message);
 }
 
-// rx isn't installed until ServerHello; an encrypted record arriving in wait_sh
-// must be rejected rather than decrypted with an undefined key.
-test "handleRecord: application_data before ServerHello is rejected" {
-    var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
-    defer hs.deinit();
-    hs.injectClientHello(&rfc8448_client_hello); // state = wait_sh
-    var rec = [_]u8{ 0x17, 0x03, 0x03, 0x00, 0x05 } ++ @as([5]u8, @splat(0));
-    var out: [64]u8 = undefined;
-    try testing.expectError(error.UnexpectedRecord, hs.handleRecord(&rec, &out));
-}
-
-// Handshake-message iterator over a coalesced payload.
-test "HandshakeReader: splits coalesced messages" {
-    // Two messages: EncryptedExtensions (0x08, empty) then Finished (0x14, 4-byte body).
-    const payload = [_]u8{
-        0x08, 0x00, 0x00, 0x02, 0x00, 0x00,
-        0x14, 0x00, 0x00, 0x04, 0xde, 0xad,
-        0xbe, 0xef,
-    };
-    var hr: HandshakeReader = .init(&payload);
-
-    const ee = (try hr.next()).?;
-    try testing.expectEqual(.encrypted_extensions, ee.type);
-    try testing.expectEqualSlices(u8, payload[0..6], ee.raw);
-
-    const fin = (try hr.next()).?;
-    try testing.expectEqual(.finished, fin.type);
-    try testing.expectEqualSlices(u8, payload[6..14], fin.raw);
-
-    try testing.expectEqual(@as(?HandshakeReader.Message, null), try hr.next());
-}
-
-test "HandshakeReader: truncated body is UnexpectedEof" {
-    const payload = [_]u8{ 0x14, 0x00, 0x00, 0x04, 0xde, 0xad }; // claims 4, has 2
-    var hr: HandshakeReader = .init(&payload);
-    try testing.expectError(error.UnexpectedEof, hr.next());
-}
-
-// Fuzz targets (run with `just fuzz 100K`): the inbound parsers must
-// reject arbitrary bytes with an error, never crash.
-
-fn fuzzHandshakeReader(_: void, input: []const u8) anyerror!void {
-    var hr: HandshakeReader = .init(input);
-    while (hr.next() catch return) |_| {}
-}
-
-test "fuzz: HandshakeReader handles arbitrary input" {
-    try fuzz_compat.fuzzBytes(fuzzHandshakeReader, {}, .{});
-}
-
 // Drive an arbitrary decrypted flight through the state machine from wait_ee.
 fn fuzzProcessFlight(_: void, input: []const u8) anyerror!void {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
@@ -5675,13 +4073,13 @@ fn setupZeroRttClientForFuzz(
     const p256_share: ?p256.PublicKey = if (offers_x25519)
         null
     else
-        hs.keypairs.p256.public_key;
+        hs.core.keypairs.?.p256.public_key;
     const r = try client_hello.encodeWithPsk(&ch_buf, .{
         .random = hs.random,
-        .public_key = hs.keypairs.x25519.public_key,
+        .public_key = hs.core.keypairs.?.x25519.public_key,
         .public_key_p256 = p256_share,
         .server_name = hs.policy.host_name,
-        .alpn_protocols = hs.alpn_protocols,
+        .alpn_protocols = hs.core.alpn,
     }, .{
         .mode = .psk_dhe_ke,
         .identity = ticket.identity.constSlice(),
@@ -5703,18 +4101,20 @@ fn setupZeroRttClientForFuzz(
     const binder = H.binder(fin_key, &th);
     @memcpy(ch[r.binder_offset..][0..32], &binder);
 
-    // Record the offered PSK so processServerHello can use it.
-    hs.offered_psk = ticket.psk.constSlice();
-    hs.offered_psk_cipher_suite = ticket.cipher_suite;
-    hs.offered_psk_alpn = ticket.alpn_protocol.constSlice();
     hs.injectClientHello(ch);
-
-    // Derive the client_early_traffic_secret over the full ClientHello and
-    // install the early-data RecordLayer. RFC 8446 §4.2.10, §7.1.
-    var full_th: H.TranscriptHash = undefined;
-    Sha256.hash(ch, &full_th.data, .{});
-    const early_traffic = H.clientEarlyTrafficSecret(early, &full_th);
-    hs.early_tx = try H.makeRecordLayer(ticket.cipher_suite, early_traffic);
+    hs.core.phase.wait_server_hello.psk = .{
+        .secret = ticket.psk.constSlice(),
+        .identity = ticket.identity.constSlice(),
+        .obfuscated_ticket_age = ticket.ticket_age_add,
+        .cipher_suite = ticket.cipher_suite,
+        .kind = .resumption,
+        .alpn = ticket.alpn_protocol.constSlice(),
+    };
+    var slots: [2]level.Output = undefined;
+    hs.core.queue = .init(&slots);
+    try hs.core.offerEarlyData(ticket.psk.constSlice());
+    hs.early_tx = try makeRecordLayer(ticket.cipher_suite, hs.core.earlySecret().?);
+    hs.discardCoreOutputs();
 
     return hs;
 }
@@ -5760,21 +4160,21 @@ fn fuzzZeroRttClient(_: void, input: []const u8) anyerror!void {
     }
 
     // Invariant: HRR invalidates the early-data offer (RFC 8446 §4.1.4).
-    if (hs.retry_selected_group != null) {
+    if (hs.core.retryGroup() != null) {
         try testing.expect(hs.early_tx == null);
     }
     // Invariant: early data is rejected unless the server signals acceptance
     // in EncryptedExtensions. Once the flight advances past EE, a declined
     // offer must have cleared early_tx. RFC 8446 §4.2.10, §4.5.
-    if (!hs.server_accepted_early_data and
-        hs.state != .start and hs.state != .wait_sh and hs.state != .wait_ee)
+    if (!hs.core.earlyDataAccepted() and
+        hs.state() != .start and hs.state() != .wait_sh and hs.state() != .wait_ee)
     {
         try testing.expect(hs.early_tx == null);
     }
     // Invariant: a rejected early-data offer must not leave early_tx active
     // once the handshake completes (app-traffic keys are derived from the
     // handshake secret, not the early secret). RFC 8446 §4.2.10, §4.5.
-    if (hs.state == .connected and !hs.server_accepted_early_data) {
+    if (hs.state() == .connected and !hs.core.earlyDataAccepted()) {
         try testing.expect(hs.early_tx == null);
     }
     // Invariant: accepted 0-RTT is not counted as handshake data. After the
@@ -5783,7 +4183,7 @@ fn fuzzZeroRttClient(_: void, input: []const u8) anyerror!void {
     // enters the handshake transcript). The actual early-data bytes are not
     // handshake data and must not be promoted to application traffic.
     // RFC 8446 §4.2.10, §4.5.
-    if (hs.server_accepted_early_data and hs.state == .connected) {
+    if (hs.core.earlyDataAccepted() and hs.state() == .connected) {
         try testing.expect(hs.early_tx == null);
     }
 }
@@ -5888,8 +4288,8 @@ fn encodeClientHelloMissingP256ShareForTest(out: []u8, hs: *const ClientHandshak
     if (comptime !root.capabilities.supportsGroup(.client, .x25519)) return error.SkipZigTest;
     const full = try client_hello.encode(out, .{
         .random = hs.random,
-        .public_key = hs.keypairs.x25519.public_key,
-        .public_key_p256 = hs.keypairs.p256.public_key,
+        .public_key = hs.core.keypairs.?.x25519.public_key,
+        .public_key_p256 = hs.core.keypairs.?.p256.public_key,
         .server_name = null,
         .alpn_protocols = &.{},
     });
@@ -5916,8 +4316,8 @@ test "processHelloRetryRequest: rejects already-offered key_share group" {
     var ch_buf: [512]u8 = undefined;
     const ch = try client_hello.encode(&ch_buf, .{
         .random = .zero,
-        .public_key = hs.keypairs.x25519.public_key,
-        .public_key_p256 = hs.keypairs.p256.public_key,
+        .public_key = hs.core.keypairs.?.x25519.public_key,
+        .public_key_p256 = hs.core.keypairs.?.p256.public_key,
         .server_name = null,
         .alpn_protocols = &.{},
     });
@@ -5954,8 +4354,8 @@ test "processHelloRetryRequest: secp256r1 selected produces ClientHello2" {
 
     var out: [512]u8 = undefined;
     const ch2_record = (try hs.processHelloRetryRequest(hrr, &out)).?;
-    try testing.expectEqual(.wait_sh, hs.state);
-    try testing.expectEqual(NamedGroup.secp256r1, hs.retry_selected_group.?);
+    try testing.expectEqual(.wait_sh, hs.state());
+    try testing.expectEqual(NamedGroup.secp256r1, hs.core.retryGroup().?);
 
     const parsed = try client_hello.parse(ch2_record[frame.header_len..], .{});
     try testing.expectEqual(@as(?x25519.PublicKey, null), parsed.public_key);
@@ -5994,7 +4394,7 @@ test "processHelloRetryRequest: transcript collapse matches §4.4.1" {
     expected.update(hrr);
     expected.update(ch2_record[frame.header_len..]);
 
-    const actual = hs.suite.sha256.transcript.peek();
+    const actual = hs.core.suite.sha256.transcript.peek();
     const expected_hash = expected.peek();
     try testing.expectEqualSlices(u8, &expected_hash, &actual);
 }
@@ -6018,7 +4418,9 @@ test "processHelloRetryRequest: removes PSK with incompatible hash" {
     ticket.psk.appendSliceAssumeCapacity(&(@as([48]u8, @splat(0x42))));
 
     var ch1_out: [4096]u8 = undefined;
-    _ = try hs.startWithPsk(&ticket, &ch1_out, false);
+    _ = try hs.startWithPsk(&ch1_out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
     hs.completeWrite();
 
     var hrr_buf: [128]u8 = undefined;
@@ -6027,7 +4429,7 @@ test "processHelloRetryRequest: removes PSK with incompatible hash" {
     const ch2_record = (try hs.processHelloRetryRequest(hrr, &ch2_out)).?;
     const parsed = try client_hello.parse(ch2_record[frame.header_len..], .{});
     try testing.expect(parsed.psk_ext == null);
-    try testing.expect(hs.offered_psk == null);
+    try testing.expect(hs.core.phase.wait_server_hello.psk == null);
 }
 
 // RFC 8446 §4.1.4 — a second HelloRetryRequest is illegal; the client must
@@ -6183,7 +4585,7 @@ test "processServerHello: post-HRR accepts matching ServerHello" {
         &server_ks,
     );
     try hs.processServerHello(sh);
-    try testing.expectEqual(.wait_ee, hs.state);
+    try testing.expectEqual(.wait_ee, hs.state());
 }
 
 // RFC 8446 §4.1.4 — handleRecord with an HRR record returns ClientHello2 as
@@ -6225,8 +4627,8 @@ test "handleRecord: HRR returns ClientHello2 as write event" {
         @backingInt(HandshakeType.client_hello),
         ch2_record[frame.header_len],
     );
-    try testing.expectEqual(.wait_sh, hs.state);
-    try testing.expectEqual(NamedGroup.secp256r1, hs.retry_selected_group.?);
+    try testing.expectEqual(.wait_sh, hs.state());
+    try testing.expectEqual(NamedGroup.secp256r1, hs.core.retryGroup().?);
 }
 
 // RFC 8446 §4.1.4 — a normal ServerHello (non-HRR) is not affected by the HRR
@@ -6239,7 +4641,7 @@ test "processHelloRetryRequest: returns null for normal ServerHello" {
     var out: [512]u8 = undefined;
     const result = try hs.processHelloRetryRequest(&rfc8448_server_hello, &out);
     try testing.expectEqual(@as(?[]const u8, null), result);
-    try testing.expectEqual(@as(?NamedGroup, null), hs.retry_selected_group);
+    try testing.expectEqual(@as(?NamedGroup, null), hs.core.retryGroup());
 }
 
 // RFC 8446 §4.2.2 — HRR with a cookie produces ClientHello2 that echoes the
@@ -6303,7 +4705,7 @@ test "processHelloRetryRequest: HRR with cookie echoes cookie in CH2" {
         hrr_with_cookie[0..new_total],
         &out,
     )).?;
-    try testing.expectEqual(.wait_sh, hs.state);
+    try testing.expectEqual(.wait_sh, hs.state());
     const ch2 = ch2_record[frame.header_len..];
 
     // Verify CH2 contains the cookie extension by searching for the cookie
@@ -6325,24 +4727,6 @@ test "processHelloRetryRequest: HRR with cookie echoes cookie in CH2" {
         }
     }
     try testing.expect(found_cookie);
-}
-
-// #81 — buffers lent to the engine belong to the caller, including the decision
-// to clear them. `deinit` wipes the secrets it holds inline (see the KeyPairs
-// and Suite secureZero tests; it cannot be asserted through `deinit` itself,
-// which ends in `self.* = undefined`) and must not reach into lent memory.
-// A future change that "helpfully" zeroes caller storage breaks this.
-test "deinit leaves caller-owned buffers to the caller" {
-    var reassembly: [recommended_handshake_storage]u8 = @splat(0xc7);
-    var retained: [recommended_handshake_storage]u8 = @splat(0xd8);
-
-    var hs: ClientHandshake = .init(try testConfig(.generate()));
-    hs.useHandshakeBuffer(&reassembly);
-    hs.usePeerCertificateBuffer(&retained);
-    hs.deinit();
-
-    try testing.expect(mem.allEqual(u8, &reassembly, 0xc7));
-    try testing.expect(mem.allEqual(u8, &retained, 0xd8));
 }
 
 /// Build an HRR with a cookie extension by hand: encode a normal HRR, insert
@@ -6389,8 +4773,8 @@ test "processServerHello: failed key exchange rolls back the transcript union" {
     var ch_buf: [512]u8 = undefined;
     const ch = try client_hello.encode(&ch_buf, .{
         .random = .zero,
-        .public_key = hs.keypairs.x25519.public_key,
-        .public_key_p256 = hs.keypairs.p256.public_key,
+        .public_key = hs.core.keypairs.?.x25519.public_key,
+        .public_key_p256 = hs.core.keypairs.?.p256.public_key,
         .server_name = null,
         .alpn_protocols = &.{},
     });
@@ -6412,8 +4796,8 @@ test "processServerHello: failed key exchange rolls back the transcript union" {
         &zero_share,
     );
     try testing.expectError(error.IdentityElement, hs.processServerHello(bad_sh));
-    try testing.expectEqual(.wait_sh, hs.state);
-    try testing.expect(std.meta.activeTag(hs.suite) == .buffering);
+    try testing.expectEqual(.wait_sh, hs.state());
+    try testing.expect(std.meta.activeTag(hs.core.suite) == .buffering);
 
     var good_buf: [256]u8 = undefined;
     const server_keypair = x25519.KeyPair.generate();
@@ -6426,7 +4810,7 @@ test "processServerHello: failed key exchange rolls back the transcript union" {
         &good_share,
     );
     try hs.processServerHello(good_sh);
-    try testing.expectEqual(.wait_ee, hs.state);
+    try testing.expectEqual(.wait_ee, hs.state());
     try testing.expectEqual(CipherSuite.aes_128_gcm_sha256, hs.cipherSuite());
 }
 
@@ -6463,14 +4847,14 @@ test "processHelloRetryRequest: BufferTooShort rolls back; retry succeeds" {
         error.BufferTooShort,
         hs.processHelloRetryRequest(hrr, &short_out),
     );
-    try testing.expectEqual(.wait_sh, hs.state);
-    try testing.expect(std.meta.activeTag(hs.suite) == .buffering);
-    try testing.expectEqual(@as(?NamedGroup, null), hs.retry_selected_group);
+    try testing.expectEqual(.wait_sh, hs.state());
+    try testing.expect(std.meta.activeTag(hs.core.suite) == .buffering);
+    try testing.expectEqual(@as(?NamedGroup, null), hs.core.retryGroup());
 
     var full_out: [8192]u8 = undefined;
     const ch2_record = (try hs.processHelloRetryRequest(hrr, &full_out)).?;
-    try testing.expectEqual(.wait_sh, hs.state);
-    try testing.expectEqual(NamedGroup.secp256r1, hs.retry_selected_group.?);
+    try testing.expectEqual(.wait_sh, hs.state());
+    try testing.expectEqual(NamedGroup.secp256r1, hs.core.retryGroup().?);
     const parsed = try client_hello.parse(ch2_record[frame.header_len..], .{});
     try testing.expectEqual(@as(?x25519.PublicKey, null), parsed.public_key);
     try testing.expectEqualSlices(u8, &client_p256.public_key.data, &parsed.public_key_p256.?.data);
@@ -6502,7 +4886,7 @@ test "EncryptedExtensions: rejects accepted 0-RTT under a different same-hash su
         error.IllegalParameter,
         hs.processFlight(&accepted_early_data_ee, hs.policy),
     );
-    try testing.expect(!hs.server_accepted_early_data);
+    try testing.expect(!hs.core.earlyDataAccepted());
 }
 
 // RFC 8446 §4.2.10 — #162: when the server accepts early_data, the selected
@@ -6539,7 +4923,7 @@ test "EncryptedExtensions: rejects accepted 0-RTT under a mismatched ALPN" {
         error.IllegalParameter,
         hs.processFlight(&ee_alpn_mismatch, hs.policy),
     );
-    try testing.expect(!hs.server_accepted_early_data);
+    try testing.expect(!hs.core.earlyDataAccepted());
 }
 
 // RFC 8446 §4.2.10 — #162: with matching cipher suite and ALPN, accepted
@@ -6569,6 +4953,6 @@ test "EncryptedExtensions: accepts 0-RTT when suite and ALPN match the ticket" {
         0x00,
     };
     try hs.processFlight(&ee_alpn_match, hs.policy);
-    try testing.expect(hs.server_accepted_early_data);
+    try testing.expect(hs.core.earlyDataAccepted());
     try testing.expectEqualStrings("h2", hs.selectedAlpnProtocol().?);
 }

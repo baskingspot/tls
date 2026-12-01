@@ -611,7 +611,7 @@ fn clientRun(io: Io, arena: Allocator, args: *const Args, port: u16) !void {
                 connected = true;
                 stdout.print("[client] connected to {s}:{d}\n", .{ host, port });
                 try conn.send(&hs, try hs.start(&out.buffer));
-                stdout.print("[client] ClientHello sent → state={s}\n", .{@tagName(hs.state)});
+                stdout.print("[client] ClientHello sent → state={s}\n", .{@tagName(hs.state())});
                 continue;
             }
             if (event.events & linux.EPOLL.IN != 0) {

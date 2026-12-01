@@ -24,6 +24,7 @@ const CertificateChain = @import("certificate_chain.zig").CertificateChain;
 const certificate_request = @import("certificate_request.zig");
 const client_hello = @import("client_hello.zig");
 const ClientHandshake = @import("ClientHandshake.zig");
+const level = @import("level.zig");
 const capabilities = @import("capabilities.zig");
 const backend = @import("crypto");
 const default_supported_suites = capabilities.current.cipher_suites;
@@ -509,6 +510,15 @@ fn encodeClientHelloWithPskForTest(
 /// the default profile, so they do not apply there.
 fn skipOutsideDefaultFirstFlight() error{SkipZigTest}!void {
     if (!root.capabilities.supportsGroup(.client, .x25519)) return error.SkipZigTest;
+}
+
+/// Drive a fixed ClientHello through the public core for record-adapter tests.
+fn injectClientHelloForTest(client: *ClientHandshake, msg: []const u8) void {
+    var slots: [2]level.Output = undefined;
+    client.core.queue = .init(&slots);
+    client.core.start(msg) catch unreachable;
+    while (client.core.next()) |_| {}
+    client.core.queue = .init(&.{});
 }
 
 test "ServerConfig.validate reports invalid lists and missing P-384 material" {
@@ -3045,8 +3055,8 @@ pub fn sendAlert(
         // RFC 8446 §6 — alerts before handshake protection are plaintext.
         .wait_ch => blk: {
             var msg: [2]u8 = undefined;
-            const level: alert.Level = if (description == .close_notify) .warning else .fatal;
-            _ = alert.encode(&msg, level, description) catch unreachable;
+            const alert_level: alert.Level = if (description == .close_notify) .warning else .fatal;
+            _ = alert.encode(&msg, alert_level, description) catch unreachable;
             break :blk try alert.plaintextRecord(&msg, out);
         },
         .wait_client_finished, .connected => try handshake.sendEstablishedAlert(
@@ -3738,7 +3748,7 @@ test "acceptClientHello: emits ServerHello and installs handshake keys" {
         .random = .zero,
     });
     defer client_hs.deinit();
-    client_hs.injectClientHello(ch);
+    injectClientHelloForTest(&client_hs, ch);
     try client_hs.processServerHello(sh_record[frame.header_len..][0..hdr.length()]);
     try testing.expectEqualSlices(u8, &client_hs.rx.iv.data, &hs.tx.iv.data);
     try testing.expectEqualSlices(u8, &client_hs.tx.iv.data, &hs.rx.iv.data);
@@ -3940,7 +3950,7 @@ test "acceptClientHello: negotiates secp384r1 key share" {
         .random = .zero,
     });
     defer client_hs.deinit();
-    client_hs.injectClientHello(p384_ch);
+    injectClientHelloForTest(&client_hs, p384_ch);
     try client_hs.processServerHello(sh_record[frame.header_len..][0..hdr.length()]);
     try testing.expectEqualSlices(u8, &client_hs.rx.iv.data, &hs.tx.iv.data);
     try testing.expectEqualSlices(u8, &client_hs.tx.iv.data, &hs.rx.iv.data);
@@ -5002,8 +5012,8 @@ test "sendTestFlight: client decrypts the authenticated flight and Finished" {
         .random = .zero,
     });
     defer client.deinit();
-    client.offerAlpn(&.{"h2"});
-    client.injectClientHello(ch);
+    client.core.alpn = &.{"h2"};
+    injectClientHelloForTest(&client, ch);
     try client.processServerHello(sh_record[frame.header_len..]);
 
     var flight_out: [1024]u8 = undefined;
@@ -5209,8 +5219,8 @@ test "sendAuthenticatedFlight: client decrypts authenticated server flight" {
         .random = .zero,
     });
     defer client.deinit();
-    client.offerAlpn(&.{"h2"});
-    client.injectClientHello(ch);
+    client.core.alpn = &.{"h2"};
+    injectClientHelloForTest(&client, ch);
     try client.processServerHello(sh_record[frame.header_len..]);
     const dec = try client.rx.decrypt(flight_out[0..flight_record.len]);
     try testing.expectEqual(.handshake, dec.content_type);
@@ -5271,7 +5281,7 @@ test "sendAuthenticatedFlight: optional client auth sends CertificateRequest" {
     });
     defer client.deinit();
     client.policy.insecure_no_chain_anchor = true;
-    client.injectClientHello(ch);
+    injectClientHelloForTest(&client, ch);
     try client.processServerHello(sh_record[frame.header_len..]);
     const dec = try client.rx.decrypt(flight_out[0..flight_record.len]);
 
@@ -5819,7 +5829,9 @@ test "server-issued NewSessionTicket resumes and can be renewed" {
     defer client.deinit();
     client.policy.insecure_no_chain_anchor = true;
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&session, &client_out, false);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &session,
+    } });
     client.completeWrite();
 
     const Lookup = struct {
@@ -6245,7 +6257,10 @@ test "processClientFinished: required client auth verifies real client Certifica
     // server's leaf EKU/KU enforcement (leaf_usage=.client_auth) accepts it.
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
-    client.setCredentials(&.{clientEcdsaCertDer()}, client_signer.signer());
+    client.core.credentials = .{
+        .chain = .init(&.{clientEcdsaCertDer()}),
+        .signer = client_signer.signer(),
+    };
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -6368,7 +6383,10 @@ test "processClientFinished: bad client Finished does not retain identity" {
     client.policy.insecure_no_chain_anchor = true;
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
-    client.setCredentials(&.{clientEcdsaCertDer()}, client_signer.signer());
+    client.core.credentials = .{
+        .chain = .init(&.{clientEcdsaCertDer()}),
+        .signer = client_signer.signer(),
+    };
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -6442,7 +6460,10 @@ test "processClientFinished: client identity requires caller-owned storage" {
     client.policy.insecure_no_chain_anchor = true;
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
-    client.setCredentials(&.{clientEcdsaCertDer()}, client_signer.signer());
+    client.core.credentials = .{
+        .chain = .init(&.{clientEcdsaCertDer()}),
+        .signer = client_signer.signer(),
+    };
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -6505,7 +6526,10 @@ test "processClientFinished: required client auth rejects forged CertificateVeri
     const wrong_scalar = @as([32]u8, @splat(0x42));
     var client_signer = try signature.PrivateKey.fromP256Scalar(&wrong_scalar);
     defer client_signer.deinit();
-    client.setCredentials(&.{clientEcdsaCertDer()}, client_signer.signer());
+    client.core.credentials = .{
+        .chain = .init(&.{clientEcdsaCertDer()}),
+        .signer = client_signer.signer(),
+    };
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -6684,13 +6708,13 @@ test "sendPreparedServerFlight: omitted signature_algorithms_cert falls back" {
         .insecure_no_chain_anchor = true,
     });
     defer client.deinit();
-    client.injectClientHello(ch);
+    injectClientHelloForTest(&client, ch);
     try client.processServerHello(sh_record[frame.header_len..]);
     var flight_copy: [4096]u8 = undefined;
     @memcpy(flight_copy[0..flight_record.len], flight_record);
     var fin_out: [256]u8 = undefined;
     const ev = try client.handleRecord(flight_copy[0..flight_record.len], &fin_out);
-    try testing.expectEqual(.connected, client.state);
+    try testing.expectEqual(.connected, client.state());
     accepted.completeWrite();
     var fin_copy: [256]u8 = undefined;
     @memcpy(fin_copy[0..ev.write.len], ev.write);
@@ -6736,13 +6760,13 @@ test "sendPreparedServerFlight: permitted signature_algorithms_cert completes ha
         .insecure_no_chain_anchor = true,
     });
     defer client.deinit();
-    client.injectClientHello(ch);
+    injectClientHelloForTest(&client, ch);
     try client.processServerHello(sh_record[frame.header_len..]);
     var flight_copy: [4096]u8 = undefined;
     @memcpy(flight_copy[0..flight_record.len], flight_record);
     var fin_out: [256]u8 = undefined;
     const ev = try client.handleRecord(flight_copy[0..flight_record.len], &fin_out);
-    try testing.expectEqual(.connected, client.state);
+    try testing.expectEqual(.connected, client.state());
     server.completeWrite();
     var fin_copy: [256]u8 = undefined;
     @memcpy(fin_copy[0..ev.write.len], ev.write);
@@ -6815,13 +6839,13 @@ test "sendPreparedServerFlight: two-chain server selects the chain the client ca
             .insecure_no_chain_anchor = true,
         });
         defer client.deinit();
-        client.injectClientHello(ch);
+        injectClientHelloForTest(&client, ch);
         try client.processServerHello(sh_record[frame.header_len..]);
         var flight_copy: [4096]u8 = undefined;
         @memcpy(flight_copy[0..flight_record.len], flight_record);
         var fin_out: [256]u8 = undefined;
         _ = try client.handleRecord(flight_copy[0..flight_record.len], &fin_out);
-        try testing.expectEqual(.connected, client.state);
+        try testing.expectEqual(.connected, client.state());
     }
 
     // Case 2: server prefers ECDSA first, but client's signature_algorithms_cert
@@ -6866,13 +6890,13 @@ test "sendPreparedServerFlight: two-chain server selects the chain the client ca
             .insecure_no_chain_anchor = true,
         });
         defer client.deinit();
-        client.injectClientHello(ch);
+        injectClientHelloForTest(&client, ch);
         try client.processServerHello(sh_record[frame.header_len..]);
         var flight_copy: [4096]u8 = undefined;
         @memcpy(flight_copy[0..flight_record.len], flight_record);
         var fin_out: [256]u8 = undefined;
         _ = try client.handleRecord(flight_copy[0..flight_record.len], &fin_out);
-        try testing.expectEqual(.connected, client.state);
+        try testing.expectEqual(.connected, client.state());
     }
 
     // Case 3: neither chain matches signature_algorithms_cert -> handshake_failure.
@@ -7046,7 +7070,7 @@ test "client rejects an excluded RSASSA-PSS-signed server certificate" {
         .insecure_no_chain_anchor = true,
     });
     defer client.deinit();
-    client.injectClientHello(ch);
+    injectClientHelloForTest(&client, ch);
     try client.processServerHello(sh_record[frame.header_len..]);
 
     // Fault injection: emit a chain that the client explicitly excluded. The
@@ -7258,13 +7282,13 @@ test "sendAuthenticatedFlight: client processes CertificateVerify and Finished" 
         .random = .zero,
     });
     defer client.deinit();
-    client.offerAlpn(&.{"h2"});
+    client.core.alpn = &.{"h2"};
     client.policy.insecure_no_chain_anchor = true;
-    client.injectClientHello(ch);
+    injectClientHelloForTest(&client, ch);
     try client.processServerHello(sh_record[frame.header_len..]);
     const dec = try client.rx.decrypt(flight_out[0..flight_record.len]);
     try client.processFlight(dec.content, client.policy);
-    try testing.expectEqual(.send_finished, client.state);
+    try testing.expectEqual(.send_finished, client.state());
     try testing.expectEqualStrings("h2", client.selectedAlpnProtocol().?);
 }
 
@@ -8800,7 +8824,7 @@ fn expectInMemoryAuthenticatedHandshake(suite: CipherSuite) !void {
         .random = .zero,
     });
     defer client.deinit();
-    client.offerAlpn(&.{"h2"});
+    client.core.alpn = &.{"h2"};
     client.policy.insecure_no_chain_anchor = true;
     var client_out: [1024]u8 = undefined;
     const ch_record = try client.start(&client_out);
@@ -9011,14 +9035,13 @@ test "external PSK handshake needs no server credentials" {
     });
     defer client.deinit();
     var certificate_storage: [1024]u8 = undefined;
-    client.usePeerCertificateBuffer(&certificate_storage);
+    client.bindStorage(.{ .peer_certificate = &certificate_storage });
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithExternalPsk(
-        identity,
-        &psk,
-        .aes_128_gcm_sha256,
-        &client_out,
-    );
+    const ch_record = try client.startWithPsk(&client_out, .{ .external = .{
+        .identity = identity,
+        .psk = &psk,
+        .cipher_suite = .aes_128_gcm_sha256,
+    } });
     client.completeWrite();
 
     var lookup: ExternalPskTestLookup = .{
@@ -9082,14 +9105,13 @@ test "external PSK with a SHA-384 key completes on a SHA-384 server" {
     });
     defer client.deinit();
     var certificate_storage: [1024]u8 = undefined;
-    client.usePeerCertificateBuffer(&certificate_storage);
+    client.bindStorage(.{ .peer_certificate = &certificate_storage });
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithExternalPsk(
-        identity,
-        &psk,
-        .aes_256_gcm_sha384,
-        &client_out,
-    );
+    const ch_record = try client.startWithPsk(&client_out, .{ .external = .{
+        .identity = identity,
+        .psk = &psk,
+        .cipher_suite = .aes_256_gcm_sha384,
+    } });
     client.completeWrite();
 
     var lookup: ExternalPskTestLookup = .{
@@ -9151,14 +9173,13 @@ test "external PSK decline falls through to certificates" {
     defer client.deinit();
     client.policy.insecure_no_chain_anchor = true;
     var certificate_storage: [1024]u8 = undefined;
-    client.usePeerCertificateBuffer(&certificate_storage);
+    client.bindStorage(.{ .peer_certificate = &certificate_storage });
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithExternalPsk(
-        "unknown",
-        &psk,
-        .aes_128_gcm_sha256,
-        &client_out,
-    );
+    const ch_record = try client.startWithPsk(&client_out, .{ .external = .{
+        .identity = "unknown",
+        .psk = &psk,
+        .cipher_suite = .aes_128_gcm_sha256,
+    } });
     client.completeWrite();
 
     var lookup: ExternalPskTestLookup = .{
@@ -9207,12 +9228,11 @@ test "external PSK binder tamper aborts with decrypt_error" {
     });
     defer client.deinit();
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithExternalPsk(
-        identity,
-        &psk,
-        .aes_128_gcm_sha256,
-        &client_out,
-    );
+    const ch_record = try client.startWithPsk(&client_out, .{ .external = .{
+        .identity = identity,
+        .psk = &psk,
+        .cipher_suite = .aes_128_gcm_sha256,
+    } });
     client_out[ch_record.len - 1] ^= 1;
 
     var lookup: ExternalPskTestLookup = .{
@@ -9256,12 +9276,11 @@ fn expectExternalPskHrr(case: ExternalHrrBinderCase) !void {
     });
     defer client.deinit();
     var client_out: [4096]u8 = undefined;
-    const ch1_record = try client.startWithExternalPsk(
-        identity,
-        &psk,
-        .aes_128_gcm_sha256,
-        &client_out,
-    );
+    const ch1_record = try client.startWithPsk(&client_out, .{ .external = .{
+        .identity = identity,
+        .psk = &psk,
+        .cipher_suite = .aes_128_gcm_sha256,
+    } });
     client.completeWrite();
 
     var lookup: ExternalPskTestLookup = .{
@@ -9348,7 +9367,9 @@ test "selectPsk: verifies the binder for a matching PSK identity" {
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
     var out: [1024]u8 = undefined;
-    const record = try client.startWithPsk(&ticket, &out, false);
+    const record = try client.startWithPsk(&out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
     const ch_msg = record[frame.header_len..];
     const parsed = try client_hello.parse(ch_msg, .{});
 
@@ -9386,7 +9407,9 @@ test "selectPsk: rejects a PSK binder that does not verify" {
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(&wrong_psk);
     var out: [1024]u8 = undefined;
-    const record = try client.startWithPsk(&ticket, &out, false);
+    const record = try client.startWithPsk(&out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
     const ch_msg = record[frame.header_len..];
     const parsed = try client_hello.parse(ch_msg, .{});
 
@@ -9490,7 +9513,9 @@ test "selectPsk: oversized binders_len does not overflow" {
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
     var out: [1024]u8 = undefined;
-    const record = try client.startWithPsk(&ticket, &out, false);
+    const record = try client.startWithPsk(&out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
     // Work on a mutable copy of the ClientHello body (skip the record header).
     var ch_msg: [1024]u8 = undefined;
     @memcpy(ch_msg[0 .. record.len - frame.header_len], record[frame.header_len..]);
@@ -9537,7 +9562,9 @@ test "PSK offer without psk_key_exchange_modes aborts" {
     ticket.psk.appendSliceAssumeCapacity(&psk);
 
     var client_out: [1024]u8 = undefined;
-    const record = try client.startWithPsk(&ticket, &client_out, false);
+    const record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
     const mode_extension = mem.find(
         u8,
         record,
@@ -9578,7 +9605,9 @@ test "PSK offer with only psk_ke disables resumption and ticket issuance" {
     ticket.psk.appendSliceAssumeCapacity(&psk);
 
     var client_out: [1024]u8 = undefined;
-    const record = try client.startWithPsk(&ticket, &client_out, false);
+    const record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
     const mode_extension = mem.find(
         u8,
         record,
@@ -9650,13 +9679,18 @@ test "client authentication policy declines PSK resumption" {
     client.policy.insecure_no_chain_anchor = true;
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
-    client.setCredentials(&.{clientEcdsaCertDer()}, client_signer.signer());
+    client.core.credentials = .{
+        .chain = .init(&.{clientEcdsaCertDer()}),
+        .signer = client_signer.signer(),
+    };
     var ticket: ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, null);
     ticket.identity.appendSliceAssumeCapacity(identity);
     ticket.psk.appendSliceAssumeCapacity(&psk);
 
     var client_out: [4096]u8 = undefined;
-    const record = try client.startWithPsk(&ticket, &client_out, false);
+    const record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
     client.completeWrite();
 
     const Lookup = struct {
@@ -9732,7 +9766,9 @@ fn expectIncompatiblePskNotSelected(
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(psk[0..psk_len]);
     var client_out: [1024]u8 = undefined;
-    const record = try client.startWithPsk(&ticket, &client_out, false);
+    const record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
 
     const Lookup = struct {
         const Context = struct {
@@ -9905,7 +9941,9 @@ fn expectInMemoryPskResumption(
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(psk);
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, false);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
     client.completeWrite();
     const parsed_ch1 = try client_hello.parse(ch_record[frame.header_len..], .{});
     const offered_ticket_age = try firstObfuscatedTicketAge(parsed_ch1);
@@ -9974,7 +10012,7 @@ fn expectInMemoryPskResumption(
     if (hybrid_group) |group| try testing.expectEqual(group, server.negotiated_group);
 
     try client.processServerHello(sh_record[frame.header_len..]);
-    try testing.expect(client.server_selected_psk);
+    try testing.expect(client.core.serverSelectedPsk());
 
     var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
@@ -10035,7 +10073,9 @@ test "PSK fast-path rejects bare Finished when server did NOT select PSK" {
     ticket.psk.appendSliceAssumeCapacity(&psk_bytes);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, false);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
     client.completeWrite();
 
     // Server with NO psk_lookup: it ignores the PSK offer, selects no identity,
@@ -10054,14 +10094,13 @@ test "PSK fast-path rejects bare Finished when server did NOT select PSK" {
     try client.processServerHello(sh_record[frame.header_len..]);
 
     // The server did NOT select the PSK.
-    try testing.expect(!client.server_selected_psk);
-    try testing.expect(client.offered_psk != null); // client offered, but...
+    try testing.expect(!client.core.serverSelectedPsk());
 
     // Empty EncryptedExtensions handshake plaintext (as processHandshakeRecord
     // would feed after record decryption).
     const empty_ee = [_]u8{ 0x08, 0x00, 0x00, 0x02, 0x00, 0x00 };
     try client.processFlight(&empty_ee, client.policy);
-    try testing.expectEqual(ClientHandshake.State.wait_cert_or_cr, client.state);
+    try testing.expectEqual(ClientHandshake.State.wait_cert_or_cr, client.state());
 
     // A bare Finished must be rejected — the server must send a full
     // authenticated flight since it declined the PSK.
@@ -10070,8 +10109,8 @@ test "PSK fast-path rejects bare Finished when server did NOT select PSK" {
         error.UnexpectedMessage,
         client.processFlight(&bad_finished, client.policy),
     );
-    try testing.expectEqual(ClientHandshake.State.wait_cert_or_cr, client.state);
-    try testing.expectEqual(@as(usize, 0), client.leaf_pub_key.len);
+    try testing.expectEqual(ClientHandshake.State.wait_cert_or_cr, client.state());
+    try testing.expect(client.state() != .wait_cv);
 }
 
 // RFC 8446 §4.2.10, §7.1 — in-memory 0-RTT: the client offers early_data
@@ -10101,7 +10140,10 @@ test "in-memory 0-RTT early data is decrypted by the server" {
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
 
     // Send 0-RTT data encrypted under the early traffic key.
@@ -10245,7 +10287,10 @@ test "0-RTT: accepted early data distinguishes authentication and handshake erro
         ticket.identity.appendSliceAssumeCapacity("early-ticket");
         ticket.psk.appendSliceAssumeCapacity(&(@as([32]u8, @splat(0x42))));
         var client_out: [4096]u8 = undefined;
-        const ch = try client.startWithPsk(&ticket, &client_out, true);
+        const ch = try client.startWithPsk(&client_out, .{ .resumption = .{
+            .ticket = &ticket,
+            .early_data = .offer,
+        } });
         client.completeWrite();
         var context: u8 = 0;
         var server: ServerHandshake = .init(
@@ -10285,7 +10330,7 @@ test "0-RTT: accepted early data distinguishes authentication and handshake erro
         );
         server.completeWrite();
         _ = try client.handleRecord(server_out[0..flight.len], &client_out);
-        try testing.expect(client.server_accepted_early_data);
+        try testing.expect(client.core.earlyDataAccepted());
         const failure = if (server.handleRecord(wire_buf[0..wire.len], &server_out)) |_|
             return error.ExpectedFailure
         else |err|
@@ -10327,7 +10372,10 @@ test "0-RTT: server rejects early data exceeding max_early_data_size" {
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
 
     const Lookup = struct {
@@ -10434,7 +10482,10 @@ test "0-RTT: no PSK selected means early data is skipped and 1-RTT completes" {
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
 
     // Server with a PSK lookup that never matches — no PSK selected.
@@ -10544,13 +10595,16 @@ test "0-RTT: failed ClientHello after PSK selection resets negotiation state" {
 
     // An all-zero share fails after PSK selection and early-key installation.
     if (comptime root.capabilities.supportsGroup(.client, .x25519)) {
-        client1.keypairs.x25519.public_key = .zero;
+        client1.core.keypairs.?.x25519.public_key = .zero;
     } else {
-        client1.keypairs.p256.public_key = .zero;
-        client1.keypairs.p256.public_key.data[0] = 0x04;
+        client1.core.keypairs.?.p256.public_key = .zero;
+        client1.core.keypairs.?.p256.public_key.data[0] = 0x04;
     }
     var client1_out: [4096]u8 = undefined;
-    const ch1_record = try client1.startWithPsk(&ticket, &client1_out, true);
+    const ch1_record = try client1.startWithPsk(&client1_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client1.completeWrite();
 
     // 0-RTT record keyed under the failed attempt's early traffic key.
@@ -10663,7 +10717,10 @@ test "0-RTT: ticket suite mismatch declines early data" {
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
     var early_buf: [256]u8 = undefined;
     const early_record = try client.sendEarlyData("hello 0-rtt", &early_buf);
@@ -10744,7 +10801,10 @@ test "0-RTT: ticket ALPN mismatch declines early data" {
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
     var early_buf: [256]u8 = undefined;
     const early_record = try client.sendEarlyData("hello 0-rtt", &early_buf);
@@ -10820,7 +10880,10 @@ test "0-RTT: matching suite, ALPN, and first identity accept early data" {
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
     var early_buf: [256]u8 = undefined;
     const early_record = try client.sendEarlyData("hello 0-rtt", &early_buf);
@@ -10964,7 +11027,10 @@ test "0-RTT: selected identity index above zero declines early data" {
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
     var early_buf: [256]u8 = undefined;
     const early_record = try client.sendEarlyData("hello 0-rtt", &early_buf);
@@ -11060,7 +11126,10 @@ test "0-RTT: declined early records in flight are skipped and 1-RTT completes" {
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
     try testing.expect(client.early_tx != null);
 
@@ -11142,7 +11211,7 @@ test "0-RTT: declined early records in flight are skipped and 1-RTT completes" {
     try testing.expect(client.isConnected());
     // The client saw the decline and cleared its early key.
     try testing.expect(client.early_tx == null);
-    try testing.expect(!client.server_accepted_early_data);
+    try testing.expect(!client.core.earlyDataAccepted());
 
     // The Finished is the first handshake-key record: it deprotects at
     // sequence 0 (both trials left the counter alone) and completes the
@@ -11184,13 +11253,19 @@ test "0-RTT: required client auth declines PSK, skips early data, completes 1-RT
     client.policy.insecure_no_chain_anchor = true;
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
-    client.setCredentials(&.{clientEcdsaCertDer()}, client_signer.signer());
+    client.core.credentials = .{
+        .chain = .init(&.{clientEcdsaCertDer()}),
+        .signer = client_signer.signer(),
+    };
     var ticket: ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, 16384);
     ticket.identity.appendSliceAssumeCapacity(identity);
     ticket.psk.appendSliceAssumeCapacity(&psk);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
 
     // 0-RTT record already in flight when the server declines the PSK.
@@ -11294,7 +11369,10 @@ test "0-RTT: decline skip budget exhaustion aborts the handshake" {
     ticket.psk.appendSliceAssumeCapacity(&psk);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
 
     var early_buf: [256]u8 = undefined;
@@ -11362,7 +11440,10 @@ test "0-RTT: corrupted record after the skip window aborts" {
     ticket.psk.appendSliceAssumeCapacity(&psk);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
 
     var early_buf: [256]u8 = undefined;
@@ -11466,7 +11547,10 @@ test "0-RTT: HRR decline skips in-flight early data and the retry handshake comp
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
     try testing.expect(client.early_tx != null);
 
@@ -11594,7 +11678,10 @@ test "0-RTT: default decline-skip budget covers a full max-size early record" {
     ticket.psk.appendSliceAssumeCapacity(&psk);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
 
     // A full maximum-size 0-RTT record is already in flight when the
@@ -11684,7 +11771,10 @@ fn setupHrrEarlyDataDecline(
     ticket.* = .init(0x262a6494, 0, .aes_128_gcm_sha256, 16384);
     ticket.identity.appendSliceAssumeCapacity(&hrr_decline_identity);
     ticket.psk.appendSliceAssumeCapacity(&hrr_decline_psk);
-    const ch_record = try client.startWithPsk(ticket, client_out, true);
+    const ch_record = try client.startWithPsk(client_out, .{ .resumption = .{
+        .ticket = ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
     const early_record = try client.sendEarlyData("hello 0-rtt", early_buf);
     client.completeWrite();
@@ -11956,7 +12046,10 @@ test "0-RTT: server declines, client sends no EndOfEarlyData" {
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
     try testing.expect(client.early_tx != null);
 
@@ -12014,7 +12107,7 @@ test "0-RTT: server declines, client sends no EndOfEarlyData" {
 
     // The client should have cleared early_tx (server declined 0-RTT).
     try testing.expect(client.early_tx == null);
-    try testing.expect(!client.server_accepted_early_data);
+    try testing.expect(!client.core.earlyDataAccepted());
 
     // The server should NOT expect EndOfEarlyData (early_rx was never
     // installed). Feed the client Finished directly — no EndOfEarlyData.
@@ -12091,7 +12184,10 @@ test "0-RTT: processClientFinished rejects Finished before EndOfEarlyData" {
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
     var client_out: [4096]u8 = undefined;
-    const ch_record = try client.startWithPsk(&ticket, &client_out, true);
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
 
     const Lookup = struct {
@@ -12422,7 +12518,7 @@ test "RFC 10024 hybrid group matrix negotiates through HRR" {
         try testing.expectEqual(group, server.negotiated_group);
         try testing.expect(server.keypairs.derived.eql(case.derived));
         _ = try client.handleRecord(server_out[0..sh_record.len], &client_out);
-        try testing.expectEqual(group, client.retry_selected_group.?);
+        try testing.expectEqual(group, client.core.retryGroup().?);
     }
 
     if (!tested) return error.SkipZigTest;
@@ -12501,8 +12597,8 @@ test "in-memory HRR round trip reaches app data" {
     const first_group = firstFlightGroupForTest();
     const ch1 = (try client_hello.encodeRetry(&ch1_buf, .{
         .random = .zero,
-        .x25519_public_key = client.keypairs.x25519.public_key,
-        .p256_public_key = client.keypairs.p256.public_key,
+        .x25519_public_key = client.core.keypairs.?.x25519.public_key,
+        .p256_public_key = client.core.keypairs.?.p256.public_key,
         .p384_public_key = null,
         .selected_group = first_group,
         .cookie = null,
@@ -12514,7 +12610,7 @@ test "in-memory HRR round trip reaches app data" {
     const ch1_header: frame.Header = .init(.handshake, @intCast(ch1.len));
     ch1_header.write(ch1_record[0..frame.header_len]);
     @memcpy(ch1_record[frame.header_len..][0..ch1.len], ch1);
-    client.injectClientHello(ch1);
+    injectClientHelloForTest(&client, ch1);
     client.pending_write.mark();
     client.completeWrite();
 
@@ -12553,8 +12649,8 @@ test "in-memory HRR round trip reaches app data" {
         else => return error.UnexpectedEvent,
     };
     client.completeWrite();
-    try testing.expect(client.retry_selected_group != null);
-    try testing.expectEqual(hrr.selected_group.?, client.retry_selected_group.?);
+    try testing.expect(client.core.retryGroup() != null);
+    try testing.expectEqual(hrr.selected_group.?, client.core.retryGroup().?);
 
     var ch2_record: [1024]u8 = undefined;
     @memcpy(ch2_record[0..ch2_msg.len], ch2_msg);

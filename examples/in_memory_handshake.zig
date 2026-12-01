@@ -87,7 +87,7 @@ pub fn main(init: std.process.Init) !void {
     // 1. ClientHello — client emits its first flight.
     const ch_record = try client.start(&client_out.buffer);
     client.completeWrite();
-    print("[client] ClientHello sent → state={s}\n", .{@tagName(client.state)});
+    print("[client] ClientHello sent → state={s}\n", .{@tagName(client.state())});
 
     // 2. ServerHello — server consumes ClientHello and emits ServerHello.
     const sh_record = try server.acceptClientHello(ch_record, &server_out.buffer);
@@ -96,7 +96,7 @@ pub fn main(init: std.process.Init) !void {
 
     // 3. Client installs handshake keys from ServerHello.
     try client.processServerHello(sh_record[tls.frame.header_len..]);
-    print("[client] handshake keys installed → state={s}\n", .{@tagName(client.state)});
+    print("[client] handshake keys installed → state={s}\n", .{@tagName(client.state())});
 
     // 4. Server sends authenticated flight: EE + Cert + CertificateVerify + Finished.
     const flight_record = (try server.sendServerFlightBuffered(&flight)).?;
@@ -110,7 +110,7 @@ pub fn main(init: std.process.Init) !void {
     };
     client_out.resize(@intCast(client_finished_record.len));
     client.completeWrite();
-    print("[client] Finished sent → state={s}\n", .{@tagName(client.state)});
+    print("[client] Finished sent → state={s}\n", .{@tagName(client.state())});
 
     // 6. Server verifies client Finished and reaches connected.
     server.completeWrite();

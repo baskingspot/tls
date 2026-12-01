@@ -83,7 +83,7 @@ pub fn main(init: std.process.Init) !void {
 
     try sendAll(&ring, stream.socket.handle, try hs.start(&out.buffer));
     hs.completeWrite();
-    print("[iouring] ClientHello sent → state={s}\n", .{@tagName(hs.state)});
+    print("[iouring] ClientHello sent → state={s}\n", .{@tagName(hs.state())});
 
     while (!hs.isConnected()) {
         const n = try recvIntoRecordBuffer(&ring, stream.socket.handle, &rb);

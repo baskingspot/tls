@@ -912,7 +912,9 @@ fn clientInteropResume(stream: Stream, ticket: *const tls.ClientHandshake.Sessio
     var storage: tls.RecordBuffer.Storage = .empty;
     var rb: tls.RecordBuffer = .init(&storage.buffer);
 
-    try tls.io.writeAll(testing.io, stream, try hs.startWithPsk(ticket, &out, false));
+    try tls.io.writeAll(testing.io, stream, try hs.startWithPsk(&out, .{ .resumption = .{
+        .ticket = ticket,
+    } }));
     hs.completeWrite();
 
     while (!hs.isConnected()) {
@@ -989,7 +991,10 @@ fn clientEarlyDataInterop(
     var rb: tls.RecordBuffer = .init(&storage.buffer);
 
     // Send the PSK ClientHello with early_data.
-    try tls.io.writeAll(testing.io, stream, try hs.startWithPsk(ticket, &out, true));
+    try tls.io.writeAll(testing.io, stream, try hs.startWithPsk(&out, .{ .resumption = .{
+        .ticket = ticket,
+        .early_data = .offer,
+    } }));
     hs.completeWrite();
 
     // Send 0-RTT data immediately (before the server responds).
@@ -1711,6 +1716,9 @@ fn clientInteropWithCreds(stream: Stream) !void {
     var random: tls.Random = .empty;
     entropy.fill(&random.data);
 
+    // Present the self-signed ECDSA fixture as the client certificate.
+    var client_signer = try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]);
+    defer client_signer.deinit();
     var hs: tls.ClientHandshake = .init(.{
         .keypairs = try .init(kp),
         .host_name = "localhost",
@@ -1718,12 +1726,12 @@ fn clientInteropWithCreds(stream: Stream) !void {
         .random = random,
         .insecure_no_chain_anchor = true,
         .alpn_protocols = &.{alpn_protocol},
+        .credentials = .{
+            .chain = .init(&.{server_cert_der}),
+            .signer = client_signer.signer(),
+        },
     });
     defer hs.deinit();
-    // Present the self-signed ECDSA fixture as the client certificate.
-    var client_signer = try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]);
-    defer client_signer.deinit();
-    hs.setCredentials(&.{server_cert_der}, client_signer.signer());
 
     var out: [4096]u8 = undefined;
     var storage: tls.RecordBuffer.Storage = .empty;

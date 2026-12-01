@@ -1,0 +1,599 @@
+//! Black-box client scenarios over the public record-engine API.
+const std = @import("std");
+const crypto = std.crypto;
+const mem = std.mem;
+const testing = std.testing;
+
+const tls = @import("../root.zig");
+const capabilities = tls.capabilities;
+const client_hello = tls.client_hello;
+const ClientHandshake = tls.ClientHandshake;
+const Config = ClientHandshake.Config;
+const CipherSuite = tls.CipherSuite;
+const extension_type = tls.extension_type;
+const fixtures = @import("fixtures");
+const frame = tls.frame;
+const fuzz_compat = @import("../fuzz_compat.zig");
+const hkdf = tls.hkdf;
+const memx = @import("../memx.zig");
+const HybridPolicy = ClientHandshake.HybridPolicy;
+const KeyPairs = ClientHandshake.KeyPairs;
+const NamedGroup = tls.kex.NamedGroup;
+const p256 = tls.p256;
+const server_hello = tls.server_hello;
+const SessionTicket = ClientHandshake.SessionTicket;
+const Sha256 = @import("crypto").sha2.Sha256;
+const signature = tls.signature;
+const SignatureScheme = tls.SignatureScheme;
+const StartError = ClientHandshake.StartError;
+const x25519 = tls.x25519;
+const HandshakeReader = ClientHandshake.HandshakeReader;
+
+test "SessionTicket.secureZero erases identity, PSK, and metadata" {
+    var ticket: SessionTicket = .init(0x11111111, 0x22222222, .aes_256_gcm_sha384, 0x33333333);
+    ticket.identity.appendSliceAssumeCapacity(&(@as([256]u8, @splat(0xaa))));
+    ticket.psk.appendSliceAssumeCapacity(&(@as([48]u8, @splat(0xbb))));
+    ticket.secureZero();
+    try testing.expect(mem.allEqual(u8, mem.asBytes(&ticket), 0));
+}
+
+test "HybridPolicy.validate rejects an initial share outside its group list" {
+    const policy: HybridPolicy = .{
+        .supported_groups = &.{.x25519_mlkem768},
+        .initial_key_share = .secp256r1_mlkem768,
+    };
+    try testing.expectError(error.InvalidHybridPolicy, policy.validate());
+}
+
+test "Config.validate reports unavailable groups and missing P-384 material" {
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    const config: Config = .{
+        .keypairs = keypairs,
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .{
+            .supported_groups = &.{.secp384r1_mlkem1024},
+            .initial_key_share = null,
+        },
+    };
+    if (capabilities.supportsHybridGroup(.client, .secp384r1_mlkem1024)) {
+        try testing.expectError(error.MissingP384KeyPair, config.validate());
+    } else {
+        try testing.expectError(error.HybridGroupUnavailable, config.validate());
+    }
+}
+
+// RFC 8446 §4.2.11.2 — startWithPsk encodes a ClientHello offering a PSK
+// with the binder computed over the truncated prefix and patched in. Verify
+// the binder matches an independent HMAC over the same prefix.
+test "startWithPsk: binder matches an independent HMAC over the prefix" {
+    var hs: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer hs.deinit();
+    // Use the RFC 8448 §4 PSK (nonce 00 00 from the §3 resumption master) so
+    // the binder key chain is the vector-tested one.
+    const resumption_master: hkdf.HkdfSha256.Prk = .init(.{
+        0x7d, 0xf2, 0x35, 0xf2, 0x03, 0x1d, 0x2a, 0x05,
+        0x12, 0x87, 0xd0, 0x2b, 0x02, 0x41, 0xb0, 0xbf,
+        0xda, 0xf8, 0x6c, 0xc8, 0x56, 0x23, 0x1f, 0x2d,
+        0x5a, 0xba, 0x46, 0xc4, 0x34, 0xec, 0x19, 0x6c,
+    });
+    const psk = hkdf.HkdfSha256.resumptionPsk(resumption_master, &.{ 0x00, 0x00 });
+    const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
+    var ticket: SessionTicket = .init(0x262a6494, 0, .aes_128_gcm_sha256, null);
+    ticket.identity.appendSliceAssumeCapacity(&identity);
+    ticket.psk.appendSliceAssumeCapacity(&psk.data);
+
+    var out: [1024]u8 = undefined;
+    const record = try hs.startWithPsk(&out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
+    const ch = record[frame.header_len..];
+
+    // Re-derive the binder independently over the prefix (everything before
+    // the binders list). The prefix length = ch.len - 2 (binders list len) - 2
+    // (binder entry len) - 32 (binder).
+    const prefix_len = ch.len - 2 - 1 - 32;
+    const early = hkdf.HkdfSha256.pskEarlySecret(&psk.data);
+    const binder_key = hkdf.HkdfSha256.resumptionBinderKey(early);
+    const fin_key = hkdf.HkdfSha256.finishedKey(.{ .data = binder_key.data });
+    var th: hkdf.HkdfSha256.TranscriptHash = undefined;
+    Sha256.hash(ch[0..prefix_len], &th.data, .{});
+    const expected = hkdf.HkdfSha256.binder(fin_key, &th);
+
+    // The binder is at the end of the CH (last 32 bytes).
+    try testing.expectEqualSlices(u8, &expected, ch[ch.len - 32 ..][0..32]);
+
+    // The offered identity appears in the pre_shared_key extension.
+    try testing.expect(mem.find(u8, ch, &identity) != null);
+}
+
+// RFC 8446 §4.2.11.1, §4.2.9, §7.1 — an external PSK has age zero and offers
+// only psk_dhe_ke. Both entry points share every ClientHello byte through the
+// binder prefix. Their binders differ because external and resumption PSKs use
+// different labels.
+test "startWithExternalPsk: shares the resumption ClientHello path" {
+    const identity = "nvme0n1";
+    const psk: [32]u8 = @splat(0x42);
+    const keypairs: KeyPairs = .initWithP256(.generate(), try .generate());
+    var resumption: ClientHandshake = .init(.{
+        .keypairs = keypairs,
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer resumption.deinit();
+    var external: ClientHandshake = .init(.{
+        .keypairs = keypairs,
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer external.deinit();
+
+    var ticket: SessionTicket = .init(0, 0, .aes_128_gcm_sha256, 16384);
+    ticket.identity.appendSliceAssumeCapacity(identity);
+    ticket.psk.appendSliceAssumeCapacity(&psk);
+    var resumption_out: [1024]u8 = undefined;
+    var external_out: [1024]u8 = undefined;
+    const expected = try resumption.startWithPsk(&resumption_out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
+    const record = try external.startWithPsk(&external_out, .{ .external = .{
+        .identity = identity,
+        .psk = &psk,
+        .cipher_suite = .aes_128_gcm_sha256,
+    } });
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
+    const prefix_len = frame.header_len + parsed.binders_offset;
+    try testing.expectEqualSlices(u8, expected[0..prefix_len], record[0..prefix_len]);
+    try testing.expect(!mem.eql(
+        u8,
+        expected[expected.len - 32 ..],
+        record[record.len - 32 ..],
+    ));
+    try testing.expectEqualSlices(
+        u8,
+        &.{@backingInt(client_hello.PskKeyExchangeMode.psk_dhe_ke)},
+        parsed.psk_key_exchange_modes.?,
+    );
+    try testing.expect(!parsed.offered_early_data);
+    try testing.expectEqual(@as(usize, 0), parsed.alpn_protocols.len);
+    var early_out: [64]u8 = undefined;
+    try testing.expectError(error.BufferTooShort, external.sendEarlyData("x", &early_out));
+
+    const psk_ext = parsed.psk_ext.?;
+    const age_offset = 2 + 2 + identity.len;
+    try testing.expectEqual(@as(u32, 0), memx.readInt(u32, psk_ext[age_offset..][0..4]));
+    var offers: client_hello.PskOfferIter = try .init(psk_ext);
+    const offer = (try offers.next()).?;
+    try testing.expectEqualStrings(identity, offer.identity);
+    try testing.expectEqual(@as(usize, 32), offer.binder.len);
+    try testing.expect((try offers.next()) == null);
+
+    const H = hkdf.HkdfSha256;
+    const early = H.pskEarlySecret(&psk);
+    const binder_key = H.externalBinderKey(early);
+    const fin_key = H.finishedKey(.{ .data = binder_key.data });
+    var th: H.TranscriptHash = undefined;
+    Sha256.hash(record[frame.header_len..][0..parsed.binders_offset], &th.data, .{});
+    const expected_binder = H.binder(fin_key, &th);
+    try testing.expectEqualSlices(u8, &expected_binder, offer.binder);
+}
+
+// RFC 8446 §4.2.11 — an external identity borrows caller storage and can
+// exceed the 256-byte fixed capacity of a resumption SessionTicket.
+test "startWithExternalPsk: accepts an identity longer than ticket storage" {
+    const identity: [512]u8 = @splat(0x61);
+    const psk: [32]u8 = @splat(0x42);
+    var hs: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer hs.deinit();
+    var out: [2048]u8 = undefined;
+    const record = try hs.startWithPsk(&out, .{ .external = .{
+        .identity = &identity,
+        .psk = &psk,
+        .cipher_suite = .aes_128_gcm_sha256,
+    } });
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
+    var offers: client_hello.PskOfferIter = try .init(parsed.psk_ext.?);
+    try testing.expectEqualSlices(u8, &identity, (try offers.next()).?.identity);
+}
+
+// RFC 8446 §4.2.11 and RFC 9257 §6 — an external identity is non-empty and an
+// external PSK carries at least 128 bits. Reject caller mistakes before encoding.
+test "startWithExternalPsk: rejects an empty identity and a short key" {
+    const psk: [32]u8 = @splat(0x42);
+    var hs: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer hs.deinit();
+    var out: [1024]u8 = undefined;
+    try testing.expectError(error.EmptyIdentity, hs.startWithPsk(&out, .{ .external = .{
+        .identity = "",
+        .psk = &psk,
+        .cipher_suite = .aes_128_gcm_sha256,
+    } }));
+    try testing.expectError(error.PskTooShort, hs.startWithPsk(&out, .{ .external = .{
+        .identity = "identity",
+        .psk = psk[0..15],
+        .cipher_suite = .aes_128_gcm_sha256,
+    } }));
+    try testing.expectEqual(.start, hs.state());
+    _ = try hs.startWithPsk(&out, .{ .external = .{
+        .identity = "identity",
+        .psk = &psk,
+        .cipher_suite = .aes_128_gcm_sha256,
+    } });
+}
+
+fn startExternalForTest(identity: []const u8, psk: []const u8, out: []u8) StartError![]const u8 {
+    var hs: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer hs.deinit();
+    return hs.startWithPsk(out, .{ .external = .{
+        .identity = identity,
+        .psk = psk,
+        .cipher_suite = .aes_128_gcm_sha256,
+    } });
+}
+
+// RFC 8446 §5.1 — one ClientHello record carries at most 2^14 bytes. The
+// extension vector also retains its u16 bound at larger caller input sizes.
+test "startWithExternalPsk: bounds the encoded ClientHello" {
+    const psk: [32]u8 = @splat(0x42);
+    var probe_out: [1024]u8 = undefined;
+    const probe = try startExternalForTest("x", &psk, &probe_out);
+    const overhead = probe.len - 1;
+    const exact_identity_len = frame.max_plaintext_len + frame.header_len - overhead;
+
+    var identity: [std.math.maxInt(u16)]u8 = @splat(0x61);
+    var out: [std.math.maxInt(u16) + 1024]u8 = undefined;
+    const exact = try startExternalForTest(identity[0..exact_identity_len], &psk, &out);
+    try testing.expectEqual(frame.max_plaintext_len + frame.header_len, exact.len);
+    try testing.expectError(
+        error.ClientHelloTooLarge,
+        startExternalForTest(identity[0 .. exact_identity_len + 1], &psk, &out),
+    );
+    try testing.expectError(
+        error.ExtensionTooLong,
+        startExternalForTest(&identity, &psk, &out),
+    );
+}
+
+// RFC 8446 §5.1, §4.2.11 — the low-level PSK encoder reports extension
+// overflow instead of treating it as an invariant violation.
+test "encodeWithPsk rejects an oversized extension vector" {
+    const identity: [std.math.maxInt(u16)]u8 = @splat(0x61);
+    var out: [std.math.maxInt(u16) + 1024]u8 = undefined;
+    try testing.expectError(
+        error.ExtensionTooLong,
+        client_hello.encodeWithPsk(&out, .{
+            .random = .zero,
+            .public_key = x25519.KeyPair.generate().public_key,
+            .public_key_p256 = (try p256.KeyPair.generate()).public_key,
+        }, .{
+            .mode = .psk_dhe_ke,
+            .identity = &identity,
+            .obfuscated_ticket_age = 0,
+            .binder_len = 32,
+        }),
+    );
+}
+
+// RFC 8446 §5.1, §4.2.11 — a large retained identity and an HRR cookie cannot
+// overflow the ClientHello2 extension vector.
+test "ClientHello2 encoder rejects oversized PSK extensions" {
+    const identity: [std.math.maxInt(u16)]u8 = @splat(0x61);
+    const offer: client_hello.RetryPsk = .{
+        .identity = &identity,
+        .obfuscated_ticket_age = 0,
+        .binder_len = 32,
+        .mode = .psk_dhe_ke,
+    };
+    const selected_group: NamedGroup = if (capabilities.supportsGroup(.client, .x25519))
+        .x25519
+    else
+        .secp256r1;
+    var out: [64]u8 = undefined;
+    try testing.expectError(
+        error.ExtensionTooLong,
+        client_hello.encodeRetry(&out, .{
+            .random = .zero,
+            .x25519_public_key = x25519.KeyPair.generate().public_key,
+            .p256_public_key = (try p256.KeyPair.generate()).public_key,
+            .selected_group = selected_group,
+            .cookie = "cookie",
+            .psk = offer,
+        }),
+    );
+}
+
+// RFC 8446 §4.2.9, RFC 10024 §4.1 — psk_dhe_ke retains the configured
+// hybrid supported-group and initial key-share policy.
+test "startWithPsk: advertises configured RFC 10024 key share" {
+    if (!capabilities.supportsHybridGroup(.client, .secp256r1_mlkem768))
+        return error.SkipZigTest;
+
+    const psk: [32]u8 = @splat(0x42);
+    var ticket: SessionTicket = .init(0, 0, .aes_128_gcm_sha256, null);
+    ticket.identity.appendSliceAssumeCapacity("ticket");
+    ticket.psk.appendSliceAssumeCapacity(&psk);
+
+    var hs: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .{
+            .supported_groups = &.{.secp256r1_mlkem768},
+            .initial_key_share = .secp256r1_mlkem768,
+        },
+    });
+    defer hs.deinit();
+
+    var out: [4096]u8 = undefined;
+    const record = try hs.startWithPsk(&out, .{ .resumption = .{
+        .ticket = &ticket,
+    } });
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
+
+    try testing.expect(parsed.groups.contains(.secp256r1_mlkem768));
+    try testing.expectEqual(
+        NamedGroup.secp256r1_mlkem768,
+        parsed.hybrid_key_shares.get(0).group,
+    );
+    try testing.expect(parsed.psk_ext != null);
+}
+
+// RFC 8446 §4.2.10 — a client MUST NOT offer early_data unless the selected
+// ticket permits sending early data.
+test "startWithPsk: ticket without early-data permission omits early_data" {
+    const psk: [32]u8 = @splat(0x42);
+    const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
+    var ticket: SessionTicket = .init(0, 0, .aes_128_gcm_sha256, null);
+    ticket.identity.appendSliceAssumeCapacity(&identity);
+    ticket.psk.appendSliceAssumeCapacity(&psk);
+
+    var hs: ClientHandshake = .init(.{
+        .keypairs = try .init(x25519.KeyPair.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer hs.deinit();
+    var out: [1024]u8 = undefined;
+    const record = try hs.startWithPsk(&out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
+
+    try testing.expect(!parsed.offered_early_data);
+    var early_out: [64]u8 = undefined;
+    try testing.expectError(error.BufferTooShort, hs.sendEarlyData("x", &early_out));
+}
+
+/// Whether the ClientHello record carries a server_name extension.
+fn hasServerNameExtension(record: []const u8) bool {
+    const readU16 = struct {
+        fn read(bytes: []const u8) u16 {
+            return mem.readInt(u16, bytes[0..2], .big);
+        }
+    }.read;
+    // Record header, handshake header, legacy_version, random.
+    var i: usize = frame.header_len + 4 + 2 + 32;
+    i += 1 + record[i]; // legacy_session_id
+    i += 2 + readU16(record[i..]); // cipher_suites
+    i += 1 + record[i]; // legacy_compression_methods
+    const end = i + 2 + readU16(record[i..]); // extensions
+    i += 2;
+    const sni_type: u16 = @backingInt(extension_type.ExtensionType.server_name);
+    while (i < end) {
+        const value_len = readU16(record[i + 2 ..]);
+        if (readU16(record[i..]) == sni_type) return true;
+        i += 4 + value_len;
+    }
+    return false;
+}
+
+// RFC 8446 §4.1.2, §4.4.2.2 — Config.host_name is the single source for SNI
+// (server_name extension) and certificate SAN validation.
+test "start: uses Config host_name for SNI and policy" {
+    var hs: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = "example.com",
+        .now_sec = 0,
+        .random = .{ .data = @splat(0xaa) },
+    });
+    defer hs.deinit();
+    var out: [256]u8 = undefined;
+    const record = try hs.start(&out);
+    try testing.expectEqualStrings("example.com", hs.policy.host_name.?);
+    try testing.expect(hasServerNameExtension(record));
+}
+
+// RFC 6066 §3 — a literal IPv4 or IPv6 address is not a HostName. An
+// address-literal host still verifies, against iPAddress SANs (RFC 9525
+// §6.2.1), and puts nothing in the server_name extension.
+test "start: an address-literal host sends no SNI" {
+    const literals = [_][]const u8{
+        "127.0.0.1",
+        "::1",
+        "2001:db8::1",
+        "::ffff:127.0.0.1",
+    };
+    for (literals) |literal| {
+        var hs: ClientHandshake = .init(.{
+            .keypairs = try .init(.generate()),
+            .host_name = literal,
+            .now_sec = 0,
+            .random = .{ .data = @splat(0xaa) },
+        });
+        defer hs.deinit();
+        var out: [512]u8 = undefined;
+        const record = try hs.start(&out);
+        try testing.expect(!hasServerNameExtension(record));
+        // Dropping SNI must not drop the check.
+        try testing.expectEqualStrings(literal, hs.policy.host_name.?);
+    }
+}
+
+// #81 — buffers lent to the engine belong to the caller, including the decision
+// to clear them. `deinit` wipes the secrets it holds inline (see the KeyPairs
+// and Suite secureZero tests; it cannot be asserted through `deinit` itself,
+// which ends in `self.* = undefined`) and must not reach into lent memory.
+// A future change that "helpfully" zeroes caller storage breaks this.
+test "deinit leaves caller-owned buffers to the caller" {
+    var reassembly: [ClientHandshake.recommended_handshake_storage]u8 = @splat(0xc7);
+    var retained: [ClientHandshake.recommended_handshake_storage]u8 = @splat(0xd8);
+
+    var hs: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    hs.bindStorage(.{ .reassembly = &reassembly });
+    hs.bindStorage(.{ .peer_certificate = &retained });
+    hs.deinit();
+
+    try testing.expect(mem.allEqual(u8, &reassembly, 0xc7));
+    try testing.expect(mem.allEqual(u8, &retained, 0xd8));
+}
+
+// RFC 8446 §6.1 — close_notify is the only alert that cleanly closes.
+// RFC 8446 §6 — alerts before handshake protection are plaintext records.
+test "sendAlert: plaintext fatal alert before ServerHello" {
+    var hs: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer hs.deinit();
+    var out: [16]u8 = undefined;
+    const rec = try hs.sendAlert(.decode_error, &out);
+    try testing.expectEqualSlices(u8, &.{ 0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x32 }, rec);
+    try testing.expectError(error.PendingWrite, hs.sendAlert(.decode_error, &out));
+}
+
+// rx isn't installed until ServerHello; an encrypted record arriving in wait_sh
+// must be rejected rather than decrypted with an undefined key.
+test "handleRecord: application_data before ServerHello is rejected" {
+    var hs: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer hs.deinit();
+    var out: [512]u8 = undefined;
+    _ = try hs.start(&out);
+    hs.completeWrite();
+    var rec = [_]u8{ 0x17, 0x03, 0x03, 0x00, 0x05 } ++ @as([5]u8, @splat(0));
+    try testing.expectError(error.UnexpectedRecord, hs.handleRecord(&rec, &out));
+}
+
+// Handshake-message iterator over a coalesced payload.
+test "HandshakeReader: splits coalesced messages" {
+    // Two messages: EncryptedExtensions (0x08, empty) then Finished (0x14, 4-byte body).
+    const payload = [_]u8{
+        0x08, 0x00, 0x00, 0x02, 0x00, 0x00,
+        0x14, 0x00, 0x00, 0x04, 0xde, 0xad,
+        0xbe, 0xef,
+    };
+    var hr: HandshakeReader = .init(&payload);
+
+    const ee = (try hr.next()).?;
+    try testing.expectEqual(.encrypted_extensions, ee.type);
+    try testing.expectEqualSlices(u8, payload[0..6], ee.raw);
+
+    const fin = (try hr.next()).?;
+    try testing.expectEqual(.finished, fin.type);
+    try testing.expectEqualSlices(u8, payload[6..14], fin.raw);
+
+    try testing.expectEqual(@as(?HandshakeReader.Message, null), try hr.next());
+}
+
+test "HandshakeReader: truncated body is UnexpectedEof" {
+    const payload = [_]u8{ 0x14, 0x00, 0x00, 0x04, 0xde, 0xad }; // claims 4, has 2
+    var hr: HandshakeReader = .init(&payload);
+    try testing.expectError(error.UnexpectedEof, hr.next());
+}
+
+// Fuzz targets (run with `just fuzz 100K`): the inbound parsers must
+// reject arbitrary bytes with an error, never crash.
+
+fn fuzzHandshakeReader(_: void, input: []const u8) anyerror!void {
+    var hr: HandshakeReader = .init(input);
+    while (hr.next() catch return) |_| {}
+}
+
+test "fuzz: HandshakeReader handles arbitrary input" {
+    try fuzz_compat.fuzzBytes(fuzzHandshakeReader, {}, .{});
+}
+
+// RFC 8446 §4.4.4, §5.2 — a record that verifies the server Finished but cannot
+// emit the client Finished leaves every protocol and record-key input unchanged.
+test "handleRecord: client Finished failure rolls back the whole server flight" {
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .insecure_no_chain_anchor = true,
+    });
+    defer client.deinit();
+    var server: tls.ServerHandshake = .init(.{}, .{
+        .keypairs = try .init(.generate()),
+        .random = .zero,
+    });
+    defer server.deinit();
+    var signer: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    defer signer.deinit();
+
+    var client_out: [4096]u8 = undefined;
+    var server_out: [4096]u8 = undefined;
+    const hello = try client.start(&client_out);
+    client.completeWrite();
+    const sh = try server.acceptClientHello(hello, &server_out);
+    try client.processServerHello(sh[frame.header_len..]);
+    var plaintext: [4096]u8 = undefined;
+    const flight = try server.sendAuthenticatedFlight(
+        &.{&fixtures.server_ecdsa_cert_der},
+        signer.signer(),
+        &plaintext,
+        &server_out,
+    );
+    var first: [4096]u8 = undefined;
+    var retry: [4096]u8 = undefined;
+    @memcpy(first[0..flight.len], flight);
+    @memcpy(retry[0..flight.len], flight);
+
+    try testing.expectError(
+        error.BufferTooShort,
+        client.handleRecord(first[0..flight.len], &.{}),
+    );
+    try testing.expectEqual(.wait_ee, client.state());
+    const event = try client.handleRecord(retry[0..flight.len], &client_out);
+    try testing.expect(event == .write);
+    try testing.expect(client.isConnected());
+}

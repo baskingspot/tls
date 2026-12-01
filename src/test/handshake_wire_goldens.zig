@@ -309,7 +309,10 @@ fn runPskFlight(comptime profile: Profile) !void {
     var cbuf: [4096]u8 = undefined;
     var ebuf: [4096]u8 = undefined;
 
-    const ch = try client.startWithPsk(&ticket, &cbuf, true);
+    const ch = try client.startWithPsk(&cbuf, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
     client.completeWrite();
     try expectWire(ch, G.psk_client_hello);
 

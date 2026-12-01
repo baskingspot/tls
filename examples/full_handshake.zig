@@ -90,6 +90,14 @@ fn fixture(comptime name: []const u8, out: []u8) []u8 {
     return out[0..bytes.len];
 }
 
+fn injectClientHello(hs: *tls.ClientHandshake, msg: []const u8) !void {
+    var slots: [2]tls.level.Output = undefined;
+    hs.core.queue = .init(&slots);
+    try hs.core.start(msg);
+    while (hs.core.next()) |_| {}
+    hs.core.queue = .init(&.{});
+}
+
 pub fn main(init: std.process.Init) !void {
     var stdout_buf: [4096]u8 = undefined;
     var stdout_file = Io.File.stdout().writer(init.io, &stdout_buf);
@@ -110,9 +118,9 @@ pub fn main(init: std.process.Init) !void {
     defer hs.deinit();
     // We replay the fixed §3 ClientHello (so the transcript matches the trace),
     // so inject it rather than encoding a fresh one via start().
-    hs.injectClientHello(&client_hello);
+    injectClientHello(&hs, &client_hello);
     try stdout.print("[client] ClientHello sent ({} bytes)          → state={s}\n", .{
-        client_hello.len, @tagName(hs.state),
+        client_hello.len, @tagName(hs.state()),
     });
 
     var out: tls.ClientHandshake.OutBuffer = .empty;
@@ -120,19 +128,19 @@ pub fn main(init: std.process.Init) !void {
     // Each server record goes through the one inbound entry point, handleRecord.
     var sh = server_hello_record;
     _ = try hs.handleRecord(&sh, &out.buffer);
-    try stdout.print("[server] ServerHello → state={s}\n", .{@tagName(hs.state)});
+    try stdout.print("[server] ServerHello → state={s}\n", .{@tagName(hs.state())});
 
     var ccs = ccs_record;
     _ = try hs.handleRecord(&ccs, &out.buffer);
     try stdout.print(
         "[server] ChangeCipherSpec (discarded) → state={s}\n",
-        .{@tagName(hs.state)},
+        .{@tagName(hs.state())},
     );
 
     const ev = try hs.handleRecord(server_flight_record, &out.buffer);
     try stdout.print(
         "[server] EncryptedExtensions/Cert/CV/Finished → state={s}\n",
-        .{@tagName(hs.state)},
+        .{@tagName(hs.state())},
     );
     try stdout.print("[client] Finished sent ({} wire bytes)\n", .{ev.write.len});
     hs.completeWrite(); // acknowledge the Finished was sent

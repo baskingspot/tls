@@ -187,7 +187,7 @@ fn clientRun(io: Io, client_keypair: tls.x25519.KeyPair, actual_port: u16) !void
 
     try sendAll(&ring, stream.socket.handle, try hs.start(&out.buffer));
     hs.completeWrite();
-    print("[client] ClientHello sent → state={s}\n", .{@tagName(hs.state)});
+    print("[client] ClientHello sent → state={s}\n", .{@tagName(hs.state())});
 
     while (!hs.isConnected()) {
         const n = try recvIntoRecordBuffer(&ring, stream.socket.handle, &rb);

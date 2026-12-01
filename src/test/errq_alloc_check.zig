@@ -171,8 +171,11 @@ fn abortEarlyClient() CheckError!void {
     });
     defer client.deinit();
     var wire: [4096]u8 = undefined;
-    _ = client.startWithPsk(&ticket, &wire, true) catch return error.UnexpectedBackendResult;
-    if (client.state != .wait_sh or client.early_tx == null) return error.UnexpectedBackendResult;
+    _ = client.startWithPsk(&wire, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } }) catch return error.UnexpectedBackendResult;
+    if (client.state() != .wait_sh or client.early_tx == null) return error.UnexpectedBackendResult;
 }
 
 fn lookupAbortPsk(context: *anyopaque, identity: []const u8) ?tls.ServerHandshake.PskEntry {
@@ -202,12 +205,15 @@ fn abortEarlyServer() CheckError!void {
     // approved-only, where P-256 carries it (FIPS 140-3 IG excludes
     // Curve25519 from key agreement). Degenerate whichever one is sent.
     if (comptime tls.capabilities.supportsGroup(.client, .x25519)) {
-        client.keypairs.x25519.public_key = .zero;
+        client.core.keypairs.?.x25519.public_key = .zero;
     } else {
-        client.keypairs.p256.public_key = .init(@splat(0));
+        client.core.keypairs.?.p256.public_key = .init(@splat(0));
     }
     var client_wire: [4096]u8 = undefined;
-    const hello = client.startWithPsk(&ticket, &client_wire, true) catch
+    const hello = client.startWithPsk(&client_wire, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } }) catch
         return error.UnexpectedBackendResult;
     var server: tls.ServerHandshake = .init(
         .{
@@ -261,7 +267,9 @@ fn abortClientFinished() CheckError!void {
     defer server.deinit();
     var client_wire: [4096]u8 = undefined;
     var server_wire: [4096]u8 = undefined;
-    const hello = client.startWithPsk(&ticket, &client_wire, false) catch
+    const hello = client.startWithPsk(&client_wire, .{ .resumption = .{
+        .ticket = &ticket,
+    } }) catch
         return error.UnexpectedBackendResult;
     client.completeWrite();
     const server_hello = server.acceptClientHello(hello, &server_wire) catch
@@ -271,8 +279,7 @@ fn abortClientFinished() CheckError!void {
     const flight = (server.sendPreparedServerFlight(&server_wire) catch
         return error.UnexpectedBackendResult) orelse return error.UnexpectedBackendResult;
     _ = client.handleRecord(server_wire[0..flight.len], &.{}) catch |err| {
-        if (err != error.BufferTooShort or client.state != .send_finished or
-            client.server_flight_progress != .finished_verified)
+        if (err != error.BufferTooShort or client.state() != .wait_ee)
             return error.UnexpectedBackendResult;
         return;
     };

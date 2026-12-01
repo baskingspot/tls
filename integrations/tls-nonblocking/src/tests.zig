@@ -62,13 +62,17 @@ const Pair = struct {
     }
 
     fn initClient(self: *Pair) !void {
+        return self.initClientWithAlpn(&.{ "http/1.1", "h2" });
+    }
+
+    fn initClientWithAlpn(self: *Pair, alpn: []const []const u8) !void {
         self.client = .init(.{
             .keypairs = try .init(.generate()),
             .host_name = "ztls.server.test",
             .now_sec = 1_790_000_000,
             .random = .init(@splat(0x31)),
             .insecure_no_chain_anchor = true,
-            .alpn_protocols = &.{ "http/1.1", "h2" },
+            .alpn_protocols = alpn,
             .reassembly = &self.client_reassembly,
         });
         self.client_rb = .init(&self.client_record);
@@ -279,7 +283,10 @@ test "0-RTT: separate borrowed event and input backpressure before client Finish
     ticket.identity.appendSliceAssumeCapacity("early-ticket");
     ticket.psk.appendSliceAssumeCapacity(&(@as([32]u8, @splat(0x42))));
     ticket.alpn_protocol.appendSliceAssumeCapacity("h2");
-    try pair.clientRecord(try pair.client.startWithPsk(&ticket, &pair.client_out, true));
+    try pair.clientRecord(try pair.client.startWithPsk(&pair.client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } }));
     try pair.clientRecord(try pair.client.sendEarlyData("early", &pair.client_out));
     try testing.expectEqual(.need_output, try pair.server.next());
     try pair.output(1);
@@ -435,7 +442,8 @@ test "ALPN: reject disjoint lists, expose absence for the caller to reject" {
     var rejected: Pair = undefined;
     try rejected.init(&suites);
     defer rejected.deinit();
-    rejected.client.offerAlpn(&.{"other"});
+    rejected.client.deinit();
+    try rejected.initClientWithAlpn(&.{"other"});
     try testing.expectError(error.NoApplicationProtocol, rejected.handshake(7, null));
     const wire = rejected.server.sendBuffer();
     const failure = try tls.alert.parse(wire[frame.header_len..]);
@@ -445,7 +453,8 @@ test "ALPN: reject disjoint lists, expose absence for the caller to reject" {
     var absent: Pair = undefined;
     try absent.init(&suites);
     defer absent.deinit();
-    absent.client.offerAlpn(&.{});
+    absent.client.deinit();
+    try absent.initClientWithAlpn(&.{});
     try absent.handshake(7, null);
     try testing.expect(absent.server.isConnected());
     try testing.expectEqual(@as(?[]const u8, null), absent.server.selectedAlpn());

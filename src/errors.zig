@@ -137,6 +137,8 @@ pub fn classify(err: HandshakeError) Class {
         error.InvalidExtensionLength,
         error.InvalidHandshakeLength,
         error.InvalidHandshakeType,
+        error.WrongLevel,
+        error.GroupNotOffered,
         error.InvalidInnerPlaintext,
         error.InvalidSessionIdEcho,
         error.InvalidVectorLength,
@@ -174,6 +176,7 @@ pub fn classify(err: HandshakeError) Class {
         // engine's fixed-capacity HelloRetryRequest retention can hold: the
         // peer did nothing wrong, our retention storage is the limit.
         error.TooManyPskIdentities,
+        error.PeerShareStorageTooSmall,
         => .buffer,
 
         // ── Caller-supplied options ──
@@ -195,6 +198,12 @@ pub fn classify(err: HandshakeError) Class {
         error.InvalidHybridPolicy,
         error.InvalidServerName,
         error.MissingP384KeyPair,
+        error.MissingKeyPairs,
+        error.HybridServerUnsupported,
+        error.TicketLifetimeTooLong,
+        error.TicketNonceTooLong,
+        error.TicketTooLong,
+        error.TicketTooLarge,
         error.ServerNameTooLong,
         error.TooManyAlpnBytes,
         error.TooManyAlpnProtocols,
@@ -203,6 +212,8 @@ pub fn classify(err: HandshakeError) Class {
 
         // ── Our side ──
         error.AeadEncryptFailed,
+        error.QueueFull,
+        error.NoPeerSharesRetained,
         error.AeadSetupFailed,
         // Our sink for peer extensions was sized too small.
         error.ExtensionSinkFull,

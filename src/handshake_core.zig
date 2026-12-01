@@ -201,6 +201,8 @@ pub const Error = error{
         TooManyNewSessionTickets,
         InvalidHandshakeType,
         NoCommonSignatureScheme,
+        UnsupportedCipherSuite,
+        ClientHelloTooLarge,
         HandshakeBufferTooShort,
         EmptyIdentity,
         PskTooShort,
@@ -246,8 +248,12 @@ pub const Client = struct {
     /// Phase payloads make certificate, retry, and post-handshake state valid
     /// only in the phase that can consume it.
     phase: Phase,
+    /// The most recent peer alert remains available during and after the handshake.
+    last_alert: ?alert.Alert,
 
     const OfferedSignatureSchemesBuffer = buffer.Array(SignatureScheme, 64);
+    const OfferedSuitesBuffer = buffer.Array(CipherSuite, 8);
+    const LegacySessionIdBuffer = buffer.Array(u8, 32);
 
     const EarlySecret = struct {
         data: [48]u8,
@@ -264,12 +270,21 @@ pub const Client = struct {
     };
 
     const Retry = struct {
+        offer: ClientHelloOffer,
         selected_group: kex.NamedGroup,
         cookie: ?[]const u8,
         psk: ?PskOffer,
     };
 
+    const ClientHelloOffer = struct {
+        legacy_session_id: LegacySessionIdBuffer,
+        suites: OfferedSuitesBuffer,
+        groups: client_hello.SupportedGroups,
+        key_shares: client_hello.SupportedGroups,
+    };
+
     const WaitServerHello = struct {
+        offer: ClientHelloOffer,
         psk: ?PskOffer,
         retry_group: ?kex.NamedGroup,
     };
@@ -278,7 +293,7 @@ pub const Client = struct {
         offered_schemes: signature.OfferedSchemes,
     };
 
-    const EarlyData = enum {
+    pub const EarlyData = enum {
         not_accepted,
         accepted,
         end_sent,
@@ -290,6 +305,7 @@ pub const Client = struct {
         retry_group: ?kex.NamedGroup = null,
         certificate_request: ?CertificateRequest = null,
         early_data: EarlyData = .not_accepted,
+        application_transcript: TranscriptHash = .init(),
     };
 
     const LeafPublicKey = struct {
@@ -305,7 +321,7 @@ pub const Client = struct {
     const Connected = struct {
         key_update_count: u8,
         new_session_ticket_count: u8,
-        last_alert: ?alert.Alert,
+        early_data: EarlyData,
         ticket: ?NewSessionTicket,
         ku_response: [5]u8,
     };
@@ -359,6 +375,7 @@ pub const Client = struct {
             .missing_extension = 0,
             .traffic_secret_storage = null,
             .phase = .start,
+            .last_alert = null,
         };
     }
 
@@ -452,6 +469,37 @@ pub const Client = struct {
         return flight.selected_alpn;
     }
 
+    pub fn serverSelectedPsk(self: *const Client) bool {
+        const flight = self.serverFlight() orelse return false;
+        return flight.psk != null;
+    }
+
+    pub fn retryGroup(self: *const Client) ?kex.NamedGroup {
+        return switch (self.phase) {
+            .wait_server_hello => |waiting| waiting.retry_group,
+            .wait_client_hello2 => |retry| retry.selected_group,
+            .server_hello_done,
+            .wait_encrypted_extensions,
+            .wait_certificate,
+            .wait_finished,
+            .server_finished_verified,
+            => |flight| flight.retry_group,
+            .wait_certificate_verify => |verified| verified.flight.retry_group,
+            else => null,
+        };
+    }
+
+    pub fn earlyDataStatus(self: *const Client) ?EarlyData {
+        if (self.phase == .connected) return self.phase.connected.early_data;
+        const flight = self.serverFlight() orelse return null;
+        return flight.early_data;
+    }
+
+    pub fn earlyDataAccepted(self: *const Client) bool {
+        const status = self.earlyDataStatus() orelse return false;
+        return status != .not_accepted;
+    }
+
     fn serverFlight(self: *const Client) ?*const ServerFlight {
         return switch (self.phase) {
             .server_hello_done,
@@ -513,21 +561,31 @@ pub const Client = struct {
     pub fn start(self: *Client, client_hello_msg: []const u8) Error!void {
         if (self.phase != .start) return error.UnexpectedMessage;
         var staged = self.*;
-        try staged.captureClientHello(client_hello_msg);
+        const offer = try staged.captureClientHello(client_hello_msg);
         try level.check(.client_hello, .plaintext);
         staged.suite.update(client_hello_msg);
         try staged.queue.push(.{ .message = .{
             .level = .plaintext,
             .bytes = client_hello_msg,
         } });
-        staged.phase = .{ .wait_server_hello = .{ .psk = null, .retry_group = null } };
+        staged.phase = .{ .wait_server_hello = .{
+            .offer = offer,
+            .psk = null,
+            .retry_group = null,
+        } };
         self.* = staged;
     }
 
-    fn captureClientHello(self: *Client, msg: []const u8) Error!void {
+    fn captureClientHello(self: *Client, msg: []const u8) Error!ClientHelloOffer {
         self.offered_client_signature_schemes.clear();
         self.offered_cert_signature_schemes.clear();
         self.offered = .empty;
+        var offer: ClientHelloOffer = .{
+            .legacy_session_id = .empty,
+            .suites = .empty,
+            .groups = .empty,
+            .key_shares = .empty,
+        };
         const parsed = client_hello.parse(msg, .{}) catch {
             self.offered_client_signature_schemes.appendSlice(
                 capabilities.current.certificate_verify_schemes,
@@ -535,14 +593,32 @@ pub const Client = struct {
             self.offered_cert_signature_schemes.captureSchemes(
                 capabilities.current.certificate_signature_schemes,
             );
-            return;
+            return offer;
         };
         self.offered = parsed.offered_extensions;
         self.server_name = parsed.server_name;
         self.offered_cert_signature_schemes.capture(parsed.certificateSignatureSchemes());
+        offer.legacy_session_id.appendSlice(parsed.legacy_session_id) catch
+            return error.HandshakeBufferTooShort;
+        offer.groups = parsed.groups;
+        if (parsed.public_key != null) offer.key_shares.insert(.x25519);
+        if (parsed.public_key_p256 != null) offer.key_shares.insert(.secp256r1);
+        if (parsed.public_key_p384 != null) offer.key_shares.insert(.secp384r1);
+        for (parsed.hybrid_key_shares.constSlice()) |share| offer.key_shares.insert(share.group);
+        var suite_index: u32 = 0;
+        while (suite_index < parsed.cipher_suites.len) : (suite_index += 2) {
+            const wire_suite = memx.readInt(u16, parsed.cipher_suites[suite_index..][0..2]);
+            const suite = CipherSuite.fromWire(wire_suite) orelse continue;
+            offer.suites.append(suite) catch return error.HandshakeBufferTooShort;
+        }
+        try self.captureOfferedSchemes(parsed.signature_schemes);
+        return offer;
+    }
+
+    fn captureOfferedSchemes(self: *Client, wire_schemes: []const u8) Error!void {
         var index: u32 = 0;
-        while (index < parsed.signature_schemes.len) : (index += 2) {
-            const wire_scheme = memx.readInt(u16, parsed.signature_schemes[index..][0..2]);
+        while (index < wire_schemes.len) : (index += 2) {
+            const wire_scheme = memx.readInt(u16, wire_schemes[index..][0..2]);
             const scheme: SignatureScheme = @fromBackingInt(wire_scheme);
             if (!capabilities.supportsCertificateVerifyScheme(scheme)) continue;
             if (mem.findScalar(
@@ -563,7 +639,13 @@ pub const Client = struct {
     ) Error!void {
         var staged = self.*;
         try staged.acceptServerHello(provided);
-        const parsed = try server_hello.parse(server_hello_msg);
+        var parsed: server_hello.ServerHello = undefined;
+        try server_hello.parseWithSessionIdEcho(
+            server_hello_msg,
+            staged.phase.wait_server_hello.offer.legacy_session_id.constSlice(),
+            &parsed,
+        );
+        try staged.validateServerHelloOffer(parsed);
         var secret: [hybrid_kex.max_shared_secret_len]u8 = undefined;
         defer crypto.secureZero(u8, &secret);
         const shared = try staged.deriveSharedSecret(parsed, &secret);
@@ -580,7 +662,13 @@ pub const Client = struct {
     ) Error!void {
         var staged = self.*;
         try staged.acceptServerHello(provided);
-        const parsed = try server_hello.parse(server_hello_msg);
+        var parsed: server_hello.ServerHello = undefined;
+        try server_hello.parseWithSessionIdEcho(
+            server_hello_msg,
+            staged.phase.wait_server_hello.offer.legacy_session_id.constSlice(),
+            &parsed,
+        );
+        try staged.validateServerHelloOffer(parsed);
         try staged.provideServerHelloParsed(server_hello_msg, parsed, dhe);
         self.* = staged;
     }
@@ -623,6 +711,21 @@ pub const Client = struct {
         };
     }
 
+    fn validateServerHelloOffer(self: *const Client, parsed: server_hello.ServerHello) Error!void {
+        const waiting = self.phase.wait_server_hello;
+        if (mem.findScalar(
+            CipherSuite,
+            waiting.offer.suites.constSlice(),
+            parsed.cipher_suite,
+        ) == null) return error.UnsupportedCipherSuite;
+        if (!waiting.offer.groups.contains(parsed.key_share.group()))
+            return error.UnsupportedKeyShareGroup;
+        if (waiting.retry_group) |group| {
+            if (self.selectedSuite() != parsed.cipher_suite) return error.IllegalParameter;
+            if (parsed.key_share.group() != group) return error.IllegalParameter;
+        }
+    }
+
     fn provideServerHelloParsed(
         self: *Client,
         msg: []const u8,
@@ -631,8 +734,8 @@ pub const Client = struct {
     ) Error!void {
         const waiting = self.phase.wait_server_hello;
         if (waiting.retry_group) |group| {
-            if (self.selectedSuite() != parsed.cipher_suite) return error.IllegalParameter;
-            if (parsed.key_share.group() != group) return error.IllegalParameter;
+            assert(self.selectedSuite() == parsed.cipher_suite);
+            assert(parsed.key_share.group() == group);
         } else {
             try self.selectInitialSuite(parsed.cipher_suite);
         }
@@ -811,6 +914,7 @@ pub const Client = struct {
         const transcript = self.transcriptHash();
         try self.verifyFinished(msg, transcript.slice());
         self.suite.update(msg);
+        flight.application_transcript = self.transcriptHash();
         self.phase = .{ .server_finished_verified = flight.* };
     }
 
@@ -1011,8 +1115,19 @@ pub const Client = struct {
     ) Error!kex.NamedGroup {
         if (self.phase != .wait_server_hello) return error.UnexpectedMessage;
         try level.check(.server_hello, provided);
-        const parsed = try server_hello.parseHelloRetryRequest(hrr);
         const waiting = self.phase.wait_server_hello;
+        if (waiting.retry_group != null) return error.UnexpectedMessage;
+        const parsed = try server_hello.parseHelloRetryRequestWithSessionIdEcho(
+            hrr,
+            waiting.offer.legacy_session_id.constSlice(),
+        );
+        if (mem.findScalar(
+            CipherSuite,
+            waiting.offer.suites.constSlice(),
+            parsed.cipher_suite,
+        ) == null) return error.UnsupportedCipherSuite;
+        const selected_group = parsed.selected_group orelse return error.IllegalParameter;
+        try self.validateRetryGroup(selected_group);
         const buffered = switch (self.suite) {
             .buffering => |value| value,
             inline .sha256, .sha384 => return error.UnexpectedMessage,
@@ -1036,13 +1151,29 @@ pub const Client = struct {
             if (offer.cipher_suite.hash() == parsed.cipher_suite.hash()) offer else null
         else
             null;
-        const group = parsed.selected_group orelse .x25519;
         self.phase = .{ .wait_client_hello2 = .{
-            .selected_group = group,
+            .offer = waiting.offer,
+            .selected_group = selected_group,
             .cookie = parsed.cookie,
             .psk = psk,
         } };
-        return group;
+        return selected_group;
+    }
+
+    fn validateRetryGroup(self: *const Client, group: kex.NamedGroup) Error!void {
+        switch (group) {
+            .x25519, .secp256r1, .secp384r1 => {},
+            .x25519_mlkem768, .secp256r1_mlkem768, .secp384r1_mlkem1024 => {
+                if (!capabilities.supportsHybridGroup(.client, group) or
+                    mem.findScalar(kex.NamedGroup, self.hybrid.supported_groups, group) == null)
+                    return error.UnsupportedKeyShareGroup;
+                const spec = group.hybridSpec().?;
+                if (spec.classical_group == .secp384r1 and
+                    (self.keypairs == null or self.keypairs.?.p384 == null))
+                    return error.UnsupportedKeyShareGroup;
+            },
+            else => return error.UnsupportedKeyShareGroup,
+        }
     }
 
     /// Encode ClientHello2 with the HRR cookie and a freshly rebound PSK.
@@ -1104,6 +1235,7 @@ pub const Client = struct {
         self.keypairs = keypairs;
         self.early = null;
         self.phase = .{ .wait_server_hello = .{
+            .offer = retry.offer,
             .psk = retry.psk,
             .retry_group = group,
         } };
@@ -1138,7 +1270,10 @@ pub const Client = struct {
         if (self.phase != .server_finished_verified) return error.UnexpectedMessage;
         const flight = self.phase.server_finished_verified;
         if (flight.early_data == .accepted) return error.UnexpectedMessage;
-        const app_transcript = self.transcriptHash();
+        const app_transcript = if (flight.application_transcript.len == 0)
+            self.transcriptHash()
+        else
+            flight.application_transcript;
         var position: u32 = 0;
         try self.sendClientAuthentication(flight, out, &position);
         const transcript = self.transcriptHash();
@@ -1154,6 +1289,10 @@ pub const Client = struct {
         try self.deriveApplicationSecrets(app_transcript.slice());
         self.suite.update(msg);
         self.deriveResumptionMaster();
+        switch (self.suite) {
+            .buffering => unreachable,
+            inline .sha256, .sha384 => |*arm| arm.forgetHandshakeSecrets(),
+        }
         try self.queue.push(.{ .message = .{ .level = .handshake, .bytes = msg } });
         try self.queue.push(.{ .read_level = .application });
         try self.queue.push(.{ .write_level = .application });
@@ -1162,7 +1301,7 @@ pub const Client = struct {
         self.phase = .{ .connected = .{
             .key_update_count = 0,
             .new_session_ticket_count = 0,
-            .last_alert = null,
+            .early_data = flight.early_data,
             .ticket = null,
             .ku_response = undefined,
         } };
@@ -1399,10 +1538,15 @@ pub const Client = struct {
     }
 
     pub fn provideAlert(self: *Client, provided: level.Level, body: []const u8) Error!void {
-        if (self.phase != .connected) return error.UnexpectedMessage;
-        if (provided == .plaintext) return error.WrongLevel;
+        const expected: level.Level = switch (self.phase) {
+            .start, .wait_client_hello2 => return error.UnexpectedMessage,
+            .wait_server_hello => .plaintext,
+            .connected => .application,
+            else => .handshake,
+        };
+        if (provided != expected) return error.WrongLevel;
         const parsed = try alert.parse(body);
-        self.phase.connected.last_alert = parsed;
+        if (!parsed.isCloseNotify()) self.last_alert = parsed;
         try self.queue.push(.{ .alert = .{
             .level = parsed.level,
             .description = parsed.description,
@@ -1410,8 +1554,7 @@ pub const Client = struct {
     }
 
     pub fn lastAlert(self: *const Client) ?alert.Alert {
-        if (self.phase != .connected) return null;
-        return self.phase.connected.last_alert;
+        return self.last_alert;
     }
 
     pub fn lastTicket(self: *const Client) ?NewSessionTicket {
@@ -3114,7 +3257,7 @@ test "client hybrid: policy and group mismatches are caught" {
             &share,
         );
         try testing.expectError(
-            error.UnexpectedMessage,
+            error.UnsupportedKeyShareGroup,
             client.provide(.plaintext, sh),
         );
     }

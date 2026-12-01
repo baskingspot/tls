@@ -7,6 +7,10 @@ All notable changes to tls are recorded here. The format follows
 
 ### Fixed
 
+- `handshake_core.Client` derives application secrets through the server
+  Finished, excluding EndOfEarlyData, and wipes handshake-scoped secrets after
+  application-key derivation. The record adapter's RFC and OpenSSL early-data
+  handshakes pin both behaviors (#242).
 - A P-384 keypair draw zeroes the CSPRNG scalar before returning, as the
   P-256 draw already did. Both NIST curves are now one implementation in
   `src/ec_kex.zig`, so a fix to one curve cannot miss the other (#125).
@@ -22,6 +26,25 @@ All notable changes to tls are recorded here. The format follows
   `error.ExtensionTooLong` (#227).
 
 ### Changed
+
+- **Breaking:** `ClientHandshake.Config` now carries `credentials`,
+  `peer_cert_buffer`, ALPN, reassembly, and traffic-secret storage directly.
+  The post-init `offerAlpn`, `useHandshakeBuffer`, `useTrafficSecretStorage`,
+  `usePeerCertificateBuffer`, `setCredentials`, and `setCertificateChain`
+  methods are gone. Pinned wrappers that cannot address their storage during
+  `init` call `bindStorage` once after placement. `startWithPsk(out, offer)`
+  takes `PskStart.resumption` or `PskStart.external`; resumption early data uses
+  `EarlyDataOffer` instead of a boolean, and `startWithExternalPsk` is gone.
+  The record engine now delegates protocol, transcript, and key-schedule state
+  to `handshake_core.Client`, whose phase union also backs the record adapter
+  (#242).
+- **Breaking:** Client handshake error aliases include the core protocol error
+  set. `errors.classify` and `alert.alertForHandshakeError` cover the added
+  level, queue, key-retention, and ticket-encoding failures explicitly.
+- Client `processServerHello`, `processHelloRetryRequest`, `processFlight`, and
+  `handleRecord` are transactional. In particular, a client Finished encoding
+  failure rolls back the entire inbound server flight so the caller can retry
+  with a larger output buffer (#242).
 
 - **Breaking:** `ClientHandshake.Event`, `ReceiveEvent`, `KeyUpdateEvent`, and
   `AlertError` are aliases of the shared definitions in `tls.handshake`, so the

@@ -1549,12 +1549,17 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             s.pinned = s;
             s.rb = .init(&s.storage.data);
             switch (role) {
-                .client => s.hs.useHandshakeBuffer(&s.reassembly.data),
+                .client => s.hs.bindStorage(.{
+                    .reassembly = &s.reassembly.data,
+                    .peer_certificate = if (retain_peer_chain)
+                        &s.peer_chain_storage.data
+                    else
+                        null,
+                }),
                 // The server's reassembly buffer belongs to the worker
                 // scratch; `accept` lends it before finishInit runs.
                 .server => {},
             }
-            if (retain_peer_chain) s.hs.usePeerCertificateBuffer(&s.peer_chain_storage.data);
             if (retain_client_identity)
                 s.hs.useClientCertificateBuffer(&s.client_identity_storage.data);
             s.reader_impl = .init(s);
@@ -1627,6 +1632,10 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                         .random = random,
                         .alpn_protocols = options.alpn,
                         .hybrid = options.hybrid,
+                        .credentials = if (options.client_credentials) |creds| .{
+                            .chain = .init(creds.cert_chain),
+                            .signer = creds.signer,
+                        } else null,
                     });
 
                     // In-place init before the next fallible step, so no
@@ -1634,10 +1643,6 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     s.* = .init(io, sock, hs);
                     s.finishInit();
                     errdefer s.deinit();
-
-                    // RFC 8446 §4.4.2, §4.4.3 — credentials before any wire I/O.
-                    if (options.client_credentials) |creds|
-                        s.hs.setCredentials(creds.cert_chain, creds.signer);
 
                     // Defers unwind in reverse: policy pointer cleared first,
                     // then the bundle memory it referenced.
