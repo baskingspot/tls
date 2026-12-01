@@ -7,6 +7,9 @@ All notable changes to tls are recorded here. The format follows
 
 ### Fixed
 
+- A P-384 keypair draw zeroes the CSPRNG scalar before returning, as the
+  P-256 draw already did. Both NIST curves are now one implementation in
+  `src/ec_kex.zig`, so a fix to one curve cannot miss the other (#125).
 - Builds on aarch64 Linux target the host CPU again instead of pinning
   `apple_m1`. The pin dropped host features such as SVE2 and could emit
   instructions an older core does not implement. A default build now fails if
@@ -45,6 +48,8 @@ All notable changes to tls are recorded here. The format follows
 
 ### Added
 
+- `tls.p384.KeyPair.fromSecret` builds a P-384 keypair from a caller-supplied
+  scalar, matching `tls.p256.KeyPair.fromSecret` (#125).
 - `ClientHandshake.startWithExternalPsk` offers an externally provisioned
   identity and key with age zero, `psk_dhe_ke`, and no early data. Set
   `PskEntry.kind = .external` in the server lookup. A selected identity needs

@@ -42,8 +42,9 @@ pub const handshake_core = @import("handshake_core.zig");
 pub const Array = stdx.mem.Array;
 pub const mlkem = @import("mlkem.zig");
 pub const Outbox = @import("Outbox.zig");
-pub const p256 = @import("p256.zig");
-pub const p384 = @import("p384.zig");
+/// The two NIST curves, one shared implementation in `ec_kex.zig`.
+pub const p256 = kex.p256;
+pub const p384 = kex.p384;
 pub const ProtocolVersion = @import("protocol_version.zig").ProtocolVersion;
 pub const RecordBuffer = @import("RecordBuffer.zig");
 pub const RecordLayer = @import("RecordLayer.zig");

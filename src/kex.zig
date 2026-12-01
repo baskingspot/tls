@@ -6,8 +6,12 @@ const testing = std.testing;
 
 const ParameterSet = @import("crypto").ParameterSet;
 const x25519 = @import("x25519.zig");
-const p256 = @import("p256.zig");
-const p384 = @import("p384.zig");
+const ec_kex = @import("ec_kex.zig");
+
+/// The two NIST curves, instantiated once from the shared factory in
+/// `ec_kex.zig`. The registry below reads their wire sizes from here.
+pub const p256 = ec_kex.p256;
+pub const p384 = ec_kex.p384;
 
 pub const ComponentOrder = enum {
     mlkem_first,

@@ -51,8 +51,9 @@ const memx = @import("memx.zig");
 /// Named so a caller can spell the type its `Event.new_session_ticket` arm
 /// carries. RFC 8446 §4.6.1.
 pub const NewSessionTicket = @import("NewSessionTicket.zig");
-const p256 = @import("p256.zig");
-const p384 = @import("p384.zig");
+const ec_kex = @import("ec_kex.zig");
+const p256 = ec_kex.p256;
+const p384 = ec_kex.p384;
 const PendingWrite = @import("pending_write.zig").PendingWrite;
 const RecordLayer = @import("RecordLayer.zig");
 const root = @import("root.zig");

@@ -122,8 +122,9 @@ const level = @import("level.zig");
 const server_hello = @import("server_hello.zig");
 const aead = @import("aead.zig");
 const x25519 = @import("x25519.zig");
-const p256 = @import("p256.zig");
-const p384 = @import("p384.zig");
+const ec_kex = @import("ec_kex.zig");
+const p256 = ec_kex.p256;
+const p384 = ec_kex.p384;
 const wire = @import("wire.zig");
 const assert = std.debug.assert;
 // Test-only module; not needed by the core itself.
