@@ -61,7 +61,7 @@ pub fn main(init: std.process.Init) !void {
     const server_keypair: tls.x25519.KeyPair = .generate();
     var random: tls.Random = undefined;
     io.random(&random.data);
-    var signer = try tls.signature.PrivateKey.fromP256Scalar(scalar[0..32]);
+    var signer: tls.signature.PrivateKey = try .fromP256Scalar(scalar[0..32]);
     defer signer.deinit();
     var hs: tls.ServerHandshake = .init(
         .{
