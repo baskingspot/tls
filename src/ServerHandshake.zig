@@ -2318,7 +2318,7 @@ fn encodeAuthenticatedFlightValidated(
         pos += cr.len;
     }
 
-    const cert = try chain.encode(plaintext[pos..]);
+    const cert = try chain.encode(plaintext[pos..], &.{});
     self.suite_state.update(cert);
     pos += cert.len;
 
@@ -2515,7 +2515,8 @@ fn processClientFinishedPlaintext(
                 switch (self.suite_state) {
                     inline .sha256, .sha384 => |*s| {
                         const th = s.transcript.peek();
-                        try certificate.verifyClientSignatureWithSchemes(
+                        try certificate.verifyCertificateVerify(
+                            .client,
                             msg.raw,
                             self.client_leaf_pub_key.constSlice(),
                             &th,
@@ -7413,7 +7414,7 @@ test "processClientFinished: rejects a client key above retention capacity" {
     defer signer.deinit();
     var plain: [4096]u8 = undefined;
     _ = try server.sendAuthenticatedFlight(&.{serverEcdsaCertDer()}, signer.signer(), &plain, &out);
-    const cert = try certificate.encode(&plain, &.{
+    const cert = try certificate.encode(&plain, &.{}, &.{
         &fixtures.key_capacity_leaf_der,
         &fixtures.key_capacity_root_der,
     });

@@ -106,39 +106,27 @@ pub const CertificateChain = union(enum) {
         return offered.containsAll(required);
     }
 
-    pub fn encodedLen(self: CertificateChain) usize {
+    /// Encoded size of this chain's Certificate message. `request_context` is
+    /// the value `encode` will echo, so the size and the frame cannot drift
+    /// apart. RFC 8446 §4.4.2.
+    pub fn encodedLen(self: CertificateChain, request_context: []const u8) usize {
         return switch (self) {
-            .slice => |certs_der| certificate.encodedLen(certs_der),
-            .single => |cert_der| certificate.encodedLen(&.{cert_der}),
+            .slice => |certs_der| certificate.encodedLen(request_context, certs_der),
+            .single => |cert_der| certificate.encodedLen(request_context, &.{cert_der}),
         };
     }
 
-    pub fn encode(self: CertificateChain, out: []u8) certificate.EncodeError![]const u8 {
-        return switch (self) {
-            .slice => |certs_der| certificate.encode(out, certs_der),
-            .single => |cert_der| certificate.encode(out, &.{cert_der}),
-        };
-    }
-
-    /// Encode a Certificate message echoing the CertificateRequest
-    /// request_context (RFC 8446 §4.4.2). Used by the client when responding to
-    /// a server CertificateRequest.
-    pub fn encodeWithRequestContext(
+    /// Encode this chain as a Certificate message. `request_context` is empty
+    /// for a server Certificate and echoes the CertificateRequest context for
+    /// a client Certificate. RFC 8446 §4.4.2.
+    pub fn encode(
         self: CertificateChain,
         out: []u8,
         request_context: []const u8,
     ) certificate.EncodeError![]const u8 {
         return switch (self) {
-            .slice => |certs_der| certificate.encodeWithRequestContext(
-                out,
-                request_context,
-                certs_der,
-            ),
-            .single => |cert_der| certificate.encodeWithRequestContext(
-                out,
-                request_context,
-                &.{cert_der},
-            ),
+            .slice => |certs_der| certificate.encode(out, request_context, certs_der),
+            .single => |cert_der| certificate.encode(out, request_context, &.{cert_der}),
         };
     }
 };
@@ -147,7 +135,7 @@ test "CertificateChain: single certificate view" {
     const cert = [_]u8{ 1, 2, 3 };
     const chain: CertificateChain = .singleCert(&cert);
 
-    try testing.expectEqual(certificate.encodedLen(&.{&cert}), chain.encodedLen());
+    try testing.expectEqual(certificate.encodedLen(&.{}, &.{&cert}), chain.encodedLen(&.{}));
 }
 
 // RFC 7468 §2, §3, §5.2 — certificate files can contain explanatory text,

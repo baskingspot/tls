@@ -903,7 +903,7 @@ test "anchors: PEM bytes anchor a chain" {
     defer bundle.deinit(testing.allocator);
 
     var msg_buf: [4096]u8 = undefined;
-    const msg = try tls.certificate.encode(&msg_buf, &.{
+    const msg = try tls.certificate.encode(&msg_buf, &.{}, &.{
         &fixtures.key_capacity_leaf_der,
         &fixtures.key_capacity_root_der,
     });
@@ -923,7 +923,7 @@ test "anchors: a different anchor rejects the same chain" {
     defer bundle.deinit(testing.allocator);
 
     var msg_buf: [4096]u8 = undefined;
-    const msg = try tls.certificate.encode(&msg_buf, &.{
+    const msg = try tls.certificate.encode(&msg_buf, &.{}, &.{
         &fixtures.key_capacity_leaf_der,
         &fixtures.key_capacity_root_der,
     });
@@ -999,7 +999,7 @@ test "anchors: a failed block leaves earlier anchors usable" {
     try testing.expectEqual(fixtures.key_capacity_root_der.len, bundle.bytes.items.len);
 
     var msg_buf: [4096]u8 = undefined;
-    const msg = try tls.certificate.encode(&msg_buf, &.{
+    const msg = try tls.certificate.encode(&msg_buf, &.{}, &.{
         &fixtures.key_capacity_leaf_der,
         &fixtures.key_capacity_root_der,
     });

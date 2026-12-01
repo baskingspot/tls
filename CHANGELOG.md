@@ -38,6 +38,19 @@ All notable changes to tls are recorded here. The format follows
   `encodeWithPsk` takes `EarlyDataOffer` (`none`/`offer`) instead of an
   `offer_early_data: bool`, and `encodeRetry` returns `PskEncodeResult` so a
   retry binder can be patched.
+- **Breaking:** `tls.certificate` has one Certificate encoder and one
+  CertificateVerify verifier. `encode(out, request_context, certs_der)` and
+  `encodedLen(request_context, certs_der)` replace `encode`,
+  `encodeWithRequestContext`, `encodedLen`, and
+  `encodedLenWithRequestContext`; a server Certificate passes `&.{}` because
+  its request_context is empty. `verifyCertificateVerify(role, msg, pub_key,
+  transcript_hash, offered_schemes)` replaces `verifyServerSignature`,
+  `verifyServerSignatureWithSchemes`, `verifyClientSignature`, and
+  `verifyClientSignatureWithSchemes`; `role` is `tls.certificate.Role`
+  (`.client` or `.server`) and selects the RFC 8446 §4.4.3 context string,
+  while a null `offered_schemes` skips the offered-scheme filter. The
+  `tls.certificate_chain` encoder takes the same `request_context` and no
+  longer has a separate `encodeWithRequestContext`.
 - **Breaking:** `tls.capabilities` now publishes one `Profile` row per backend
   instead of a dozen named `bool` constants. `supportsServerX25519`,
   `supportsServerP256`, `supportsServerP384`, `supportsClientP384`,

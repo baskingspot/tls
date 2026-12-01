@@ -580,7 +580,8 @@ pub const Client = struct {
             .wait_certificate_verify => {
                 if (msg_type != .certificate_verify) return error.UnexpectedMessage;
                 const th = self.transcriptHash();
-                try certificate.verifyServerSignatureWithSchemes(
+                try certificate.verifyCertificateVerify(
+                    .server,
                     msg,
                     self.leaf_pub_key[0..self.leaf_pub_key_len],
                     th.slice(),
@@ -835,7 +836,7 @@ pub const Client = struct {
                     return error.NoCommonSignatureScheme;
                 const cv_scheme = creds.signer.scheme;
 
-                const cert = try creds.chain.encodeWithRequestContext(out[pos..], &.{});
+                const cert = try creds.chain.encode(out[pos..], &.{});
                 try self.queue.push(.{ .message = .{
                     .level = .handshake,
                     .bytes = cert,
@@ -868,7 +869,7 @@ pub const Client = struct {
             } else {
                 // An empty Certificate is what a client without credentials
                 // sends, and the server decides whether that is acceptable.
-                const empty = try certificate.encodeWithRequestContext(out[pos..], &.{}, &.{});
+                const empty = try certificate.encode(out[pos..], &.{}, &.{});
                 try self.queue.push(.{ .message = .{
                     .level = .handshake,
                     .bytes = empty,
@@ -1832,7 +1833,8 @@ pub const Server = struct {
             .wait_client_verify => {
                 if (msg_type != .certificate_verify) return error.UnexpectedMessage;
                 const th = self.transcriptHash();
-                try certificate.verifyClientSignatureWithSchemes(
+                try certificate.verifyCertificateVerify(
+                    .client,
                     msg,
                     self.client_pub_key[0..self.client_pub_key_len],
                     th.slice(),
@@ -1991,7 +1993,7 @@ pub const Server = struct {
             self.suite.update(cr);
         }
 
-        const cert = try creds.chain.encode(out[pos..]);
+        const cert = try creds.chain.encode(out[pos..], &.{});
         try self.queue.push(.{ .message = .{ .level = .handshake, .bytes = cert } });
         pos += cert.len;
         self.suite.update(cert);
@@ -2098,7 +2100,7 @@ pub const Server = struct {
             0;
         // 4 + 2 + 1 + scheme + signature: RSA-4096 is the practical ceiling.
         const cv: usize = 4 + 2 + 1 + 2 + 512;
-        return ee + cr + creds.chain.encodedLen() + cv + 36;
+        return ee + cr + creds.chain.encodedLen(&.{}) + cv + 36;
     }
 
     /// RFC 8446 §4.6.1 - the PSK for a ticket nonce, from the resumption master.
@@ -3317,6 +3319,7 @@ test "core client: signature_algorithms_cert and fallback reject excluded server
     var ecdsa_cert_buf: [1024]u8 = undefined;
     const ecdsa_cert_msg = try certificate.encode(
         &ecdsa_cert_buf,
+        &.{},
         &.{&fixtures.server_ecdsa_cert_der},
     );
 
@@ -3411,6 +3414,7 @@ test "core client: signature_algorithms_cert and fallback reject excluded server
     var pss_cert_buf: [2048]u8 = undefined;
     const pss_cert_msg = try certificate.encode(
         &pss_cert_buf,
+        &.{},
         &.{&fixtures.rsa_pss_signed_cert_der},
     );
     var pss_policy = policy;
@@ -4671,6 +4675,6 @@ test "prepared flight: flightBufferLen bounds what sendFlight writes" {
     var ee_buf: [256]u8 = @splat(0);
     const ee = try encrypted_extensions.encode(&ee_buf, null, false);
     var cert_buf: [1024]u8 = @splat(0);
-    const cert = try creds.chain.encode(&cert_buf);
+    const cert = try creds.chain.encode(&cert_buf, &.{});
     try testing.expect(ee.len + cert.len + 36 < bound);
 }

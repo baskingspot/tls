@@ -451,7 +451,8 @@ fn verifyCertificate(
         .buffering => unreachable,
         inline .sha256, .sha384 => |*s| {
             const th = s.transcript.peek();
-            try certificate.verifyServerSignatureWithSchemes(
+            try certificate.verifyCertificateVerify(
+                .server,
                 cv_msg,
                 pub_key,
                 &th,
@@ -2328,10 +2329,10 @@ fn assembleClientFlight(
         // Certificate: real chain when credentials are configured, empty
         // otherwise (existing behavior). RFC 8446 §4.4.2.
         const cert = if (creds) |c|
-            c.chain.encodeWithRequestContext(scratch[plain_len..], ctx) catch
+            c.chain.encode(scratch[plain_len..], ctx) catch
                 return error.BufferTooShort
         else
-            certificate.encodeWithRequestContext(
+            certificate.encode(
                 scratch[plain_len..],
                 ctx,
                 &.{},
@@ -3187,7 +3188,7 @@ test "handleRecord: rejects a server key above retention capacity" {
     hs.policy.now_sec = fixtures.key_capacity_time;
     try hs.processFlight("\x08\x00\x00\x02\x00\x00", hs.policy);
     var plain: [4096]u8 = undefined;
-    const cert = try certificate.encode(&plain, &.{
+    const cert = try certificate.encode(&plain, &.{}, &.{
         &fixtures.key_capacity_leaf_der,
         &fixtures.key_capacity_root_der,
     });
@@ -3426,6 +3427,7 @@ test "processFlight: rejects server certificate excluded by signature_algorithms
     var ecdsa_cert_buf: [1024]u8 = undefined;
     const ecdsa_cert_msg = try certificate.encode(
         &ecdsa_cert_buf,
+        &.{},
         &.{serverEcdsaCertDerForTest()},
     );
     try testing.expectError(
@@ -3486,6 +3488,7 @@ test "processFlight: omitted signature_algorithms_cert falls back to signature_a
     var ecdsa_cert_buf: [1024]u8 = undefined;
     const ecdsa_cert_msg = try certificate.encode(
         &ecdsa_cert_buf,
+        &.{},
         &.{serverEcdsaCertDerForTest()},
     );
     try testing.expectError(

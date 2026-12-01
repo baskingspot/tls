@@ -109,7 +109,7 @@ fn verifyAsServerCertificateVerify(
         tls_signature.fromProvider(scheme),
         sig,
     );
-    try certificate.verifyServerSignature(cv, pub_key, transcript_hash);
+    try certificate.verifyCertificateVerify(.server, cv, pub_key, transcript_hash, null);
 }
 
 const differential_schemes = [_]SignatureAlgorithm{
