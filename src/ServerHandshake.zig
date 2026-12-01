@@ -2107,16 +2107,28 @@ fn installHandshakeArm(
     self.tx = tx;
 }
 
-// Test-only helper for anonymous handshakes. Keep private: TLS server callers
-// must use sendAuthenticatedFlight() so CertificateVerify binds the server's
-// identity into the transcript. RFC 8446 §4.3.1, §4.4.4.
-fn sendAnonymousFlightForTest(self: *ServerHandshake, out: []u8) FlightError![]const u8 {
-    assert(self.state == .wait_client_finished);
-    assert(!self.server_flight_sent);
-    self.server_flight_sent = true;
-    var plaintext: [256]u8 = undefined;
-    const flight = try self.encodeEncryptedExtensionsFinished(&plaintext);
-    return self.encryptServerFlight(flight, out);
+/// Test-only: drive the public authenticated flight with a fixed P-256
+/// credential under RFC 6979 deterministic nonces (#82), so a seeded transcript
+/// reproduces byte for byte.
+///
+/// This replaced a private anonymous-flight helper. An anonymous flight is not
+/// a legal TLS 1.3 server flight outside PSK resumption — it omits Certificate
+/// and CertificateVerify, so the transcript never binds the server's identity
+/// (RFC 8446 §4.4.2, §4.4.4). Every test now exercises the real path; the
+/// deterministic signer is what makes it reproducible. The wire goldens pin
+/// the same call from outside the engine
+/// (`src/test/handshake_wire_goldens.zig`).
+fn sendTestFlight(self: *ServerHandshake, out: []u8) ![]const u8 {
+    var plaintext: [4096]u8 = undefined;
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
+    defer signer.deinit();
+    signer.nonce_mode = .deterministic;
+    return self.sendAuthenticatedFlight(
+        &.{serverEcdsaCertDer()},
+        signer.signer(),
+        &plaintext,
+        out,
+    );
 }
 
 // RFC 8446 §4.4.2 — when the server selected a PSK, its authentication
@@ -4954,7 +4966,10 @@ test "acceptClientHello: emits compatibility ChangeCipherSpec for non-empty lega
     try testing.expectEqual(@as(u8, 0x01), ccs[frame.header_len]);
 }
 
-test "sendAnonymousFlightForTest: client decrypts EncryptedExtensions and Finished" {
+// RFC 8446 §4.3.2-§4.4.4 — the test flight is the real authenticated one: the
+// client decrypts EncryptedExtensions, Certificate and CertificateVerify, then
+// verifies Finished against the transcript those messages built.
+test "sendTestFlight: client decrypts the authenticated flight and Finished" {
     const client_keypair: x25519.KeyPair = .generate();
     const server_keypair: x25519.KeyPair = .generate();
     var ch_buf: [512]u8 = undefined;
@@ -4991,8 +5006,8 @@ test "sendAnonymousFlightForTest: client decrypts EncryptedExtensions and Finish
     client.injectClientHello(ch);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var flight_out: [512]u8 = undefined;
-    const flight_record = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    const flight_record = try server.sendTestFlight(&flight_out);
     const dec = try client.rx.decrypt(flight_out[0..flight_record.len]);
     try testing.expectEqual(.handshake, dec.content_type);
 
@@ -5006,14 +5021,25 @@ test "sendAnonymousFlightForTest: client decrypts EncryptedExtensions and Finish
     transcript.update(sh_record[frame.header_len..]);
     transcript.update(ee.raw);
 
+    const cert = (try hr.next()).?;
+    try testing.expectEqual(.certificate, cert.type);
+    // RFC 8446 §4.4.2 — the leaf is the first entry of the list, verbatim.
+    try testing.expect(mem.find(u8, cert.raw, serverEcdsaCertDer()) != null);
+    transcript.update(cert.raw);
+
+    const cv = (try hr.next()).?;
+    try testing.expectEqual(.certificate_verify, cv.type);
+    transcript.update(cv.raw);
+
     const fin = (try hr.next()).?;
     try testing.expectEqual(.finished, fin.type);
     const th = transcript.peek();
     switch (server.suite_state) {
-        .sha256 => |s| try finished.verify(Sha256, fin.raw, &s.server_finished_key.data, &th),
+        .sha256 => |*s| try finished.verify(Sha256, fin.raw, &s.server_finished_key.data, &th),
         .sha384 => unreachable,
         else => unreachable,
     }
+    try testing.expectEqual(@as(?HandshakeReader.Message, null), try hr.next());
 }
 
 // RFC 8446 §4.3-§4.4 — configured server flight is emitted exactly once and
@@ -5306,8 +5332,8 @@ fn connectedTestServerConfigure(recognized_suite: ?CipherSuite) !ServerHandshake
     errdefer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
-    var flight_out: [512]u8 = undefined;
-    _ = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    _ = try server.sendTestFlight(&flight_out);
 
     var fin_plain: [64]u8 = undefined;
     const fin = switch (server.suite_state) {
@@ -5361,8 +5387,8 @@ test "traffic secrets: server retains handshake and application secrets on reque
     try testing.expect(after_ch.client_application == null);
     try testing.expectEqual(@as(u8, 32), after_ch.len);
 
-    var flight_out: [512]u8 = undefined;
-    _ = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    _ = try server.sendTestFlight(&flight_out);
     try testing.expect((try server.trafficSecrets()).server_application != null);
 
     var fin_plain: [64]u8 = undefined;
@@ -5413,8 +5439,8 @@ fn awaitingClientFinishedServer(
     errdefer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
-    var flight_out: [512]u8 = undefined;
-    _ = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    _ = try server.sendTestFlight(&flight_out);
     return server;
 }
 
@@ -7256,8 +7282,8 @@ test "processClientFinished: verifies Finished and installs app keys" {
     defer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
-    var flight_out: [512]u8 = undefined;
-    _ = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    _ = try server.sendTestFlight(&flight_out);
 
     var fin_plain: [64]u8 = undefined;
     const fin = switch (server.suite_state) {
@@ -7290,9 +7316,9 @@ fn advanceToClientFinishedForTest(server: *ServerHandshake) !void {
     const header: frame.Header = .init(.handshake, @intCast(ch.len));
     header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..ch.len], ch);
-    var out: [512]u8 = undefined;
+    var out: [1024]u8 = undefined;
     _ = try server.acceptClientHello(record[0 .. frame.header_len + ch.len], &out);
-    _ = try server.sendAnonymousFlightForTest(&out);
+    _ = try server.sendTestFlight(&out);
 }
 
 // RFC 8446 §4.4.4 and §6.2 — Finished is last, with no substitute message.
@@ -7455,8 +7481,8 @@ test "processClientFinished: rejects bad verify_data" {
     defer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
-    var flight_out: [512]u8 = undefined;
-    _ = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    _ = try server.sendTestFlight(&flight_out);
 
     var fin_plain: [64]u8 = undefined;
     const fin = switch (server.suite_state) {
@@ -7506,8 +7532,8 @@ test "processClientFinished: rejects EndOfEarlyData when 0-RTT was not accepted"
     defer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
-    var flight_out: [512]u8 = undefined;
-    _ = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    _ = try server.sendTestFlight(&flight_out);
     try testing.expect(server.early_rx == null);
 
     // Craft an EndOfEarlyData handshake message (type 0x05, 3-byte zero length).
@@ -7538,8 +7564,8 @@ test "handleRecord: rejects second plaintext ClientHello before Finished" {
     defer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
-    var flight_out: [512]u8 = undefined;
-    _ = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    _ = try server.sendTestFlight(&flight_out);
 
     try testing.expectError(
         error.UnexpectedMessage,
@@ -7602,8 +7628,8 @@ test "handleRecord: rejects client KeyUpdate before Finished" {
     defer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
-    var flight_out: [512]u8 = undefined;
-    _ = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    _ = try server.sendTestFlight(&flight_out);
 
     var client_tx = try server.rx.clone();
     defer client_tx.deinit();
@@ -8139,6 +8165,8 @@ fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
             } else try testing.expect(actual.key_update.response == null);
         },
         .none, .closed, .write => {},
+        // The server receive path cannot produce a ticket (§4.6.1).
+        .new_session_ticket => unreachable,
     }
 }
 
@@ -13089,8 +13117,8 @@ test "handleRecord: reassembles fragmented client Finished across encrypted reco
     defer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
-    var flight_out: [512]u8 = undefined;
-    _ = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    _ = try server.sendTestFlight(&flight_out);
 
     // Encode the client Finished handshake message.
     var fin_plain: [64]u8 = undefined;
@@ -13146,8 +13174,8 @@ test "handleRecord: rejects interleaved alert during Finished fragment reassembl
     defer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
-    var flight_out: [512]u8 = undefined;
-    _ = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    _ = try server.sendTestFlight(&flight_out);
 
     // Encode the client Finished and take the first 4 bytes (header only).
     var fin_plain: [64]u8 = undefined;
@@ -13204,8 +13232,8 @@ test "handleRecord: rejects plaintext alert during Finished fragment reassembly"
     defer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
-    var flight_out: [512]u8 = undefined;
-    _ = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    _ = try server.sendTestFlight(&flight_out);
 
     var fin_plain: [64]u8 = undefined;
     const fin = switch (server.suite_state) {
@@ -13248,8 +13276,8 @@ test "handleRecord: encrypted fatal alert while waiting for Finished records det
     defer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
-    var flight_out: [512]u8 = undefined;
-    _ = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    _ = try server.sendTestFlight(&flight_out);
 
     var client_tx = try server.rx.clone();
     defer client_tx.deinit();
@@ -13283,8 +13311,8 @@ test "handleRecord: rejects plaintext alert while waiting for Finished" {
     defer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
-    var flight_out: [512]u8 = undefined;
-    _ = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    _ = try server.sendTestFlight(&flight_out);
 
     var alert_rec = [_]u8{ 0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x00 };
     var out: [64]u8 = undefined;
@@ -13307,8 +13335,8 @@ test "handleRecord: rejects zero-length encrypted handshake while waiting for Fi
     defer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
-    var flight_out: [512]u8 = undefined;
-    _ = try server.sendAnonymousFlightForTest(&flight_out);
+    var flight_out: [1024]u8 = undefined;
+    _ = try server.sendTestFlight(&flight_out);
 
     var client_tx = try server.rx.clone();
     defer client_tx.deinit();
@@ -13706,100 +13734,3 @@ test "deinit leaves caller-owned buffers to the caller" {
 
     try testing.expect(mem.allEqual(u8, &reassembly, 0xc7));
 }
-
-// Wire goldens for the record path, captured before the record layer is
-// extracted into an adapter. Any refactor of the handshake must leave these
-// bytes unchanged; that is the point of committing them.
-//
-// Coverage limit: the authenticated server flight and the client Finished are
-// not here. ECDSA signing is randomized, so those records are not reproducible
-// byte for byte; RFC 8448 §3 and the OpenSSL interop suite cover them. What is
-// pinned here is everything a refactor can break silently: ClientHello
-// framing, ServerHello framing, the handshake-key flight (via the anonymous
-// flight), and a handshake-key alert.
-test "wire goldens: record output for a deterministic handshake" {
-    const client_keypair: x25519.KeyPair = try .generateDeterministic(.init(@splat(0x51)));
-    const server_keypair: x25519.KeyPair = try .generateDeterministic(.init(@splat(0x52)));
-
-    var client_keypairs: KeyPairs = try .init(client_keypair);
-    client_keypairs.p256 = try .generateDeterministic(.init(@splat(0x53)));
-    var client: ClientHandshake = .init(.{
-        .keypairs = client_keypairs,
-        .host_name = null,
-        .now_sec = 0,
-        .random = .zero,
-    });
-    defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
-
-    var cbuf: [4096]u8 = undefined;
-    var sbuf: [4096]u8 = undefined;
-
-    const offers_x25519 = comptime root.capabilities.supportsGroup(.client, .x25519);
-    const ch = try client.start(&cbuf);
-    client.completeWrite();
-    try expectHex(ch, if (offers_x25519) golden_client_hello else golden_client_hello_p256);
-
-    var server_config = try testConfig(server_keypair);
-    server_config.keypairs.p256 = try .generateDeterministic(.init(@splat(0x54)));
-    var server: ServerHandshake = .init(.{}, server_config);
-    defer server.deinit();
-
-    const sh = try server.acceptClientHello(ch, &sbuf);
-    try expectHex(sh, if (offers_x25519) golden_server_hello else golden_server_hello_p256);
-
-    const flight = try server.sendAnonymousFlightForTest(&sbuf);
-    try expectHex(flight, if (offers_x25519) golden_server_flight else golden_server_flight_p256);
-
-    const al = try server.sendAlert(.close_notify, &sbuf);
-    try expectHex(al, if (offers_x25519) golden_alert else golden_alert_p256);
-}
-
-fn expectHex(actual: []const u8, comptime expected_hex: []const u8) !void {
-    var buf: [expected_hex.len / 2]u8 = undefined;
-    const expected = try std.fmt.hexToBytes(&buf, expected_hex);
-    try testing.expectEqualSlices(u8, expected, actual);
-}
-
-const golden_client_hello =
-    "16030300df010000db0303000000000000000000000000000000000000000000" ++
-    "0000000000000000000000000006130113021303010000ac002b000302030400" ++
-    "0a00060004001d0017000d000a00080403050308040805003200140012040105" ++
-    "010601040305030804080508060807002d000201010033006b0069001d0020ad" ++
-    "908a8a708aca07588cda7c4ed3e44d4966a80a9abb2f1e4bbac53c67414e3400" ++
-    "17004104d797737d4081542dfe111a9a6cba6a52e91118f27a814f8e831e8f72" ++
-    "d5165f9308da9652224eaf39f459098b545d520900d372da6e73cf33c4032a82" ++
-    "64e7bae4";
-
-const golden_server_hello =
-    "160303005a02000056030300000000000000000000000000000000000000000000000000" ++
-    "0000000000000000130100002e00330024001d0020f68b05ba03f7185e1ba88878682f8d" ++
-    "d0b15158f6050889c9481d79c2d7d2fa07002b00020304";
-
-const golden_server_flight =
-    "170303003b4abae78be13a937fb3e3615393c9578c83eb6c9c46fb5c5ca3723e" ++
-    "21174126d9d5f08717e22d8f31f29b348a34d9bbfc5286b16248610e71c48cb7";
-
-const golden_alert =
-    "17030300139e335ac86b4345cd6a3f057bca14ad5a75ed64";
-
-const golden_client_hello_p256 =
-    "16030300b7010000b30303000000000000000000000000000000000000000000" ++
-    "00000000000000000000000000041301130201000086002b0003020304000a00" ++
-    "0400020017000d000a0008040305030804080500320014001204010501060104" ++
-    "0305030804080508060807002d000201010033004700450017004104d797737d" ++
-    "4081542dfe111a9a6cba6a52e91118f27a814f8e831e8f72d5165f9308da9652" ++
-    "224eaf39f459098b545d520900d372da6e73cf33c4032a8264e7bae4";
-
-const golden_server_hello_p256 =
-    "160303007b020000770303000000000000000000000000000000000000000000" ++
-    "000000000000000000000000130100004f0033004500170041042c2bad3ccb8d" ++
-    "89257282c1b82b0d4016f19c3f5d32c1f8907c943df795472e312dc827c92b69" ++
-    "d030230da8a212793e13209e48d5e6de1d218fd9cd2bae83dfed002b00020304";
-
-const golden_server_flight_p256 =
-    "170303003bd488966a4d280cfdd6569e0cc8f1bd29aa4b3094ce3bbbd361f733" ++
-    "31f45640176b8a341742028449c8b061ca6db797cccfb3fa1b88a1d25d288d64";
-
-const golden_alert_p256 =
-    "17030300138963c91c515f783cfe746ab154fe14c7e221fd";

@@ -266,7 +266,9 @@ fn handshakeRecord(self: *Server, record: []u8) Error!Event {
         .application_data => |bytes| self.application(bytes, .early),
         // close_notify cannot authenticate an incomplete handshake.
         .closed => self.fail(error.UnexpectedEof),
-        .key_update => self.fail(error.UnexpectedRecord),
+        // Tickets are server-issued (RFC 8446 §4.6.1), so the engine never
+        // reports one to this role.
+        .key_update, .new_session_ticket => self.fail(error.UnexpectedRecord),
     };
 }
 
@@ -276,6 +278,7 @@ fn connectedRecord(self: *Server, record: []u8) Error!Event {
         .none => .progress,
         .application_data => |bytes| self.application(bytes, .regular),
         .key_update => |request| .{ .key_update = request },
+        .new_session_ticket => self.fail(error.UnexpectedRecord),
         .closed => blk: {
             self.flags.insert(.rx_closed);
             break :blk .close_notify;

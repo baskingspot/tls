@@ -685,6 +685,8 @@ fn keyUpdateServerExchange(ctx: *KeyUpdateServerCtx) !void {
                     stage = .done;
                 },
                 .none => {},
+                // Tickets are server-issued (RFC 8446 §4.6.1).
+                .new_session_ticket => return error.UnexpectedServerEvent,
                 .closed => {
                     if (ctx.expectation != .close_notify or stage != .application)
                         return error.UnexpectedEof;

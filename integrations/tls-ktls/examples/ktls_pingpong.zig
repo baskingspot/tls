@@ -248,7 +248,9 @@ fn runServer(context: *ServerContext) !void {
                         }
                     },
                     .none => {},
-                    .application_data, .closed, .key_update => {
+                    // Tickets are server-issued (RFC 8446 §4.6.1): this is
+                    // the server's handshake loop.
+                    .application_data, .closed, .key_update, .new_session_ticket => {
                         return error.UnexpectedDuringHandshake;
                     },
                 }
@@ -274,6 +276,7 @@ fn runServer(context: *ServerContext) !void {
                     },
                     .closed => return error.ClosedDuringHandoff,
                     .none => {},
+                    .new_session_ticket => return error.UnexpectedDuringHandshake,
                 }
             }
         }
@@ -638,6 +641,7 @@ fn readServerKeyUpdate(
                 .key_update => |request| return request,
                 .none => {},
                 .application_data, .closed => return error.UnexpectedServerEvent,
+                .new_session_ticket => return error.UnexpectedServerEvent,
             }
         }
         const n = try readSocket(stream, buffered.writable());
@@ -660,7 +664,7 @@ fn readServerApplication(
                     return;
                 },
                 .none => {},
-                .closed, .key_update => return error.UnexpectedServerEvent,
+                .closed, .key_update, .new_session_ticket => return error.UnexpectedServerEvent,
             }
         }
         const n = try readSocket(stream, buffered.writable());
@@ -680,6 +684,7 @@ fn readServerClose(
                 .closed => return,
                 .none => {},
                 .application_data, .key_update => return error.UnexpectedServerEvent,
+                .new_session_ticket => return error.UnexpectedServerEvent,
             }
         }
         const n = try readSocket(stream, buffered.writable());

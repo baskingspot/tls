@@ -841,18 +841,14 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             closed,
         };
 
-        // The client alone receives NewSessionTicket. Normalize that difference
-        // at the engine boundary so the record loop has one event switch.
+        // The roles share one ReceiveEvent shape, so one switch covers both.
+        // Only a client can be handed a NewSessionTicket (RFC 8446 §4.6.1);
+        // this wrapper does not surface tickets, so it drops them.
         fn normalizeReaderEvent(event: Hs.ReceiveEvent) ReaderEvent {
-            return if (role == .client) switch (event) {
+            return switch (event) {
                 .application_data => |data| .{ .application_data = data },
                 .key_update => |request| .{ .key_update = request },
                 .new_session_ticket, .none => .none,
-                .closed => .closed,
-            } else switch (event) {
-                .application_data => |data| .{ .application_data = data },
-                .key_update => |request| .{ .key_update = request },
-                .none => .none,
                 .closed => .closed,
             };
         }
@@ -1446,6 +1442,8 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                         .application_data,
                         .closed,
                         .key_update,
+                        // Tickets are server-issued (RFC 8446 §4.6.1).
+                        .new_session_ticket,
                         => return s.handshakeFailure(error.UnexpectedRecord),
                     }
                 }

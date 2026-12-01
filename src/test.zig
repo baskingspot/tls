@@ -45,6 +45,7 @@ test {
     _ = @import("test/wycheproof.zig");
     _ = @import("test/rsa_wycheproof.zig");
     _ = @import("test/interop.zig");
+    _ = @import("test/handshake_wire_goldens.zig");
     _ = @import("fuzz_compat.zig");
     _ = @import("test/certificate_name_constraints_differential_test.zig");
     _ = @import("capi.zig");

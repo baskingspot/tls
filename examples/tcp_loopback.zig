@@ -95,7 +95,10 @@ fn serverRun(ctx: *ServerCtx) !void {
                     }
                 },
                 .none => {},
+                // A ticket is server-issued (RFC 8446 §4.6.1): this loop is the
+                // server, so the engine cannot report one.
                 .application_data, .closed, .key_update => return error.UnexpectedDuringHandshake,
+                .new_session_ticket => return error.UnexpectedDuringHandshake,
             }
         }
     }
@@ -130,6 +133,7 @@ fn serverRun(ctx: *ServerCtx) !void {
                         hs.completeWrite();
                     }
                 },
+                .new_session_ticket => return error.UnexpectedServerEvent,
                 .none => {},
             }
         }

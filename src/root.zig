@@ -30,6 +30,11 @@ pub const EstablishedSession = @import("EstablishedSession.zig");
 pub const extension_type = @import("extension_type.zig");
 pub const ExtensionType = @import("extension_type.zig").ExtensionType;
 pub const frame = @import("frame.zig");
+/// The connected record-path core shared by both handshake roles and the
+/// extracted `EstablishedSession`: the connected event shapes (`Event`,
+/// `ReceiveEvent`, `KeyUpdateEvent`), the shared error sets, and the
+/// record/KeyUpdate/alert helpers behind every connected entry point.
+pub const handshake = @import("handshake.zig");
 pub const hkdf = @import("hkdf.zig");
 pub const io = @import("io.zig");
 pub const kex = @import("kex.zig");

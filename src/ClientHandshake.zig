@@ -49,8 +49,9 @@ const hybrid_kex = @import("hybrid_kex.zig");
 const traffic_secrets = @import("traffic_secrets.zig");
 const memx = @import("memx.zig");
 /// Named so a caller can spell the type its `Event.new_session_ticket` arm
-/// carries. RFC 8446 §4.6.1.
-pub const NewSessionTicket = @import("NewSessionTicket.zig");
+/// carries. RFC 8446 §4.6.1. Defined with the event shapes in handshake.zig,
+/// because both roles' event types name it.
+pub const NewSessionTicket = handshake.NewSessionTicket;
 const ec_kex = @import("ec_kex.zig");
 const p256 = ec_kex.p256;
 const p384 = ec_kex.p384;
@@ -1286,62 +1287,11 @@ pub fn injectClientHello(self: *ClientHandshake, client_hello_msg: []const u8) v
     self.state = .wait_sh;
 }
 
-/// What a handled inbound record yielded. The same type covers both the
-/// handshake and connected phases.
-pub const Event = union(enum) {
-    /// Decrypted application data (a slice into the caller's record buffer).
-    application_data: []const u8,
-    /// A record that MUST be written to the transport: the client Finished
-    /// during the handshake, or a KeyUpdate response. Written into `out`.
-    write: []const u8,
-    /// The peer's KeyUpdate ratcheted one or both traffic keys. The caller
-    /// must reinstall kTLS keys (or otherwise rotate) before sending or
-    /// receiving more application data. RFC 8446 §4.6.3, §7.2.
-    key_update: KeyUpdateEvent,
-    /// The server sent a NewSessionTicket post-handshake. The caller may call
-    /// `deriveSessionTicket` to obtain a storable `SessionTicket` (identity +
-    /// PSK + age/lifetime). The parsed fields borrow the caller's record
-    /// buffer; copy what you need before the next `handleRecord`. RFC 8446
-    /// §4.6.1.
-    new_session_ticket: NewSessionTicket,
-    /// Handled internally; nothing for the caller to do.
-    none,
-    /// The peer sent close_notify.
-    closed,
-};
-
-/// Connected-state receive result. This path owns only RX state, so callers can
-/// process inbound records while an unrelated TX record remains in flight.
-pub const ReceiveEvent = union(enum) {
-    application_data: []const u8,
-    /// The RX key is already ratcheted. For `update_requested`, the caller MUST
-    /// send `update_not_requested` before its next application-data record.
-    /// RFC 8446 §4.6.3, §7.2.
-    key_update: KeyUpdateRequest,
-    new_session_ticket: NewSessionTicket,
-    none,
-    closed,
-};
-
-/// Surfaced when a peer KeyUpdate changes one or both traffic-key epochs.
-/// RFC 8446 §4.6.3. For kTLS callers: `rx` means the kernel RX path is paused
-/// (EKEYEXPIRED) until the new key is installed via `setsockopt(TLS_RX)`;
-/// `tx` means the caller must reinstall `TLS_TX` after writing `response` and
-/// calling `completeWrite()`.
-pub const KeyUpdateEvent = struct {
-    /// Record to send first (the KeyUpdate response), or null if the peer sent
-    /// `update_not_requested` and no response is needed. The caller MUST write
-    /// this to the transport and call `completeWrite()` before reinstalling
-    /// `TLS_TX`. The response is encrypted under the OLD TX key — the engine
-    /// ratchets TX inside `sendKeyUpdate` after encryption.
-    response: ?[]const u8,
-    /// RX traffic key was ratcheted — caller must reinstall `TLS_RX`.
-    rx: bool,
-    /// TX traffic key was ratcheted (we are sending a KeyUpdate response) —
-    /// caller must reinstall `TLS_TX` after writing `response` and calling
-    /// `completeWrite()`.
-    tx: bool,
-};
+/// What a handled inbound record yielded, and the KeyUpdate payload shape it
+/// carries. One definition for both roles, in handshake.zig.
+pub const Event = handshake.Event;
+pub const ReceiveEvent = handshake.ReceiveEvent;
+pub const KeyUpdateEvent = handshake.KeyUpdateEvent;
 
 pub const HandleError = ProcessError || ReceiveError || SendError || error{PendingWrite};
 
@@ -1382,7 +1332,7 @@ pub fn handleRecord(self: *ClientHandshake, record: []u8, out: []u8) HandleError
     return ev;
 }
 
-pub const AlertError = RecordLayer.EncryptError || error{PendingWrite};
+pub const AlertError = handshake.AlertError;
 
 /// Encode a TLS alert record (then completeWrite() once sent). Before handshake
 /// keys exist this emits a plaintext alert record; after ServerHello it encrypts

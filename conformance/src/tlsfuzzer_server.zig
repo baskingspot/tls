@@ -216,6 +216,9 @@ fn handleConnection(
                 return;
             },
             .none => {},
+            // Tickets are server-issued (RFC 8446 §4.6.1); this server cannot
+            // be handed one.
+            .new_session_ticket => return,
         }
     }
 }

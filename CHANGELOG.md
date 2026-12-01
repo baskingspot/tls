@@ -23,6 +23,13 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `ClientHandshake.Event`, `ReceiveEvent`, `KeyUpdateEvent`, and
+  `AlertError` are aliases of the shared definitions in `tls.handshake`, so the
+  client, the server, and `EstablishedSession` publish one event shape. A
+  switch over `ServerHandshake.Event` or `ServerHandshake.ReceiveEvent` must
+  now carry a `.new_session_ticket` arm — tickets are server-issued, so a
+  server never produces one — and `ClientHandshake.AlertError` gained
+  `error.BufferTooShort`.
 - **Breaking:** `tls.client_hello` exposes four encoders and one parser instead
   of a telescopic ladder. `encode(out, params)`, `encodedLen(params)`,
   `encodeWithPsk(out, params, psk)`, `encodeRetry(out, retry_params)`, and
@@ -82,6 +89,10 @@ All notable changes to tls are recorded here. The format follows
 
 ### Added
 
+- `tls.handshake` is exported: the event types, error sets, and connected
+  record-path helpers the client, the server, and `EstablishedSession` share.
+  `tls.handshake.NewSessionTicket` names the type the `new_session_ticket`
+  event arm carries; `ClientHandshake.NewSessionTicket` stays as an alias.
 - `tls.p384.KeyPair.fromSecret` builds a P-384 keypair from a caller-supplied
   scalar, matching `tls.p256.KeyPair.fromSecret` (#125).
 - `ClientHandshake.startWithExternalPsk` offers an externally provisioned

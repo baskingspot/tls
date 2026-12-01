@@ -529,6 +529,9 @@ fn serverRun(
                 .key_update => |ku| {
                     if (ku.response) |w| try conn.send(&hs, w);
                 },
+                // A ticket is server-issued (RFC 8446 §4.6.1); this is the
+                // server loop.
+                .new_session_ticket => return error.UnexpectedServerEvent,
                 .none => {},
             }
         }

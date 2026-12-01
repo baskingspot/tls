@@ -15,6 +15,11 @@ const frame = @import("frame.zig");
 const RecordLayer = @import("RecordLayer.zig");
 const wire = @import("wire.zig");
 
+/// One parsed NewSessionTicket post-handshake message. RFC 8446 §4.6.1. Named
+/// here because `Event.new_session_ticket` and `ReceiveEvent.new_session_ticket`
+/// carry it, and both shapes are defined here.
+pub const NewSessionTicket = @import("NewSessionTicket.zig");
+
 pub const max_post_handshake_key_updates = 16;
 pub const max_post_handshake_new_session_tickets = 32;
 // Retained for the server-side KeyUpdate counter.
@@ -33,15 +38,29 @@ const handshake_header_len = 4;
 pub const key_update_body_len = 1;
 pub const key_update_total_len = handshake_header_len + key_update_body_len;
 
-/// Connected-state event for the record-entry APIs. `write` is handshake-time
-/// only; a connected engine never returns it.
+/// What a handled inbound record yielded. One shape covers both the handshake
+/// and connected phases, for both roles. `new_session_ticket` is client-role
+/// only, because tickets are server-issued. A connected engine returns neither
+/// `write` nor `new_session_ticket`.
 pub const Event = union(enum) {
+    /// Decrypted application data (a slice into the caller's record buffer).
     application_data: []const u8,
+    /// A record that MUST be written to the transport before the engine may be
+    /// called again — the server's ServerHello, the client's Finished, or a
+    /// KeyUpdate response from either role. Written into `out`.
     write: []const u8,
     /// The peer's KeyUpdate ratcheted one or both traffic keys. See
     /// `KeyUpdateEvent` for details. RFC 8446 §4.6.3, §7.2.
     key_update: KeyUpdateEvent,
+    /// Client role only: the server sent a NewSessionTicket post-handshake.
+    /// The caller may call `deriveSessionTicket` to obtain a storable
+    /// `SessionTicket` (identity + PSK + age/lifetime). The parsed fields
+    /// borrow the caller's record buffer; copy what you need before the next
+    /// `handleRecord`. RFC 8446 §4.6.1.
+    new_session_ticket: NewSessionTicket,
+    /// Handled internally; nothing for the caller to do.
     none,
+    /// The peer sent close_notify.
     closed,
 };
 
@@ -53,6 +72,9 @@ pub const ReceiveEvent = union(enum) {
     /// send `update_not_requested` before its next application-data record.
     /// RFC 8446 §4.6.3, §7.2.
     key_update: KeyUpdateRequest,
+    /// Client role only: see `Event.new_session_ticket`. A server never
+    /// receives one, because tickets are issued by the server.
+    new_session_ticket: NewSessionTicket,
     none,
     closed,
 };
@@ -357,6 +379,9 @@ pub fn serverHandleConnected(
         } else .{ .key_update = .{ .response = null, .rx = true, .tx = false } },
         .none => .none,
         .closed => .closed,
+        // Tickets are server-issued (RFC 8446 §4.6.1), so the server receive
+        // path below never produces this arm.
+        .new_session_ticket => unreachable,
     };
 }
 

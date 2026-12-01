@@ -242,32 +242,20 @@ pub fn Connection(comptime Handshake: type) type {
                     return self.fail(err);
                 };
 
-                if (comptime is_client) {
-                    switch (event) {
-                        .application_data => |data| {
-                            if (applicationLength(data)) |len| return len;
-                            continue;
-                        },
-                        .new_session_ticket, .none => continue,
-                        .closed => {
-                            self.state.insert(.rx_closed);
-                            return 0;
-                        },
-                        .key_update => |request| try self.finishPeerKeyUpdate(request),
-                    }
-                } else {
-                    switch (event) {
-                        .application_data => |data| {
-                            if (applicationLength(data)) |len| return len;
-                            continue;
-                        },
-                        .none => continue,
-                        .closed => {
-                            self.state.insert(.rx_closed);
-                            return 0;
-                        },
-                        .key_update => |request| try self.finishPeerKeyUpdate(request),
-                    }
+                // One event shape covers both roles. Only a client is handed a
+                // NewSessionTicket (RFC 8446 §4.6.1), and this adapter does not
+                // surface tickets, so both roles continue past one.
+                switch (event) {
+                    .application_data => |data| {
+                        if (applicationLength(data)) |len| return len;
+                        continue;
+                    },
+                    .new_session_ticket, .none => continue,
+                    .closed => {
+                        self.state.insert(.rx_closed);
+                        return 0;
+                    },
+                    .key_update => |request| try self.finishPeerKeyUpdate(request),
                 }
             }
             self.sendFailureAlert(.unexpected_message);

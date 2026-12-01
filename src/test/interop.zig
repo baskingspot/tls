@@ -449,6 +449,8 @@ test "tls-to-tls TCP KeyUpdate round trip with ChaCha20-Poly1305" {
                         },
                         .closed => return,
                         .none => {},
+                        // Tickets are server-issued (RFC 8446 §4.6.1).
+                        .new_session_ticket => return error.UnexpectedServerEvent,
                     }
                 }
             }
@@ -1410,6 +1412,8 @@ fn serveRecords(
                 .none => {},
                 .application_data => return error.UnexpectedDuringHandshake,
                 .closed => return error.UnexpectedDuringHandshake,
+                // Tickets are server-issued (RFC 8446 §4.6.1).
+                .new_session_ticket => return error.UnexpectedDuringHandshake,
             }
             if (hs.isConnected()) break;
         }
@@ -1454,6 +1458,8 @@ fn serveRecords(
             },
             .closed => return,
             .none => {},
+            // Tickets are server-issued (RFC 8446 §4.6.1).
+            .new_session_ticket => return error.UnexpectedServerEvent,
         };
         const n = try tls.io.fill(testing.io, stream, rb);
         if (n == 0) return error.ClientClosed;
@@ -1593,6 +1599,8 @@ fn clientAuthRecords(
                     return sendResponse(stream, hs, data, out);
                 },
                 .closed => return error.UnexpectedDuringHandshake,
+                // Tickets are server-issued (RFC 8446 §4.6.1).
+                .new_session_ticket => return error.UnexpectedDuringHandshake,
             }
         }
     }
@@ -1614,6 +1622,8 @@ fn clientAuthRecords(
             },
             .closed => return,
             .none => {},
+            // Tickets are server-issued (RFC 8446 §4.6.1).
+            .new_session_ticket => return error.UnexpectedServerEvent,
         };
     }
 }
