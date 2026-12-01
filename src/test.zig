@@ -1,5 +1,4 @@
 const std = @import("std");
-const compat = @import("compat.zig");
 const builtin = @import("builtin");
 const testing = std.testing;
 const assert = std.debug.assert;
@@ -21,9 +20,9 @@ pub fn hex(comptime len: usize, comptime encoded: []const u8) [len]u8 {
 /// this reaches the public ones only.
 fn refAllDeclsRecursive(comptime T: type) void {
     if (!builtin.is_test) return;
-    const decl_count = comptime compat.declCount(T);
+    const decl_count = comptime std.meta.declarations(T).len;
     inline for (0..decl_count) |i| {
-        const name = comptime compat.declName(T, i);
+        const name = comptime std.meta.declarations(T)[i];
         if (@TypeOf(@field(T, name)) == type) {
             switch (@typeInfo(@field(T, name))) {
                 .@"struct",

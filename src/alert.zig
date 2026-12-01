@@ -2,7 +2,6 @@
 //!
 //! RFC 8446 §6
 const std = @import("std");
-const compat = @import("compat.zig");
 const testing = std.testing;
 const fuzz_compat = @import("fuzz_compat.zig");
 const HandshakeError = @import("errors.zig").HandshakeError;
@@ -68,15 +67,15 @@ pub fn parse(msg: []const u8) ParseError!Alert {
     if (msg.len < 2) return error.UnexpectedEof;
     if (msg.len != 2) return error.InvalidAlertLength;
     return .{
-        .level = compat.enumFromInt(Level, msg[0]),
-        .description = compat.enumFromInt(Description, msg[1]),
+        .level = @fromBackingInt(msg[0]),
+        .description = @fromBackingInt(msg[1]),
     };
 }
 
 pub fn encode(out: []u8, level: Level, description: Description) error{BufferTooShort}![]u8 {
     if (out.len < 2) return error.BufferTooShort;
-    out[0] = compat.enumToInt(level);
-    out[1] = compat.enumToInt(description);
+    out[0] = @backingInt(level);
+    out[1] = @backingInt(description);
     return out[0..2];
 }
 
@@ -101,7 +100,9 @@ pub fn alertForError(err: anyerror) ?Description {
     // members and hands each match to the exhaustive table. A name scan is the
     // only way to bridge `anyerror` into a narrower set without an unsafe
     // cast; it runs once per failed connection and never in a success path.
-    inline for (comptime compat.errorNames(HandshakeError)) |name| {
+    const names = @typeInfo(HandshakeError).error_set.error_names orelse
+        @compileError("HandshakeError must be a closed error set");
+    inline for (names) |name| {
         if (err == @field(HandshakeError, name))
             return alertForHandshakeError(@field(HandshakeError, name));
     }
@@ -325,7 +326,7 @@ test "parse: warning-level error alert is fatal" {
 // RFC 8446 §6.2 — unknown alert descriptions are error alerts in TLS 1.3.
 test "parse: unknown alert description is fatal" {
     const a = try parse(&.{ 1, 222 });
-    try testing.expectEqual(@as(u8, 222), compat.enumToInt(a.description));
+    try testing.expectEqual(@as(u8, 222), @backingInt(a.description));
     try testing.expect(a.isFatal());
 }
 

@@ -5,7 +5,6 @@
 //! (for example, WouldBlock). The queued record slice is borrowed and must stay
 //! valid until `writeBlocked()` becomes false.
 const std = @import("std");
-const compat = @import("compat.zig");
 const assert = std.debug.assert;
 const testing = std.testing;
 
@@ -78,7 +77,7 @@ pub fn flush(
 fn requireHandshakePointer(comptime T: type) void {
     switch (@typeInfo(T)) {
         .pointer => |ptr| {
-            if (ptr.size != .one or compat.pointerIsConst(ptr))
+            if (ptr.size != .one or ptr.attrs.@"const")
                 @compileError("Outbox expects a mutable *Handshake pointer");
         },
         else => @compileError("Outbox expects a mutable *Handshake pointer"),
@@ -86,11 +85,11 @@ fn requireHandshakePointer(comptime T: type) void {
 }
 
 fn requireWriter(comptime Writer: type) void {
-    if (!compat.hasDecl(Writer, "write"))
+    if (!@hasDecl(Writer, "write"))
         @compileError("Outbox writer must expose write([]const u8) !usize");
-    if (comptime compat.fnParamCount(@TypeOf(Writer.write)) != 2)
+    if (comptime @typeInfo(@TypeOf(Writer.write)).@"fn".param_types.len != 2)
         @compileError("Outbox writer write method must take self and []const u8");
-    const bytes_type = compat.fnParamType(@TypeOf(Writer.write), 1) orelse
+    const bytes_type = @typeInfo(@TypeOf(Writer.write)).@"fn".param_types[1] orelse
         @compileError("Outbox writer write method must take []const u8");
     if (bytes_type != []const u8)
         @compileError("Outbox writer write method must take []const u8");

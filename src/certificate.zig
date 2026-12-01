@@ -12,7 +12,6 @@ const mem = std.mem;
 const assert = std.debug.assert;
 const fixtures = @import("fixtures");
 const fuzz_compat = @import("fuzz_compat.zig");
-const compat = @import("compat.zig");
 
 const stdx = @import("stdx");
 const buffer = stdx.buffer;
@@ -646,9 +645,9 @@ fn verifyRsaPss(
 }
 
 pub const server_certificate_verify_context =
-    compat.repeatString(" ", 64) ++ "TLS 1.3, server CertificateVerify\x00";
+    @as([64]u8, @splat(' ')) ++ "TLS 1.3, server CertificateVerify\x00";
 pub const client_certificate_verify_context =
-    compat.repeatString(" ", 64) ++ "TLS 1.3, client CertificateVerify\x00";
+    @as([64]u8, @splat(' ')) ++ "TLS 1.3, client CertificateVerify\x00";
 
 pub fn certificateVerifyEncodedLen(signature: []const u8) usize {
     return 4 + 2 + 2 + signature.len;
@@ -1207,8 +1206,8 @@ test "parse: rejects non-empty server certificate request context" {
 // RFC 8446 §4.4.2.4 — server Certificate certificate_list must be non-empty.
 test "parse: rejects empty certificate list" {
     const msg = [_]u8{
-        compat.enumToInt(handshake.Type.certificate), 0x00, 0x00, 0x04,
-        0x00,                                         0x00, 0x00, 0x00,
+        @backingInt(handshake.Type.certificate), 0x00, 0x00, 0x04,
+        0x00,                                    0x00, 0x00, 0x00,
     };
     try testing.expectError(error.EmptyCertificateList, parse(&msg, .init));
 }
@@ -2735,7 +2734,7 @@ test "verifySignature: client CV rejects scheme absent from offered list" {
 test "verifySignature: rejects RSA leaf key with exponent 1" {
     // RSAPublicKey (PKCS#1, RFC 8017 §A.1.1): n = 2^1023 + 1, e = 1.
     const e1_pub_key = stdx.fmt.comptimeHex(
-        "308187" ++ "02818100" ++ "80" ++ compat.repeatString("00", 126) ++ "01" ++ "020101",
+        "308187" ++ "02818100" ++ "80" ++ @as([252]u8, @splat('0')) ++ "01" ++ "020101",
     );
     const sig: [128]u8 = @splat(0x42);
     var cv_buf: [512]u8 = undefined;
@@ -2950,7 +2949,7 @@ test "verifySignedContent: RSA key with a 1023-bit modulus is rejected" {
     // it. Every repo fixture and interop key is >= 2048 bits; the chain
     // verifier keeps its lower 512-bit floor for legacy issuers.
     const der = stdx.fmt.comptimeHex(rsaPubKeyDerHex(
-        "7f" ++ compat.repeatString("00", 126) ++ "01",
+        "7f" ++ @as([252]u8, @splat('0')) ++ "01",
         "0203010001",
     ));
     const sig: [128]u8 = @splat(0x42);
@@ -3020,7 +3019,7 @@ test "verifySignedContent: RSA-PSS rejects a short-leading-octet modulus without
     // the 1024-bit floor. The signature leads with 0x00 so the public
     // operation yields an integer below the modulus and reaches EMSA-PSS.
     const der = stdx.fmt.comptimeHex(rsaPubKeyDerHex(
-        "01" ++ compat.repeatString("00", 254) ++ "01",
+        "01" ++ @as([508]u8, @splat('0')) ++ "01",
         "0203010001",
     ));
     var sig: [256]u8 = @splat(0x42);
@@ -3302,7 +3301,7 @@ test "fuzz: CertificateVerify verification only with well-formed messages" {
     // EMSA-PSS-VERIFY's emLen is one octet shorter than the modulus (#183).
     // The signature below the modulus is what keeps the RSA operation running
     // far enough to reach that slice: the fixture signature starts above n.
-    const mod_2041_hex = comptime "01" ++ compat.repeatString("ff", 255);
+    const mod_2041_hex = comptime "01" ++ @as([510]u8, @splat('f'));
     const short_emlen_key = stdx.fmt.comptimeHex(rsaPubKeyDerHex(mod_2041_hex, "0203010001"));
     var short_emlen_sig: [256]u8 = @splat(0);
     @memcpy(short_emlen_sig[1..], rsa_sig[1..]);

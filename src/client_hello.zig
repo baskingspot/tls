@@ -10,7 +10,6 @@ const std = @import("std");
 const assert = std.debug.assert;
 const testing = std.testing;
 const fuzz_compat = @import("fuzz_compat.zig");
-const compat = @import("compat.zig");
 const mem = std.mem;
 const meta = std.meta;
 
@@ -1168,7 +1167,7 @@ pub const Parsed = struct {
     pub fn offersSuite(self: Parsed, suite: CipherSuite) bool {
         var i: usize = 0;
         while (i < self.cipher_suites.len) : (i += 2) {
-            if (memx.readInt(u16, self.cipher_suites[i..][0..2]) == compat.enumToInt(suite))
+            if (memx.readInt(u16, self.cipher_suites[i..][0..2]) == @backingInt(suite))
                 return true;
         }
         return false;
@@ -1542,7 +1541,7 @@ pub fn parseWithExtensions(msg: []const u8, opts: ParseOptions) ParseError!Parse
     if (body_len != msg.len - handshake_header_len) return error.InvalidHandshakeLength;
 
     const client_legacy_version = r.assumeRead(ProtocolVersion);
-    if (compat.enumToInt(client_legacy_version) <= 0x0300) return error.UnsupportedTlsVersion;
+    if (@backingInt(client_legacy_version) <= 0x0300) return error.UnsupportedTlsVersion;
     r.assumeSkip(32); // random
     const session_id_len = r.assumeRead(u8);
     if (session_id_len > 32) return error.InvalidVectorLength;
@@ -1659,7 +1658,7 @@ pub fn parseWithExtensions(msg: []const u8, opts: ParseOptions) ParseError!Parse
             // RFC 8446 §4.1.2 — an unrecognized extension is ignored, unless
             // the caller listed the type and asked to receive it verbatim.
             else => if (opts.received) |sink| {
-                const value = compat.enumToInt(ext_type);
+                const value = @backingInt(ext_type);
                 for (opts.allowed_extensions) |candidate| {
                     if (candidate.extension_type != value) continue;
                     if (!sink.append(.{ .extension_type = value, .data = ext }))
@@ -1715,10 +1714,10 @@ fn clientHelloWithSniForTest(out: []u8, name: ?[]const u8) ![]const u8 {
 
 // RFC 6066 §3, RFC 1035 §2.3.4 — 253 presentation octets fit a 255-octet DNS name.
 test "parse: preserves boundary SNI names as borrowed slices" {
-    const maximum = compat.repeatString("a", 63) ++ "." ++
-        compat.repeatString("b", 63) ++ "." ++
-        compat.repeatString("c", 63) ++ "." ++
-        compat.repeatString("d", 61);
+    const maximum = @as([63]u8, @splat('a')) ++ "." ++
+        @as([63]u8, @splat('b')) ++ "." ++
+        @as([63]u8, @splat('c')) ++ "." ++
+        @as([61]u8, @splat('d'));
     const names: [2][]const u8 = .{ "a", maximum };
     for (names) |name| {
         var buf: [1024]u8 = undefined;
@@ -1751,10 +1750,10 @@ test "parse: rejects an empty SNI host name" {
 
 // RFC 6066 §3, RFC 1035 §2.3.4 — apply the encoder's DNS length policy on input.
 test "parse: rejects an SNI name beyond the DNS length limit" {
-    const name = compat.repeatString("a", 63) ++ "." ++
-        compat.repeatString("b", 63) ++ "." ++
-        compat.repeatString("c", 63) ++ "." ++
-        compat.repeatString("d", 62);
+    const name = @as([63]u8, @splat('a')) ++ "." ++
+        @as([63]u8, @splat('b')) ++ "." ++
+        @as([63]u8, @splat('c')) ++ "." ++
+        @as([62]u8, @splat('d'));
     var buf: [1024]u8 = undefined;
     const message = try clientHelloWithSniForTest(&buf, name);
     try testing.expectError(error.InvalidVectorLength, parse(message));
@@ -1839,14 +1838,12 @@ const KnownGroup = enum {
 };
 
 comptime {
-    for (0..compat.enumFieldCount(NamedGroup)) |i| {
+    const named = @typeInfo(NamedGroup).@"enum";
+    const known = @typeInfo(KnownGroup).@"enum";
+    for (0..named.field_names.len) |i| {
         var found = false;
-        for (0..compat.enumFieldCount(KnownGroup)) |j| {
-            const same = mem.eql(
-                u8,
-                compat.enumFieldName(NamedGroup, i),
-                compat.enumFieldName(KnownGroup, j),
-            );
+        for (0..known.field_names.len) |j| {
+            const same = mem.eql(u8, named.field_names[i], known.field_names[j]);
             if (same) found = true;
         }
         assert(found);
@@ -1910,7 +1907,7 @@ fn hasSupportedHandshakeSignatureScheme(schemes: []const u8) bool {
     var i: usize = 0;
     while (i < schemes.len) : (i += 2) {
         const wire_scheme = memx.readInt(u16, schemes[i..][0..2]);
-        const scheme: SignatureScheme = compat.enumFromInt(SignatureScheme, wire_scheme);
+        const scheme: SignatureScheme = @fromBackingInt(wire_scheme);
         if (capabilities.supportsCertificateVerifyScheme(scheme)) return true;
     }
     return false;
@@ -2026,8 +2023,8 @@ test "encodeWithPsk: pre_shared_key is last, binder prefix and offset are correc
     while (i + 4 <= r.msg.len) {
         const ext_type = (@as(u16, r.msg[i]) << 8) | r.msg[i + 1];
         const ext_data_len = (@as(u16, r.msg[i + 2]) << 8) | r.msg[i + 3];
-        if (ext_type == compat.enumToInt(ExtensionType.psk_key_exchange_modes)) seen_kem = true;
-        if (ext_type == compat.enumToInt(ExtensionType.pre_shared_key)) {
+        if (ext_type == @backingInt(ExtensionType.psk_key_exchange_modes)) seen_kem = true;
+        if (ext_type == @backingInt(ExtensionType.pre_shared_key)) {
             // Must be the last extension: no bytes after its ext_data.
             try testing.expectEqual(i + 4 + ext_data_len, r.msg.len);
             seen_psk_last = true;
@@ -2135,7 +2132,7 @@ test "encode: cipher suites match backend capabilities" {
     );
     inline for (supported_cipher_suites, 0..) |suite, i| {
         try testing.expectEqual(
-            compat.enumToInt(suite),
+            @backingInt(suite),
             memx.readInt(u16, encoded[cs_offset + 2 + i * 2 ..][0..2]),
         );
     }
@@ -2156,7 +2153,7 @@ test "encode: supported_groups leads with the advertised group" {
     const ext = try findExtension(encoded, .supported_groups);
     try testing.expectEqual(@as(u16, 2), memx.readInt(u16, ext[0..2]));
     const first_group = memx.readInt(u16, ext[2..][0..2]);
-    try testing.expectEqual(compat.enumToInt(first_flight_group), first_group);
+    try testing.expectEqual(@backingInt(first_flight_group), first_group);
 }
 
 // RFC 8446 §4.2.8 — the first flight carries one KeyShareEntry, for the group
@@ -2385,7 +2382,7 @@ test "encode: rejects invalid ALPN protocols" {
     try testing.expectError(error.EmptyAlpnProtocol, encode(&buf, .zero, .zero, null, &.{""}));
     try testing.expectError(
         error.AlpnProtocolTooLong,
-        encode(&buf, .zero, .zero, null, &.{&compat.repeatString("a", 256)}),
+        encode(&buf, .zero, .zero, null, &.{&@as([256]u8, @splat('a'))}),
     );
 }
 
@@ -2393,7 +2390,7 @@ fn expectSignatureSchemeList(ext: []const u8, schemes: []const SignatureScheme) 
     try testing.expectEqual(@as(u16, @intCast(schemes.len * 2)), memx.readInt(u16, ext[0..2]));
     for (schemes, 0..) |scheme, i| {
         try testing.expectEqual(
-            compat.enumToInt(scheme),
+            @backingInt(scheme),
             memx.readInt(u16, ext[2 + i * 2 ..][0..2]),
         );
     }
@@ -2402,7 +2399,7 @@ fn expectSignatureSchemeList(ext: []const u8, schemes: []const SignatureScheme) 
 fn rewriteClientHelloForP256(buf: []u8, encoded_len: usize, public_key: p256.PublicKey) !usize {
     const groups = try findExtension(buf[0..encoded_len], .supported_groups);
     groups[2] = 0x00;
-    groups[3] = @intCast(compat.enumToInt(NamedGroup.secp256r1));
+    groups[3] = @intCast(@backingInt(NamedGroup.secp256r1));
 
     const key_share_offset = try findExtensionOffset(buf[0..encoded_len], .key_share);
     const key_share_old_len = memx.readInt(u16, buf[key_share_offset + 2 ..][0..2]);
@@ -2417,7 +2414,7 @@ fn rewriteClientHelloForP256(buf: []u8, encoded_len: usize, public_key: p256.Pub
         0x00, 0x33,
         0x00, @intCast(key_share_new_len),
         0x00, @intCast(2 + 2 + p256.public_length),
-        0x00, @intCast(compat.enumToInt(NamedGroup.secp256r1)),
+        0x00, @intCast(@backingInt(NamedGroup.secp256r1)),
         0x00, @intCast(p256.public_length),
     };
     @memcpy(buf[key_share_offset + 10 ..][0..p256.public_length], &public_key.data);
@@ -2591,8 +2588,8 @@ test "parse: rejects key share outside supported_groups" {
     var i: usize = 2;
     while (i < groups.len) : (i += 2) {
         const group: NamedGroup = other;
-        groups[i] = @intCast(compat.enumToInt(group) >> 8);
-        groups[i + 1] = @intCast(compat.enumToInt(group) & 0xff);
+        groups[i] = @intCast(@backingInt(group) >> 8);
+        groups[i + 1] = @intCast(@backingInt(group) & 0xff);
     }
 
     try testing.expectError(error.IllegalParameter, parse(buf[0..p256_len]));
@@ -2644,7 +2641,7 @@ test "parse: rejects missing supported_versions" {
     var buf: [512]u8 = undefined;
     const encoded = try encodeForTest(&buf, .zero, .zero, null, &.{});
     const offset = try findExtensionOffset(encoded, .supported_versions);
-    buf[offset + 1] = @intCast(compat.enumToInt(ExtensionType.padding));
+    buf[offset + 1] = @intCast(@backingInt(ExtensionType.padding));
     try testing.expectError(error.UnsupportedTlsVersion, parse(buf[0..encoded.len]));
 }
 
@@ -2663,7 +2660,7 @@ test "parse: rejects missing supported_groups" {
     var buf: [512]u8 = undefined;
     const encoded = try encodeForTest(&buf, .zero, .zero, null, &.{});
     const offset = try findExtensionOffset(encoded, .supported_groups);
-    buf[offset + 1] = @intCast(compat.enumToInt(ExtensionType.padding));
+    buf[offset + 1] = @intCast(@backingInt(ExtensionType.padding));
     try testing.expectError(error.MissingExtension, parse(buf[0..encoded.len]));
 }
 
@@ -2671,7 +2668,7 @@ test "parse: rejects missing signature_algorithms" {
     var buf: [512]u8 = undefined;
     const encoded = try encodeForTest(&buf, .zero, .zero, null, &.{});
     const offset = try findExtensionOffset(encoded, .signature_algorithms);
-    buf[offset + 1] = @intCast(compat.enumToInt(ExtensionType.padding));
+    buf[offset + 1] = @intCast(@backingInt(ExtensionType.padding));
     try testing.expectError(error.MissingExtension, parse(buf[0..encoded.len]));
 }
 
@@ -2817,7 +2814,7 @@ test "encode: buffer too short" {
 
 test "encode: server_name too long" {
     var buf: [512]u8 = undefined;
-    const long_name = &compat.repeatString("a", 254);
+    const long_name: [:0]const u8 = &@as([254:0]u8, @splat('a'));
     try testing.expectError(error.ServerNameTooLong, encode(&buf, .zero, .zero, long_name, &.{}));
 }
 
@@ -3180,7 +3177,7 @@ test "encodeRetryAfterHrr: preserves PSK key exchange mode" {
     const parsed = try parse(encoded.msg);
     try testing.expectEqualSlices(
         u8,
-        &.{compat.enumToInt(PskKeyExchangeMode.psk_ke)},
+        &.{@backingInt(PskKeyExchangeMode.psk_ke)},
         parsed.psk_key_exchange_modes.?,
     );
 }
@@ -3318,7 +3315,7 @@ test "encodeRetryAfterHrr: missing configured hybrid share is a policy error" {
 // RFC 10024 §4.1 — public hybrid encoders report malformed local policy
 // through their explicit options error rather than a peer protocol error.
 test "encodeWithHybridGroups: rejects unknown share group without panic" {
-    const unknown: NamedGroup = compat.enumFromInt(NamedGroup, 0x1234);
+    const unknown: NamedGroup = @fromBackingInt(0x1234);
     var buf: [4096]u8 = undefined;
     try testing.expectError(
         error.InvalidHybridPolicy,

@@ -77,10 +77,6 @@ The tree builds on Zig 0.17, the current stable. `nix develop` is the one shell.
 `just check` runs the Debug, ReleaseSafe, and ReleaseFast suites; CI runs `ci`,
 `check`, and the distribution smoke on 0.17. `just lint` uses `ziglint-0-17`.
 
-`src/compat.zig` holds the few API adapters the tree uses (backing-integer
-conversions, enum field metadata, error-set names, declaration and parameter
-shapes). They target 0.17 and are private to the module.
-
 `just ci` is the gate before a push, run by CI and by hand. `just test` and
 `just integrations-ci` are subsets of it: the conformance subproject has its
 own call sites, so neither compiles anything under `conformance/`. A public

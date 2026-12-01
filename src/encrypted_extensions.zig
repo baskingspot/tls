@@ -2,7 +2,6 @@
 //!
 //! RFC 8446 §4.3.1
 const std = @import("std");
-const compat = @import("compat.zig");
 const mem = std.mem;
 const testing = std.testing;
 
@@ -135,8 +134,8 @@ pub fn encodeWithExtensions(
     for (extras) |extra| {
         if (extra.data.len > std.math.maxInt(u16)) return error.ExtensionTooLong;
         // alpn and early_data are the two the engine writes in this message.
-        if (extra.extension_type == compat.enumToInt(ExtensionType.alpn) or
-            extra.extension_type == compat.enumToInt(ExtensionType.early_data))
+        if (extra.extension_type == @backingInt(ExtensionType.alpn) or
+            extra.extension_type == @backingInt(ExtensionType.early_data))
             return error.ReservedExtension;
     }
     const base = encodedLen(alpn_protocol, early_data_accepted);
@@ -262,7 +261,7 @@ pub fn parse(msg: []const u8, offered_alpn: []const []const u8, opts: Options) P
             // did not offer; abort with unsupported_extension. A caller that
             // listed the type asked to receive it verbatim instead.
             else => {
-                const value = compat.enumToInt(ext_type);
+                const value = @backingInt(ext_type);
                 var allowed = false;
                 for (opts.allowed_extensions) |candidate| {
                     if (candidate.extension_type == value) allowed = true;
@@ -670,7 +669,7 @@ test "extras: an unlisted unknown type is still unsupported" {
 test "extras: the encoder refuses a type it writes itself" {
     var buf: [64]u8 = undefined;
     const extras = [_]extension_type.ExtraExtension{
-        .{ .extension_type = compat.enumToInt(ExtensionType.alpn), .data = &.{} },
+        .{ .extension_type = @backingInt(ExtensionType.alpn), .data = &.{} },
     };
     try testing.expectError(
         error.ReservedExtension,

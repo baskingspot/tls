@@ -5,7 +5,6 @@ const std = @import("std");
 const assert = std.debug.assert;
 const testing = std.testing;
 
-const compat = @import("compat.zig");
 const memx = @import("memx.zig");
 
 /// RFC 8446 §4.2.3 signature schemes supported by tls.
@@ -85,7 +84,7 @@ pub const OfferedCertificateSchemes = struct {
         var i: usize = 0;
         while (i < wire_schemes.len) : (i += 2) {
             const value = memx.readInt(u16, wire_schemes[i..][0..2]);
-            const scheme: SignatureScheme = compat.enumFromInt(SignatureScheme, value);
+            const scheme: SignatureScheme = @fromBackingInt(value);
             const index = schemeIndex(scheme) orelse continue;
             self.set.set(index);
         }

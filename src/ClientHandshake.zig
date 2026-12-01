@@ -10,7 +10,6 @@ const Sha256 = backend.sha2.Sha256;
 const Sha384 = backend.sha2.Sha384;
 const testing = std.testing;
 const fuzz_compat = @import("fuzz_compat.zig");
-const compat = @import("compat.zig");
 const mem = std.mem;
 
 const aead = @import("aead.zig");
@@ -1248,7 +1247,7 @@ pub fn injectClientHello(self: *ClientHandshake, client_hello_msg: []const u8) v
         }
         while (i < ch.signature_schemes.len) : (i += 2) {
             const wire_scheme = memx.readInt(u16, ch.signature_schemes[i..][0..2]);
-            const scheme: SignatureScheme = compat.enumFromInt(SignatureScheme, wire_scheme);
+            const scheme: SignatureScheme = @fromBackingInt(wire_scheme);
             if (!capabilities.supportsCertificateVerifyScheme(scheme)) continue;
             if (mem.findScalar(
                 SignatureScheme,
@@ -2244,7 +2243,7 @@ pub fn clientFinished(self: *ClientHandshake, out: []u8) ClientFinishedError![]c
         if (self.early_tx) |*early_tx| {
             // EndOfEarlyData: handshake type 0x05, empty body (4 bytes total).
             const eoe_msg: [4]u8 = .{
-                compat.enumToInt(HandshakeType.end_of_early_data),
+                @backingInt(HandshakeType.end_of_early_data),
                 0,
                 0,
                 0,
@@ -2865,7 +2864,7 @@ test "processServerHello: rejects mismatched session id echo" {
 
 // RFC 8446 §4.2.8 — TLS 1.3 DHE negotiation requires a ServerHello key_share.
 test "processServerHello: rejects a missing key_share after TLS 1.3 selection" {
-    const message = "\x02\x00\x00\x2e\x03\x03" ++ compat.repeatString("\xab", 32) ++
+    const message = "\x02\x00\x00\x2e\x03\x03" ++ @as([32]u8, @splat(0xab)) ++
         "\x00\x13\x01\x00\x00\x06\x00\x2b\x00\x02\x03\x04";
     var parsed: server_hello.ServerHello = undefined;
     try testing.expectError(
@@ -3098,8 +3097,8 @@ test "processFlight: rejects empty server Certificate list" {
     try hs.processFlight(ee.raw, hs.policy);
 
     const empty_cert = [_]u8{
-        compat.enumToInt(HandshakeType.certificate), 0x00, 0x00, 0x04,
-        0x00,                                        0x00, 0x00, 0x00,
+        @backingInt(HandshakeType.certificate), 0x00, 0x00, 0x04,
+        0x00,                                   0x00, 0x00, 0x00,
     };
     try testing.expectError(error.EmptyCertificateList, hs.processFlight(&empty_cert, hs.policy));
     try testing.expectEqual(.wait_cert_or_cr, hs.state);
@@ -3118,10 +3117,10 @@ test "processFlight: rejects unsolicited EncryptedExtensions ALPN" {
     defer hs.deinit();
 
     const bad_ee = [_]u8{
-        compat.enumToInt(HandshakeType.encrypted_extensions), 0x00, 0x00, 0x0b,
-        0x00,                                                 0x09, 0x00, 0x10,
-        0x00,                                                 0x05, 0x00, 0x03,
-        0x02,                                                 'h',  '2',
+        @backingInt(HandshakeType.encrypted_extensions), 0x00, 0x00, 0x0b,
+        0x00,                                            0x09, 0x00, 0x10,
+        0x00,                                            0x05, 0x00, 0x03,
+        0x02,                                            'h',  '2',
     };
     try testing.expectError(error.UnsupportedExtension, hs.processFlight(&bad_ee, hs.policy));
     try testing.expectEqual(.wait_ee, hs.state);
@@ -3216,7 +3215,7 @@ test "processFlight: rejects handshake message after server Finished" {
 
     var flight_buf: [1024]u8 = undefined;
     const flight = rfc8448Fixture("server_flight.b64", &flight_buf);
-    const extra = [_]u8{ compat.enumToInt(HandshakeType.finished), 0x00, 0x00, 0x00 };
+    const extra = [_]u8{ @backingInt(HandshakeType.finished), 0x00, 0x00, 0x00 };
     @memcpy(flight_buf[flight.len..][0..extra.len], &extra);
 
     try testing.expectError(
@@ -3269,7 +3268,7 @@ test "processFlight: buffered path rejects handshake message after server Finish
 
     var flight_buf: [2048]u8 = undefined;
     const flight = rfc8448Fixture("server_flight.b64", &flight_buf);
-    const extra = [_]u8{ compat.enumToInt(HandshakeType.finished), 0x00, 0x00, 0x00 };
+    const extra = [_]u8{ @backingInt(HandshakeType.finished), 0x00, 0x00, 0x00 };
     @memcpy(flight_buf[flight.len..][0..extra.len], &extra);
 
     try hs.processFlight(flight_buf[0..2], hs.policy);
@@ -3316,7 +3315,7 @@ test "processFlight: rejects Finished before EncryptedExtensions" {
     defer hs.deinit();
 
     const bad_finished: [4 + 32]u8 = .{
-        compat.enumToInt(HandshakeType.finished), 0x00, 0x00, 0x20,
+        @backingInt(HandshakeType.finished), 0x00, 0x00, 0x20,
     } ++ @as([32]u8, @splat(0xaa));
     try testing.expectError(error.UnexpectedMessage, hs.processFlight(&bad_finished, hs.policy));
     try testing.expectEqual(.wait_ee, hs.state);
@@ -3452,14 +3451,14 @@ test "processFlight: omitted signature_algorithms_cert falls back to signature_a
     var ch_buf = rfc8448_client_hello;
     const sig_algs = @constCast(client_hello.extension(
         &ch_buf,
-        compat.enumToInt(extension_type.ExtensionType.signature_algorithms),
+        @backingInt(extension_type.ExtensionType.signature_algorithms),
     ) orelse unreachable);
     var i: usize = 2;
     while (i < sig_algs.len) : (i += 2) {
         memx.writeInt(
             u16,
             sig_algs[i..][0..2],
-            compat.enumToInt(SignatureScheme.ecdsa_secp384r1_sha384),
+            @backingInt(SignatureScheme.ecdsa_secp384r1_sha384),
         );
     }
 
@@ -3627,8 +3626,8 @@ test "handleRecord: unknown alert codes are preserved" {
     try testing.expectError(error.PeerAlert, hs.handleRecord(&unknown, &out));
     try testing.expect(hs.lastPeerAlert() != null);
     const got = hs.lastPeerAlert().?;
-    try testing.expectEqual(@as(u8, 5), compat.enumToInt(got.level));
-    try testing.expectEqual(@as(u8, 0xee), compat.enumToInt(got.description));
+    try testing.expectEqual(@as(u8, 5), @backingInt(got.level));
+    try testing.expectEqual(@as(u8, 0xee), @backingInt(got.description));
 }
 
 // RFC 8446 §6 — a later non-close_notify alert replaces an earlier one;
@@ -3723,8 +3722,8 @@ test "handleRecord: rejects server KeyUpdate before Finished" {
     var server_tx = try hs.rx.clone();
     defer server_tx.deinit();
     const ku = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_not_requested),
+        @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_not_requested),
     };
     var rec_buf: [64]u8 = undefined;
     const rec = try server_tx.encrypt(.handshake, &ku, &rec_buf);
@@ -4002,7 +4001,7 @@ test "clientFinished: sends empty Certificate before Finished for CertificateReq
     }, dec.content[0..8]);
     try testing.expectEqual(
         HandshakeType.finished,
-        compat.enumFromInt(HandshakeType, dec.content[8]),
+        @as(HandshakeType, @fromBackingInt(dec.content[8])),
     );
 
     try testing.expectEqualSlices(u8, &.{
@@ -4316,8 +4315,8 @@ test "handleRecord: KeyUpdate not at record boundary is rejected" {
     var server_tx = try hs.rx.clone();
     defer server_tx.deinit();
 
-    const ku_t = compat.enumToInt(HandshakeType.key_update);
-    const ku_nr = compat.enumToInt(KeyUpdateRequest.update_not_requested);
+    const ku_t = @backingInt(HandshakeType.key_update);
+    const ku_nr = @backingInt(KeyUpdateRequest.update_not_requested);
     const two_kus = [_]u8{
         ku_t, 0x00, 0x00, 0x01, ku_nr,
         ku_t, 0x00, 0x00, 0x01, ku_nr,
@@ -4341,7 +4340,7 @@ test "handleRecord: invalid server KeyUpdate request is rejected" {
     var server_tx = try hs.rx.clone();
     defer server_tx.deinit();
 
-    const invalid_ku = [_]u8{ compat.enumToInt(HandshakeType.key_update), 0x00, 0x00, 0x01, 0x02 };
+    const invalid_ku = [_]u8{ @backingInt(HandshakeType.key_update), 0x00, 0x00, 0x01, 0x02 };
     var buf: [64]u8 = undefined;
     const wire_rec = try server_tx.encrypt(.handshake, &invalid_ku, &buf);
 
@@ -4363,8 +4362,8 @@ test "handleRecord: server KeyUpdate(update_not_requested) surfaces key_update r
     defer server_tx.deinit();
 
     const ku = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_not_requested),
+        @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_not_requested),
     };
     var ku_buf: [64]u8 = undefined;
     const ku_wire = try server_tx.encrypt(.handshake, &ku, &ku_buf);
@@ -4420,8 +4419,8 @@ test "handleRecord: self-initiated sendKeyUpdate response surfaces rx only" {
     var peer_tx = try hs.rx.clone();
     defer peer_tx.deinit();
     const ku_nr = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_not_requested),
+        @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_not_requested),
     };
     var ku_buf: [64]u8 = undefined;
     const ku_wire = try peer_tx.encrypt(.handshake, &ku_nr, &ku_buf);
@@ -4669,7 +4668,7 @@ test "startWithExternalPsk: shares the resumption ClientHello path" {
     ));
     try testing.expectEqualSlices(
         u8,
-        &.{compat.enumToInt(client_hello.PskKeyExchangeMode.psk_dhe_ke)},
+        &.{@backingInt(client_hello.PskKeyExchangeMode.psk_dhe_ke)},
         parsed.psk_key_exchange_modes.?,
     );
     try testing.expect(!parsed.offered_early_data);
@@ -5347,8 +5346,8 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
     var i: usize = 0;
     const result = while (i < max_post_handshake_key_updates + 1) : (i += 1) {
         const ku = [_]u8{
-            compat.enumToInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
-            compat.enumToInt(KeyUpdateRequest.update_not_requested),
+            @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+            @backingInt(KeyUpdateRequest.update_not_requested),
         };
         var ku_buf: [64]u8 = undefined;
         const ku_wire = try peer_tx.encrypt(.handshake, &ku, &ku_buf);
@@ -5387,7 +5386,7 @@ fn hasServerNameExtension(record: []const u8) bool {
     i += 1 + record[i]; // legacy_compression_methods
     const end = i + 2 + readU16(record[i..]); // extensions
     i += 2;
-    const sni_type: u16 = compat.enumToInt(extension_type.ExtensionType.server_name);
+    const sni_type: u16 = @backingInt(extension_type.ExtensionType.server_name);
     while (i < end) {
         const value_len = readU16(record[i + 2 ..]);
         if (readU16(record[i..]) == sni_type) return true;
@@ -6269,7 +6268,7 @@ test "handleRecord: HRR returns ClientHello2 as write event" {
     try testing.expectEqual(frame.ContentType.handshake, ch2_header.content_type);
     try testing.expectEqual(ch2_record.len - frame.header_len, ch2_header.length());
     try testing.expectEqual(
-        compat.enumToInt(HandshakeType.client_hello),
+        @backingInt(HandshakeType.client_hello),
         ch2_record[frame.header_len],
     );
     try testing.expectEqual(.wait_sh, hs.state);

@@ -5,7 +5,6 @@ const assert = std.debug.assert;
 
 const backend = @import("crypto");
 const capabilities = @import("capabilities.zig");
-const compat = @import("compat.zig");
 const memx = @import("memx.zig");
 const signature_scheme = @import("signature_scheme.zig");
 const SignatureScheme = signature_scheme.SignatureScheme;
@@ -134,7 +133,7 @@ pub const OfferedSchemes = struct {
         var i: usize = 0;
         while (i < wire_schemes.len) : (i += 2) {
             const value = memx.readInt(u16, wire_schemes[i..][0..2]);
-            const scheme: SignatureScheme = compat.enumFromInt(SignatureScheme, value);
+            const scheme: SignatureScheme = @fromBackingInt(value);
             const index = schemeIndex(scheme) orelse continue;
             self.set.set(index);
         }

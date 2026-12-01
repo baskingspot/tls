@@ -22,7 +22,6 @@
 //! Call `abort()` to wake blocked halves. Join both tasks before `close()` or
 //! `deinit()` tears down the socket and secret storage.
 const std = @import("std");
-const compat = @import("compat.zig");
 const assert = std.debug.assert;
 const Io = std.Io;
 const net = Io.net;
@@ -895,7 +894,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         }
 
         fn flagMask(flag: Flag) u8 {
-            return @as(u8, 1) << compat.enumToInt(flag);
+            return @as(u8, 1) << @backingInt(flag);
         }
 
         fn hasFlag(s: *const Self, flag: Flag) bool {

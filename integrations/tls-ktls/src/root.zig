@@ -7,7 +7,6 @@
 //! calling record-layer methods on the borrowed handshake can desynchronize the
 //! kernel epochs. Every socket read uses `read` so control metadata is preserved.
 const std = @import("std");
-const compat = @import("compat.zig");
 const testing = std.testing;
 const builtin = @import("builtin");
 const posix = std.posix;
@@ -230,7 +229,7 @@ pub fn Connection(comptime Handshake: type) type {
 
                 if (content_type == .handshake and content.len < 5 and
                     content.len != 0 and
-                    content[0] == compat.enumToInt(tls.ClientHandshake.HandshakeType.key_update))
+                    content[0] == @backingInt(tls.ClientHandshake.HandshakeType.key_update))
                 {
                     self.sendFailureAlert(.unexpected_message);
                     return self.fail(error.FragmentedKeyUpdate);
@@ -281,8 +280,8 @@ pub fn Connection(comptime Handshake: type) type {
             if (self.state.contains(.failed)) return error.Closed;
             if (self.state.contains(.tx_closed)) return;
             const close_notify = [_]u8{
-                compat.enumToInt(tls.alert.Level.warning),
-                compat.enumToInt(tls.alert.Description.close_notify),
+                @backingInt(tls.alert.Level.warning),
+                @backingInt(tls.alert.Description.close_notify),
             };
             self.sendControl(.alert, &close_notify) catch |err| {
                 self.poison();
@@ -345,11 +344,11 @@ pub fn Connection(comptime Handshake: type) type {
             request: KeyUpdateRequest,
         ) UpdateError!void {
             const update_msg = [_]u8{
-                compat.enumToInt(tls.ClientHandshake.HandshakeType.key_update),
+                @backingInt(tls.ClientHandshake.HandshakeType.key_update),
                 0,
                 0,
                 1,
-                compat.enumToInt(request),
+                @backingInt(request),
             };
             self.sendControl(.handshake, &update_msg) catch |err| {
                 if (err == error.WouldBlock or err == error.InterruptedTooOften) return err;
@@ -384,7 +383,7 @@ pub fn Connection(comptime Handshake: type) type {
             while (interruptions < 16) : (interruptions += 1) {
                 return sys.sendControl(
                     self.fd,
-                    compat.enumToInt(content_type),
+                    @backingInt(content_type),
                     bytes,
                 ) catch |err| {
                     if (err == error.Interrupted) continue;
@@ -397,8 +396,8 @@ pub fn Connection(comptime Handshake: type) type {
         fn sendFailureAlert(self: *Self, description: tls.alert.Description) void {
             if (self.state.contains(.tx_closed) or self.state.contains(.failed)) return;
             const msg = [_]u8{
-                compat.enumToInt(tls.alert.Level.fatal),
-                compat.enumToInt(description),
+                @backingInt(tls.alert.Level.fatal),
+                @backingInt(description),
             };
             self.sendControl(.alert, &msg) catch return;
         }
@@ -426,7 +425,7 @@ fn recordContentType(
         if (received.len == 0) return error.Truncated;
         return error.InvalidControlMessage;
     };
-    return compat.enumFromInt(tls.frame.ContentType, raw);
+    return @fromBackingInt(raw);
 }
 
 fn installInfo(
@@ -477,7 +476,7 @@ test "received bytes require kTLS record metadata" {
         tls.frame.ContentType.application_data,
         try recordContentType(.{
             .len = 0,
-            .content_type = compat.enumToInt(tls.frame.ContentType.application_data),
+            .content_type = @backingInt(tls.frame.ContentType.application_data),
         }),
     );
 }

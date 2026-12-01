@@ -25,7 +25,7 @@ fn resetTranscriptForHrr(suite: *suite_state.Suite, ch1_hash: []const u8, hrr: [
             const hlen = Hash.digest_length;
             arm.transcript = Hash.init(.{});
             var prefix: [4 + 48]u8 = undefined;
-            prefix[0] = compat.enumToInt(handshake.Type.message_hash);
+            prefix[0] = @backingInt(handshake.Type.message_hash);
             prefix[1] = 0;
             prefix[2] = 0;
             prefix[3] = @intCast(hlen);
@@ -98,7 +98,6 @@ pub const HandshakeSecrets = struct {
 };
 
 const std = @import("std");
-const compat = @import("compat.zig");
 const testing = std.testing;
 
 const backend = @import("crypto");
@@ -533,7 +532,7 @@ pub const Client = struct {
         msg: []const u8,
     ) Error!void {
         if (msg.len < 4) return error.UnexpectedEof;
-        const msg_type: handshake.Type = compat.enumFromInt(handshake.Type, msg[0]);
+        const msg_type: handshake.Type = @fromBackingInt(msg[0]);
         try level.check(msg_type, provided);
 
         switch (self.state) {
@@ -809,7 +808,7 @@ pub const Client = struct {
     /// see this as an unexpected message.
     pub fn sendEndOfEarlyData(self: *Client, out: []u8) Error![]const u8 {
         if (self.state != .server_finished_verified) return error.UnexpectedMessage;
-        const msg = [_]u8{ compat.enumToInt(handshake.Type.end_of_early_data), 0, 0, 0 };
+        const msg = [_]u8{ @backingInt(handshake.Type.end_of_early_data), 0, 0, 0 };
         @memcpy(out[0..4], &msg);
         self.suite.update(out[0..4]);
         try self.queue.push(.{ .message = .{ .level = .early, .bytes = out[0..4] } });
@@ -997,11 +996,11 @@ pub const Client = struct {
         out: []u8,
     ) Error![]const u8 {
         if (self.state != .connected) return error.UnexpectedMessage;
-        out[0] = compat.enumToInt(handshake.Type.key_update);
+        out[0] = @backingInt(handshake.Type.key_update);
         out[1] = 0;
         out[2] = 0;
         out[3] = 1;
-        out[4] = compat.enumToInt(request);
+        out[4] = @backingInt(request);
         const msg = out[0..5];
         try self.queue.push(.{ .message = .{ .level = .application, .bytes = msg } });
         // The ratchet is the point; the layer it hands back is the adapter's
@@ -1026,7 +1025,7 @@ pub const Client = struct {
     ) Error!void {
         if (self.state != .connected) return error.UnexpectedMessage;
         if (msg.len < 4) return error.UnexpectedEof;
-        const msg_type: handshake.Type = compat.enumFromInt(handshake.Type, msg[0]);
+        const msg_type: handshake.Type = @fromBackingInt(msg[0]);
         try level.check(msg_type, provided);
 
         switch (msg_type) {
@@ -1042,11 +1041,11 @@ pub const Client = struct {
                 try self.queue.push(.{ .read_level = .application });
                 if (request == .update_requested) {
                     self.ku_response = .{
-                        compat.enumToInt(handshake.Type.key_update),
+                        @backingInt(handshake.Type.key_update),
                         0,
                         0,
                         1,
-                        compat.enumToInt(handshake.KeyUpdateRequest.update_not_requested),
+                        @backingInt(handshake.KeyUpdateRequest.update_not_requested),
                     };
                     try self.queue.push(.{ .message = .{
                         .level = .application,
@@ -1584,7 +1583,7 @@ pub const Server = struct {
             if (used + bytes.len + 1 > self.peer_share_storage.len)
                 return error.PeerShareStorageTooSmall;
             // The tag byte records the group; the share follows it.
-            self.peer_share_storage[used] = @intCast(compat.enumToInt(share.group));
+            self.peer_share_storage[used] = @intCast(@backingInt(share.group));
             used += 1;
             @memcpy(self.peer_share_storage[used..][0..bytes.len], bytes);
             self.peer_shares[self.peer_share_count] = .{
@@ -1789,7 +1788,7 @@ pub const Server = struct {
         msg: []const u8,
     ) Error!void {
         if (msg.len < 4) return error.UnexpectedEof;
-        const msg_type: handshake.Type = compat.enumFromInt(handshake.Type, msg[0]);
+        const msg_type: handshake.Type = @fromBackingInt(msg[0]);
         try level.check(msg_type, provided);
 
         switch (self.state) {
@@ -2332,7 +2331,7 @@ fn clientCertificateVerifySchemeForTest(client: *Client) !SignatureScheme {
     var reader: handshake.Reader = .init(dec.content);
     while (try reader.next()) |msg| {
         if (msg.type != .certificate_verify) continue;
-        return compat.enumFromInt(SignatureScheme, memx.readInt(u16, msg.raw[4..6]));
+        return @fromBackingInt(memx.readInt(u16, msg.raw[4..6]));
     }
     return error.MissingCertificateVerify;
 }
@@ -3166,7 +3165,7 @@ test "core server: ClientHello parse failures preserve the no-common-scheme aler
     @memcpy(&no_common_buf, &rfc8448_client_hello);
     const sig_algs = @constCast(client_hello.extension(
         &no_common_buf,
-        compat.enumToInt(extension_type.ExtensionType.signature_algorithms),
+        @backingInt(extension_type.ExtensionType.signature_algorithms),
     ) orelse unreachable);
     var i: usize = 2;
     while (i < sig_algs.len) : (i += 2)
@@ -3260,14 +3259,14 @@ test "core server: signature_algorithms_cert excludes chain and selects matching
     var fallback_ch = rfc8448_client_hello;
     const sig_algs = @constCast(client_hello.extension(
         &fallback_ch,
-        compat.enumToInt(extension_type.ExtensionType.signature_algorithms),
+        @backingInt(extension_type.ExtensionType.signature_algorithms),
     ) orelse unreachable);
     var i: usize = 2;
     while (i < sig_algs.len) : (i += 2) {
         memx.writeInt(
             u16,
             sig_algs[i..][0..2],
-            compat.enumToInt(SignatureScheme.ecdsa_secp256r1_sha256),
+            @backingInt(SignatureScheme.ecdsa_secp256r1_sha256),
         );
     }
     var fb_slots: [16]level.Output = undefined;
@@ -3371,14 +3370,14 @@ test "core client: signature_algorithms_cert and fallback reject excluded server
     var fallback_ch = rfc8448_client_hello;
     const sig_algs = @constCast(client_hello.extension(
         &fallback_ch,
-        compat.enumToInt(extension_type.ExtensionType.signature_algorithms),
+        @backingInt(extension_type.ExtensionType.signature_algorithms),
     ) orelse unreachable);
     var i: usize = 2;
     while (i < sig_algs.len) : (i += 2) {
         memx.writeInt(
             u16,
             sig_algs[i..][0..2],
-            compat.enumToInt(SignatureScheme.ecdsa_secp384r1_sha384),
+            @backingInt(SignatureScheme.ecdsa_secp384r1_sha384),
         );
     }
     var slots_b: [16]level.Output = undefined;
@@ -3446,13 +3445,11 @@ test "core server: unusable signature offer emits no authentication flight" {
     @memcpy(&ch_buf, &rfc8448_client_hello);
     const sig_algs = @constCast(client_hello.extension(
         &ch_buf,
-        compat.enumToInt(extension_type.ExtensionType.signature_algorithms),
+        @backingInt(extension_type.ExtensionType.signature_algorithms),
     ) orelse unreachable);
     var i: usize = 2;
     while (i < sig_algs.len) : (i += 2)
-        memx.writeInt(u16, sig_algs[i..][0..2], compat.enumToInt(
-            SignatureScheme.rsa_pss_rsae_sha256,
-        ));
+        memx.writeInt(u16, sig_algs[i..][0..2], @backingInt(SignatureScheme.rsa_pss_rsae_sha256));
 
     var slots: [16]level.Output = undefined;
     var server: Server = .init(&slots);
@@ -3553,7 +3550,7 @@ test "core: client and server complete a handshake with each other" {
     try testing.expect(client.applicationSecrets() == null);
     var fin_buf: [128]u8 = undefined;
     const fin = try client.sendClientFinished(&fin_buf);
-    try testing.expectEqual(@as(u8, compat.enumToInt(handshake.Type.finished)), fin[0]);
+    try testing.expectEqual(@as(u8, @backingInt(handshake.Type.finished)), fin[0]);
 
     // The server verifies the client Finished under the key it derived.
     try server.provideClientFlight(.handshake, fin);
@@ -4183,8 +4180,8 @@ test "key update: the ratchet is queued before the next message is accepted" {
     defer client.deinit();
 
     const update = [_]u8{
-        compat.enumToInt(handshake.Type.key_update),                       0, 0, 1,
-        compat.enumToInt(handshake.KeyUpdateRequest.update_not_requested),
+        @backingInt(handshake.Type.key_update),                       0, 0, 1,
+        @backingInt(handshake.KeyUpdateRequest.update_not_requested),
     };
     try client.provideApplication(.application, &update);
 
@@ -4203,8 +4200,8 @@ test "key update: a requested response is queued, and the flood cap holds" {
     defer client.deinit();
 
     const request = [_]u8{
-        compat.enumToInt(handshake.Type.key_update),                   0, 0, 1,
-        compat.enumToInt(handshake.KeyUpdateRequest.update_requested),
+        @backingInt(handshake.Type.key_update),                   0, 0, 1,
+        @backingInt(handshake.KeyUpdateRequest.update_requested),
     };
     try client.provideApplication(.application, &request);
     _ = client.next().?; // key_available
@@ -4212,11 +4209,11 @@ test "key update: a requested response is queued, and the flood cap holds" {
     const response = client.next().?.message;
     try testing.expectEqual(level.Level.application, response.level);
     try testing.expectEqual(
-        @as(u8, compat.enumToInt(handshake.Type.key_update)),
+        @as(u8, @backingInt(handshake.Type.key_update)),
         response.bytes[0],
     );
     try testing.expectEqual(
-        @as(u8, compat.enumToInt(handshake.KeyUpdateRequest.update_not_requested)),
+        @as(u8, @backingInt(handshake.KeyUpdateRequest.update_not_requested)),
         response.bytes[4],
     );
 
@@ -4239,7 +4236,7 @@ test "alerts: the core reports level and description, never bytes" {
 
     try client.provideAlert(.application, &.{
         2,
-        compat.enumToInt(alert.Description.unexpected_message),
+        @backingInt(alert.Description.unexpected_message),
     });
     const out = client.next().?;
     try testing.expectEqual(alert.Level.fatal, out.alert.level);
@@ -4510,7 +4507,7 @@ test "early data: the server derives the same early secret, and demands EndOfEar
     // The client must send EndOfEarlyData before Finished; skipping it fails.
     var eo_buf: [8]u8 = undefined;
     const eoed = try client.sendEndOfEarlyData(&eo_buf);
-    try testing.expectEqual(@as(u8, compat.enumToInt(handshake.Type.end_of_early_data)), eoed[0]);
+    try testing.expectEqual(@as(u8, @backingInt(handshake.Type.end_of_early_data)), eoed[0]);
 
     var fin_buf: [1024]u8 = undefined;
     _ = try client.sendClientFinished(&fin_buf);
@@ -4571,7 +4568,7 @@ test "early data: skipping EndOfEarlyData is refused" {
 
     // A Finished straight after the flight, with no EndOfEarlyData, is refused.
     var bogus_fin: [36]u8 = @splat(0);
-    bogus_fin[0] = compat.enumToInt(handshake.Type.finished);
+    bogus_fin[0] = @backingInt(handshake.Type.finished);
     bogus_fin[3] = 32;
     try testing.expectError(
         error.UnexpectedMessage,

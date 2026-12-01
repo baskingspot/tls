@@ -3,7 +3,6 @@
 //! Composes record framing, nonce construction, and AEAD to implement
 //! TLSCiphertext encrypt/decrypt. RFC 8446 §5.2
 const std = @import("std");
-const compat = @import("compat.zig");
 const stdx = @import("stdx");
 const mem = std.mem;
 const testing = std.testing;
@@ -252,7 +251,7 @@ pub fn decrypt(self: *RecordLayer, buf: []u8) DecryptError!DecryptedRecord {
     // RFC 8446 §5.2: last non-zero byte is the real ContentType.
     const i = stdx.mem.lastIndexOfNonZero(inner) orelse return error.InvalidInnerPlaintext;
     return .{
-        .content_type = compat.enumFromInt(ContentType, inner[i]),
+        .content_type = @fromBackingInt(inner[i]),
         .content = inner[0..i],
     };
 }
@@ -308,7 +307,7 @@ pub fn encryptPrepared(
     const header: Header = .init(.application_data, @intCast(inner_len + tag_len));
     const hdr = out[0..frame.header_len];
     hdr.* = mem.toBytes(header);
-    inner[content_len] = compat.enumToInt(content_type);
+    inner[content_len] = @backingInt(content_type);
 
     const npub = construct(&self.iv, self.seq);
     try self.aead.encrypt(&self.ctx, inner, &tag, inner, hdr, &npub);
@@ -413,9 +412,9 @@ test "ktlsInfo: cipher type uses Linux UAPI values" {
     var chacha_info = chacha.ktlsInfo();
     defer chacha_info.secureZero();
     try testing.expectEqual(KtlsCipherType.aes_gcm_256, aes_info.cipher_type);
-    try testing.expectEqual(@as(u16, 52), compat.enumToInt(aes_info.cipher_type));
+    try testing.expectEqual(@as(u16, 52), @backingInt(aes_info.cipher_type));
     try testing.expectEqual(KtlsCipherType.chacha20_poly1305, chacha_info.cipher_type);
-    try testing.expectEqual(@as(u16, 54), compat.enumToInt(chacha_info.cipher_type));
+    try testing.expectEqual(@as(u16, 54), @backingInt(chacha_info.cipher_type));
     try testing.expectEqual(@as(u8, 0), chacha_info.salt_len);
     try testing.expectEqual(@as(u8, 12), chacha_info.iv_len);
 }
@@ -644,7 +643,7 @@ test "decrypt: rejects inner plaintext above 2^14 + 1" {
     const header: Header = .init(.application_data, inner_len + tag_len);
     buf[0..frame.header_len].* = mem.toBytes(header);
     @memset(buf[frame.header_len..][0 .. inner_len - 1], 0xaa);
-    buf[frame.header_len + inner_len - 1] = compat.enumToInt(ContentType.application_data);
+    buf[frame.header_len + inner_len - 1] = @backingInt(ContentType.application_data);
 
     var tag: Tag = undefined;
     const npub = construct(&tx.iv, tx.seq);

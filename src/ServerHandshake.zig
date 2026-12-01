@@ -5,7 +5,6 @@
 //! verifies the client Finished, and handles application data and post-handshake
 //! KeyUpdate. No allocations, no I/O.
 const std = @import("std");
-const compat = @import("compat.zig");
 const assert = std.debug.assert;
 const Sha256 = backend.sha2.Sha256;
 const Sha384 = backend.sha2.Sha384;
@@ -1468,7 +1467,7 @@ fn processClientHelloMessage(
         mem.findScalar(
             u8,
             modes,
-            compat.enumToInt(client_hello.PskKeyExchangeMode.psk_dhe_ke),
+            @backingInt(client_hello.PskKeyExchangeMode.psk_dhe_ke),
         ) != null
     else
         false;
@@ -1801,10 +1800,11 @@ fn retryClientHelloDigest(ch: *const client_hello.Parsed) RetryClientHelloDigest
     retryClientHelloDigestUpdateOptional(&hash, ch.signature_schemes_cert);
     retryClientHelloDigestUpdateOptional(&hash, ch.psk_key_exchange_modes);
 
-    const group_count = comptime compat.enumFieldCount(NamedGroup);
-    var groups: [group_count]u8 = undefined;
-    inline for (0..group_count) |index| {
-        groups[index] = @intFromBool(ch.groups.contains(compat.enumField(NamedGroup, index)));
+    const group_info = @typeInfo(NamedGroup).@"enum";
+    var groups: [group_info.field_names.len]u8 = undefined;
+    inline for (group_info.field_values, 0..) |raw, index| {
+        const group: NamedGroup = @fromBackingInt(raw);
+        groups[index] = @intFromBool(ch.groups.contains(group));
     }
     retryClientHelloDigestUpdate(&hash, &groups);
     retryClientHelloDigestUpdate(&hash, ch.legacy_session_id);
@@ -2692,7 +2692,7 @@ fn handleClientHelloRecord(
             if (self.ch_buf.len < handshake_header_len) return .none;
 
             // Header is now complete: validate type and compute expected total.
-            if (self.ch_buf.constSlice()[0] != compat.enumToInt(HandshakeType.client_hello))
+            if (self.ch_buf.constSlice()[0] != @backingInt(HandshakeType.client_hello))
                 return error.UnexpectedMessage;
             const body_len_assembled = (@as(u24, self.ch_buf.constSlice()[1]) << 16) |
                 (@as(u24, self.ch_buf.constSlice()[2]) << 8) |
@@ -2738,7 +2738,7 @@ fn handleClientHelloRecord(
         self.ch_expected = 0; // sentinel: handshake header not yet complete
         return .none;
     }
-    if (body[0] != compat.enumToInt(HandshakeType.client_hello)) return error.UnexpectedMessage;
+    if (body[0] != @backingInt(HandshakeType.client_hello)) return error.UnexpectedMessage;
 
     const body_len = (@as(u24, body[1]) << 16) | (@as(u24, body[2]) << 8) | body[3];
     const total = @as(usize, handshake_header_len) + @as(usize, body_len);
@@ -2807,7 +2807,7 @@ fn handleWaitClientFinished(self: *ServerHandshake, record: []u8) HandleError!Ev
                 // accepted 0-RTT. Servers MUST NOT send this message.
                 .handshake => {
                     if (early_dec.content.len != 4) return error.UnexpectedMessage;
-                    if (early_dec.content[0] != compat.enumToInt(HandshakeType.end_of_early_data))
+                    if (early_dec.content[0] != @backingInt(HandshakeType.end_of_early_data))
                         return error.UnexpectedMessage;
                     // Body is empty: the 3-byte length field MUST be zero.
                     if (early_dec.content[1] != 0 or
@@ -3282,7 +3282,7 @@ fn clientHelloWithP256KeyShare(
     while (i + 4 < client_hello_msg.len) : (i += 1) {
         if (out[i] == 0x00 and out[i + 1] == 0x0a and out[i + 2] == 0x00 and out[i + 3] == 0x04) {
             out[i + 6] = 0x00;
-            out[i + 7] = @intCast(compat.enumToInt(NamedGroup.secp256r1));
+            out[i + 7] = @intCast(@backingInt(NamedGroup.secp256r1));
             break;
         }
     } else unreachable;
@@ -3306,7 +3306,7 @@ fn clientHelloWithP256KeyShare(
         0x00, 0x33,
         0x00, @intCast(new_ext_len),
         0x00, @intCast(2 + 2 + p256.public_length),
-        0x00, @intCast(compat.enumToInt(NamedGroup.secp256r1)),
+        0x00, @intCast(@backingInt(NamedGroup.secp256r1)),
         0x00, @intCast(p256.public_length),
     };
     @memcpy(out[i + 10 ..][0..p256.public_length], &public_key.data);
@@ -3377,7 +3377,7 @@ fn rewriteSignatureSchemeListForTest(ext_data: []u8, schemes: []const SignatureS
     var i: usize = 2;
     while (i < ext_data.len) : (i += 2) {
         const scheme = schemes[(i - 2) / 2 % schemes.len];
-        memx.writeInt(u16, ext_data[i..][0..2], compat.enumToInt(scheme));
+        memx.writeInt(u16, ext_data[i..][0..2], @backingInt(scheme));
     }
 }
 
@@ -3389,7 +3389,7 @@ fn removeClientHelloExtensionForTest(
     const exts_len = memx.readInt(u16, ch[ext_len_off..][0..2]);
     var pos = ext_len_off + 2;
     const exts_end = pos + exts_len;
-    const target = compat.enumToInt(ext_type);
+    const target = @backingInt(ext_type);
     while (pos + 4 <= exts_end) {
         const et = memx.readInt(u16, ch[pos..][0..2]);
         const el = memx.readInt(u16, ch[pos + 2 ..][0..2]);
@@ -3419,13 +3419,13 @@ fn encodeClientHelloWithSignatureOffersForTest(
     const raw = try encodeClientHelloForTest(out, client_keypair.public_key, null, &.{});
     const sig_algs = @constCast(client_hello.extension(
         raw,
-        compat.enumToInt(extension_type.ExtensionType.signature_algorithms),
+        @backingInt(extension_type.ExtensionType.signature_algorithms),
     ) orelse unreachable);
     rewriteSignatureSchemeListForTest(sig_algs, sig_schemes);
     if (cert_sig_schemes) |cert_schemes| {
         const sig_algs_cert = @constCast(client_hello.extension(
             raw,
-            compat.enumToInt(extension_type.ExtensionType.signature_algorithms_cert),
+            @backingInt(extension_type.ExtensionType.signature_algorithms_cert),
         ) orelse unreachable);
         rewriteSignatureSchemeListForTest(sig_algs_cert, cert_schemes);
         return raw;
@@ -3488,12 +3488,12 @@ fn acceptWithSignatureSchemesForTest(
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     const sig_algs = @constCast(client_hello.extension(
         ch,
-        compat.enumToInt(extension_type.ExtensionType.signature_algorithms),
+        @backingInt(extension_type.ExtensionType.signature_algorithms),
     ) orelse unreachable);
     var i: usize = 2;
     while (i < sig_algs.len) : (i += 2) {
         const scheme = schemes[(i - 2) / 2 % schemes.len];
-        memx.writeInt(u16, sig_algs[i..][0..2], compat.enumToInt(scheme));
+        memx.writeInt(u16, sig_algs[i..][0..2], @backingInt(scheme));
     }
     var record: [1024]u8 = undefined;
     const header: frame.Header = .init(.handshake, @intCast(ch.len));
@@ -3510,7 +3510,7 @@ fn certificateVerifySchemeForTest(record: []const u8, rx: *RecordLayer) !Signatu
     var hr: HandshakeReader = .init(dec.content);
     while (try hr.next()) |msg| {
         if (msg.type != .certificate_verify) continue;
-        return compat.enumFromInt(SignatureScheme, memx.readInt(u16, msg.raw[4..6]));
+        return @fromBackingInt(memx.readInt(u16, msg.raw[4..6]));
     }
     return error.MissingCertificateVerify;
 }
@@ -3528,7 +3528,7 @@ fn patchClientHelloCipherSuites(client_hello_msg: []u8, recognized: ?CipherSuite
     }
     if (recognized) |suite| {
         const entry = suites.len / 4;
-        memx.writeInt(u16, suites[entry * 2 ..][0..2], compat.enumToInt(suite));
+        memx.writeInt(u16, suites[entry * 2 ..][0..2], @backingInt(suite));
     }
 }
 
@@ -4597,7 +4597,7 @@ test "acceptClientHello: bounded PSK identity admission before HelloRetryRequest
         client_keypair,
         &identities,
         0,
-        compat.enumToInt(firstFlightGroupForTest()),
+        @backingInt(firstFlightGroupForTest()),
     );
     _ = try server2.acceptClientHello(ch1_usable, &harness.out);
     try testing.expectEqual(.wait_client_finished, server2.state);
@@ -4720,7 +4720,7 @@ test "acceptClientHello: PSK selection rejects a slack-byte identities vector" {
         client_keypair,
         &.{.{ .identity = "a" }},
         1,
-        compat.enumToInt(firstFlightGroupForTest()),
+        @backingInt(firstFlightGroupForTest()),
     );
     try testing.expectError(
         error.UnexpectedEof,
@@ -7304,7 +7304,7 @@ test "public Finished paths reject trailing and non-Finished handshake messages"
                 .replacement => 0,
             };
             // A complete KeyUpdate is illegal in either position.
-            const update = [_]u8{ compat.enumToInt(HandshakeType.key_update), 0, 0, 1, 0 };
+            const update = [_]u8{ @backingInt(HandshakeType.key_update), 0, 0, 1, 0 };
             @memcpy(plain[offset..][0..update.len], &update);
             var client_tx = try server.rx.clone();
             defer client_tx.deinit();
@@ -7547,7 +7547,7 @@ test "handleRecord: rejects protected ClientHello after connected" {
     var client_tx = try server.rx.clone();
     defer client_tx.deinit();
 
-    const client_hello_type = compat.enumToInt(HandshakeType.client_hello);
+    const client_hello_type = @backingInt(HandshakeType.client_hello);
     const renegotiate = [_]u8{ client_hello_type, 0x00, 0x00, 0x00 };
     var wire_buf: [64]u8 = undefined;
     const wire_rec = try client_tx.encrypt(.handshake, &renegotiate, &wire_buf);
@@ -7590,8 +7590,8 @@ test "handleRecord: rejects client KeyUpdate before Finished" {
     var client_tx = try server.rx.clone();
     defer client_tx.deinit();
     const ku = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_not_requested),
+        @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_not_requested),
     };
     var wire_buf: [64]u8 = undefined;
     const wire_rec = try client_tx.encrypt(.handshake, &ku, &wire_buf);
@@ -7626,8 +7626,8 @@ test "receiveRecord: RX progresses while a server TX record is pending" {
     try testing.expectEqualSlices(u8, "ping", app_event.application_data);
 
     const ku = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_requested),
+        @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_requested),
     };
     const update = try client_tx.encrypt(.handshake, &ku, &peer_out);
     var update_record: [64]u8 = undefined;
@@ -7656,8 +7656,8 @@ test "receiveKtlsRecord: server processes kernel-decrypted records" {
     try testing.expectEqual(rx_before, server.rxKtlsInfo());
 
     var update = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_requested),
+        @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_requested),
     };
     const update_event = try server.receiveKtlsRecord(.handshake, &update);
     try testing.expectEqual(KeyUpdateRequest.update_requested, update_event.key_update);
@@ -7721,8 +7721,8 @@ test "handleRecord: client KeyUpdate(update_requested) ratchets rx and responds"
     defer server_tx_old.deinit();
 
     const ku = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_requested),
+        @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_requested),
     };
     var ku_buf: [64]u8 = undefined;
     const ku_wire = try client_tx.encrypt(.handshake, &ku, &ku_buf);
@@ -7740,8 +7740,8 @@ test "handleRecord: client KeyUpdate(update_requested) ratchets rx and responds"
     const dec = try server_tx_old.decrypt(resp_buf[0..resp.len]);
     try testing.expectEqual(.handshake, dec.content_type);
     try testing.expectEqualSlices(u8, &.{
-        compat.enumToInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_not_requested),
+        @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_not_requested),
     }, dec.content);
     server.completeWrite();
     const rx_ktls_1 = server.rxKtlsInfo();
@@ -7780,8 +7780,8 @@ test "handleRecord: client KeyUpdate(update_not_requested) ratchets rx only" {
     defer client_tx.deinit();
 
     const ku = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_not_requested),
+        @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_not_requested),
     };
     var ku_buf: [64]u8 = undefined;
     const ku_wire = try client_tx.encrypt(.handshake, &ku, &ku_buf);
@@ -7834,8 +7834,8 @@ test "sendKeyUpdate: server-initiated KeyUpdate encrypts under old key then ratc
     const dec = try peer_rx_old.decrypt(rec_buf[0..rec.len]);
     try testing.expectEqual(.handshake, dec.content_type);
     try testing.expectEqualSlices(u8, &.{
-        compat.enumToInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_requested),
+        @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_requested),
     }, dec.content);
     const tx_ktls_1 = server.txKtlsInfo();
     try testing.expect(!mem.eql(
@@ -7873,8 +7873,8 @@ test "handleRecord: self-initiated sendKeyUpdate response surfaces rx only" {
     var peer_tx = try server.rx.clone();
     defer peer_tx.deinit();
     const ku_nr = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_not_requested),
+        @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_not_requested),
     };
     var ku_buf: [64]u8 = undefined;
     const ku_wire = try peer_tx.encrypt(.handshake, &ku_nr, &ku_buf);
@@ -7898,8 +7898,8 @@ test "handleRecord: KeyUpdate not at record boundary is rejected" {
     defer server.deinit();
     var client_tx = try server.rx.clone();
     defer client_tx.deinit();
-    const ku_t = compat.enumToInt(HandshakeType.key_update);
-    const ku_nr = compat.enumToInt(KeyUpdateRequest.update_not_requested);
+    const ku_t = @backingInt(HandshakeType.key_update);
+    const ku_nr = @backingInt(KeyUpdateRequest.update_not_requested);
     const two = [_]u8{
         ku_t, 0x00, 0x00, 0x01, ku_nr,
         ku_t, 0x00, 0x00, 0x01, ku_nr,
@@ -7922,7 +7922,7 @@ test "handleRecord: invalid client KeyUpdate request is rejected" {
     var client_tx = try server.rx.clone();
     defer client_tx.deinit();
 
-    const invalid_ku = [_]u8{ compat.enumToInt(HandshakeType.key_update), 0x00, 0x00, 0x01, 0x02 };
+    const invalid_ku = [_]u8{ @backingInt(HandshakeType.key_update), 0x00, 0x00, 0x01, 0x02 };
     var wire_buf: [64]u8 = undefined;
     const wire_rec = try client_tx.encrypt(.handshake, &invalid_ku, &wire_buf);
     var rx_buf: [64]u8 = undefined;
@@ -8040,8 +8040,8 @@ test "handleRecord: KeyUpdate flood is rejected" {
         var client_tx = try H.makeRecordLayer(.aes_128_gcm_sha256, client_secret);
         defer client_tx.deinit();
         const ku = [_]u8{
-            compat.enumToInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
-            compat.enumToInt(KeyUpdateRequest.update_not_requested),
+            @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+            @backingInt(KeyUpdateRequest.update_not_requested),
         };
         var ku_buf: [64]u8 = undefined;
         const ku_wire = try client_tx.encrypt(.handshake, &ku, &ku_buf);
@@ -8066,8 +8066,8 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
     var i: usize = 0;
     const result = while (i < max_post_handshake_messages + 1) : (i += 1) {
         const ku = [_]u8{
-            compat.enumToInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
-            compat.enumToInt(KeyUpdateRequest.update_not_requested),
+            @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+            @backingInt(KeyUpdateRequest.update_not_requested),
         };
         var ku_buf: [64]u8 = undefined;
         const ku_wire = try peer_tx.encrypt(.handshake, &ku, &ku_buf);
@@ -8179,8 +8179,8 @@ test "extractEstablished: connected events match the handshake engine" {
     // An update_requested KeyUpdate ratchets RX and elicits the same response
     // record under the same old TX key and sequence (§4.6.3).
     const ku = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_requested),
+        @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_requested),
     };
     const ku_wire = try client_tx.encrypt(.handshake, &ku, &wire_buf);
     @memcpy(rx_buf[0..ku_wire.len], ku_wire);
@@ -8285,8 +8285,8 @@ test "extractEstablished: deferred KeyUpdate obligation blocks application write
     // The client's update_requested KeyUpdate is received by the handshake
     // engine before extraction, deferring the response (§4.6.3)…
     const ku = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_requested),
+        @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_requested),
     };
     var wire_buf: [64]u8 = undefined;
     const ku_wire = try client_tx.encrypt(.handshake, &ku, &wire_buf);
@@ -8327,8 +8327,8 @@ test "extractEstablished: KeyUpdate flood cap survives extraction and resets on 
     var wire_buf: [64]u8 = undefined;
     var rx_buf: [64]u8 = undefined;
     const ku = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_not_requested),
+        @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_not_requested),
     };
 
     var i: usize = 0;
@@ -8367,8 +8367,8 @@ test "extractEstablished: KeyUpdate fragment carries across extraction" {
     var rx_buf: [64]u8 = undefined;
 
     const ku = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_requested),
+        @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_requested),
     };
     const part1 = try client_tx.encrypt(.handshake, ku[0..2], &wire_buf);
     @memcpy(rx_buf[0..part1.len], part1);
@@ -8399,8 +8399,8 @@ test "extractEstablished: KeyUpdate record-boundary and fragment rules hold" {
 
     var wire_buf: [64]u8 = undefined;
     var rx_buf: [64]u8 = undefined;
-    const ku_type = compat.enumToInt(HandshakeType.key_update);
-    const ku_requested = compat.enumToInt(KeyUpdateRequest.update_requested);
+    const ku_type = @backingInt(HandshakeType.key_update);
+    const ku_requested = @backingInt(KeyUpdateRequest.update_requested);
 
     // A trailing byte after a complete KeyUpdate in the same record.
     const trailing = [_]u8{ ku_type, 0x00, 0x00, 0x01, ku_requested, 0xff };
@@ -8510,8 +8510,8 @@ test "extractEstablished: SHA-384 suite ratchets and exchanges app data" {
     try testing.expect(session.suite == .sha384);
 
     const ku = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_requested),
+        @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_requested),
     };
     var wire_buf: [64]u8 = undefined;
     var rx_buf: [64]u8 = undefined;
@@ -8706,8 +8706,8 @@ test "fuzz: connected ServerHandshake.handleRecord rejects arbitrary input" {
     defer ku_tx.deinit();
     var ku_buf: [64]u8 = undefined;
     const ku_msg = [_]u8{
-        compat.enumToInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
-        compat.enumToInt(KeyUpdateRequest.update_requested),
+        @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_requested),
     };
     const ku = try ku_tx.encrypt(.handshake, &ku_msg, &ku_buf);
 
@@ -9538,7 +9538,7 @@ test "PSK offer with only psk_ke disables resumption and ticket issuance" {
         record,
         &.{ 0x00, 0x2d, 0x00, 0x02, 0x01, 0x01 },
     ) orelse return error.TestUnexpectedResult;
-    client_out[mode_extension + 5] = compat.enumToInt(client_hello.PskKeyExchangeMode.psk_ke);
+    client_out[mode_extension + 5] = @backingInt(client_hello.PskKeyExchangeMode.psk_ke);
     const ch_msg = record[frame.header_len..];
     const parsed = try client_hello.parse(ch_msg);
     const early = hkdf.HkdfSha256.pskEarlySecret(&psk);
@@ -10222,7 +10222,7 @@ test "0-RTT: accepted early data distinguishes authentication and handshake erro
             .corrupt_tag => try client.sendEarlyData("early payload", &wire_buf),
             .malformed_handshake => try client.early_tx.?.encrypt(
                 .handshake,
-                &.{ compat.enumToInt(HandshakeType.end_of_early_data), 0, 0, 1 },
+                &.{ @backingInt(HandshakeType.end_of_early_data), 0, 0, 1 },
                 &wire_buf,
             ),
         };
@@ -11354,7 +11354,7 @@ test "0-RTT: corrupted record after the skip window aborts" {
     // header declaring 100 body bytes plus the first 10). It deprotects, ends
     // skip mode, and parks in the fragment reassembly buffer.
     const partial = [_]u8{
-        compat.enumToInt(HandshakeType.certificate),
+        @backingInt(HandshakeType.certificate),
         0,
         0,
         100,
@@ -11764,7 +11764,7 @@ test "0-RTT: HRR decline skip rejects malformed application_data records" {
 
     // Zero-length application_data: five header bytes, no payload.
     var zero_len = [_]u8{
-        compat.enumToInt(frame.ContentType.application_data),
+        @backingInt(frame.ContentType.application_data),
         0x03,
         0x03,
         0x00,
@@ -11776,7 +11776,7 @@ test "0-RTT: HRR decline skip rejects malformed application_data records" {
     // content-type byte a valid encrypted record needs.
     const tag_zeros: [aead.tag_len]u8 = @splat(0);
     var tag_only = [_]u8{
-        compat.enumToInt(frame.ContentType.application_data),
+        @backingInt(frame.ContentType.application_data),
         0x03,
         0x03,
         0x00,
@@ -11991,7 +11991,7 @@ test "0-RTT: client rejects server-sent EndOfEarlyData" {
 
     var flight_buf: [512]u8 = undefined;
     @memcpy(flight_buf[0..ee_msg.len], ee_msg);
-    flight_buf[ee_msg.len] = compat.enumToInt(HandshakeType.end_of_early_data);
+    flight_buf[ee_msg.len] = @backingInt(HandshakeType.end_of_early_data);
     flight_buf[ee_msg.len + 1] = 0;
     flight_buf[ee_msg.len + 2] = 0;
     flight_buf[ee_msg.len + 3] = 0;
@@ -12669,7 +12669,7 @@ test "acceptClientHello: rejects ClientHello with no shared group" {
     const client_keypair: x25519.KeyPair = .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
-    const first_group = compat.enumToInt(firstFlightGroupForTest());
+    const first_group = @backingInt(firstFlightGroupForTest());
     var i: usize = 0;
     while (i + 1 < ch.len) : (i += 1) {
         if (memx.readInt(u16, ch_buf[i..][0..2]) == first_group) {
@@ -12850,8 +12850,8 @@ test "handleRecord: unknown alert codes are preserved" {
     try testing.expectError(error.PeerAlert, hs.handleRecord(&unknown, &out));
     try testing.expect(hs.lastPeerAlert() != null);
     const got = hs.lastPeerAlert().?;
-    try testing.expectEqual(@as(u8, 5), compat.enumToInt(got.level));
-    try testing.expectEqual(@as(u8, 0xee), compat.enumToInt(got.description));
+    try testing.expectEqual(@as(u8, 5), @backingInt(got.level));
+    try testing.expectEqual(@as(u8, 0xee), @backingInt(got.description));
 }
 
 // RFC 8446 §6 — a later non-close_notify alert replaces an earlier one;
@@ -12976,7 +12976,7 @@ test "handleRecord: rejects trailing bytes after fragmented ClientHello" {
     _ = try hs.handleRecord(rec1[0 .. frame.header_len + split_at], &out);
 
     const remaining = ch_msg.len - split_at;
-    const trailing = [_]u8{ compat.enumToInt(HandshakeType.finished), 0, 0, 0 };
+    const trailing = [_]u8{ @backingInt(HandshakeType.finished), 0, 0, 0 };
     var rec2: [1024]u8 = undefined;
     const hdr2: frame.Header = .init(.handshake, @intCast(remaining + trailing.len));
     hdr2.write(rec2[0..frame.header_len]);
@@ -13352,8 +13352,8 @@ test "handleRecord: server reassembles 1-byte fragmented KeyUpdate(update_reques
     var server_tx_old = try server.tx.clone();
     defer server_tx_old.deinit();
 
-    const ku_type = compat.enumToInt(HandshakeType.key_update);
-    const ku_req = compat.enumToInt(KeyUpdateRequest.update_requested);
+    const ku_type = @backingInt(HandshakeType.key_update);
+    const ku_req = @backingInt(KeyUpdateRequest.update_requested);
     const ku_parts = [_][]const u8{
         &[_]u8{ku_type},
         &[_]u8{0x00},
@@ -13391,8 +13391,8 @@ test "handleRecord: server reassembles 1-byte fragmented KeyUpdate(update_reques
         const dec = try server_tx_old.decrypt(resp_buf[0..resp.len]);
         try testing.expectEqual(.handshake, dec.content_type);
         try testing.expectEqualSlices(u8, &.{
-            compat.enumToInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
-            compat.enumToInt(KeyUpdateRequest.update_not_requested),
+            @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+            @backingInt(KeyUpdateRequest.update_not_requested),
         }, dec.content);
         server.completeWrite();
     }
@@ -13416,8 +13416,8 @@ test "handleRecord: fragmented KeyUpdate(update_not_requested) works" {
     var client_tx = try server.rx.clone();
     defer client_tx.deinit();
 
-    const ku_type = compat.enumToInt(HandshakeType.key_update);
-    const ku_nr = compat.enumToInt(KeyUpdateRequest.update_not_requested);
+    const ku_type = @backingInt(HandshakeType.key_update);
+    const ku_nr = @backingInt(KeyUpdateRequest.update_not_requested);
     const ku_parts = [_][]const u8{
         &[_]u8{ku_type},
         &[_]u8{0x00},
@@ -13464,7 +13464,7 @@ test "handleRecord: non-KeyUpdate fragment starts are rejected" {
     var client_tx = try server.rx.clone();
     defer client_tx.deinit();
 
-    const bad_type: u8 = compat.enumToInt(HandshakeType.finished);
+    const bad_type: u8 = @backingInt(HandshakeType.finished);
     var wire_buf: [64]u8 = undefined;
     const wire = try client_tx.encrypt(.handshake, &[_]u8{bad_type}, &wire_buf);
 
@@ -13482,8 +13482,8 @@ test "handleRecord: KeyUpdate with trailing record bytes is rejected before ratc
     var client_tx = try server.rx.clone();
     defer client_tx.deinit();
 
-    const ku_type = compat.enumToInt(HandshakeType.key_update);
-    const ku_nr = compat.enumToInt(KeyUpdateRequest.update_not_requested);
+    const ku_type = @backingInt(HandshakeType.key_update);
+    const ku_nr = @backingInt(KeyUpdateRequest.update_not_requested);
     const bad = [_]u8{ ku_type, 0x00, 0x00, 0x01, ku_nr, 0xff };
 
     var wire_buf: [128]u8 = undefined;
@@ -13511,7 +13511,7 @@ test "handleRecord: app-data interleaving during KeyUpdate reassembly is rejecte
     var client_tx = try server.rx.clone();
     defer client_tx.deinit();
 
-    const ku_type = compat.enumToInt(HandshakeType.key_update);
+    const ku_type = @backingInt(HandshakeType.key_update);
     var wire_buf: [64]u8 = undefined;
     const wire = try client_tx.encrypt(.handshake, &[_]u8{ku_type}, &wire_buf);
     var out: [256]u8 = undefined;
@@ -13537,7 +13537,7 @@ test "receiveApplicationData: app-data interleaving during KeyUpdate reassembly 
     var client_tx = try server.rx.clone();
     defer client_tx.deinit();
 
-    const ku_type = compat.enumToInt(HandshakeType.key_update);
+    const ku_type = @backingInt(HandshakeType.key_update);
     var wire_buf: [64]u8 = undefined;
     const wire = try client_tx.encrypt(.handshake, &[_]u8{ku_type}, &wire_buf);
     var out: [256]u8 = undefined;
@@ -13557,7 +13557,7 @@ test "handleRecord: alert interleaving during KeyUpdate reassembly is rejected" 
     var client_tx = try server.rx.clone();
     defer client_tx.deinit();
 
-    const ku_type = compat.enumToInt(HandshakeType.key_update);
+    const ku_type = @backingInt(HandshakeType.key_update);
     var wire_buf: [64]u8 = undefined;
     const wire = try client_tx.encrypt(.handshake, &[_]u8{ku_type}, &wire_buf);
     var out: [256]u8 = undefined;
@@ -13617,7 +13617,7 @@ test "handleRecord: zero-length handshake during KeyUpdate reassembly is rejecte
     var client_tx = try server.rx.clone();
     defer client_tx.deinit();
 
-    const ku_type = compat.enumToInt(HandshakeType.key_update);
+    const ku_type = @backingInt(HandshakeType.key_update);
     var wire_buf: [64]u8 = undefined;
     const wire = try client_tx.encrypt(.handshake, &[_]u8{ku_type}, &wire_buf);
     var out: [256]u8 = undefined;

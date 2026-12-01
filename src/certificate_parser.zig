@@ -13,7 +13,6 @@
 
 const std = @import("std");
 const stdx = @import("stdx");
-const compat = @import("compat.zig");
 const Io = std.Io;
 const crypto = std.crypto;
 const mem = std.mem;
@@ -375,10 +374,7 @@ pub const SanIterator = struct {
             self.index = name.slice.end;
             if (name.identifier.class != .context_specific) continue;
             return .{
-                .kind = compat.enumFromInt(
-                    GeneralNameTag,
-                    compat.enumToInt(name.identifier.tag),
-                ),
+                .kind = @fromBackingInt(@backingInt(name.identifier.tag)),
                 .value = self.bytes[name.slice.start..name.slice.end],
             };
         }
@@ -392,7 +388,7 @@ pub const SanIterator = struct {
 /// IA5String and the rest reach the same fields from older profiles.
 fn directoryStringEncoding(identifier: der.Identifier) DirectoryString.Encoding {
     if (identifier.class != .universal) return .unrecognized;
-    return switch (compat.enumToInt(identifier.tag)) {
+    return switch (@backingInt(identifier.tag)) {
         12 => .utf8_string,
         18 => .numeric_string,
         19 => .printable_string,
@@ -716,7 +712,7 @@ pub const Parsed = struct {
             const field = try der.Element.parse(extension, field_i);
             field_i = field.slice.end;
             if (field.identifier.class != .context_specific) return error.CertificateFieldHasWrongDataType;
-            switch (compat.enumToInt(field.identifier.tag)) {
+            switch (@backingInt(field.identifier.tag)) {
                 0, 1 => {},
                 else => return error.CertificateFieldHasWrongDataType,
             }
@@ -750,7 +746,7 @@ pub const Parsed = struct {
             field_i = field.slice.end;
             if (field.identifier.class != .context_specific) return error.CertificateFieldHasWrongDataType;
 
-            switch (compat.enumToInt(field.identifier.tag)) {
+            switch (@backingInt(field.identifier.tag)) {
                 0 => try ca.checkNameConstraintSubtrees(extension, field, name, .permitted, &state),
                 1 => try ca.checkNameConstraintSubtrees(extension, field, name, .excluded, &state),
                 else => return error.CertificateFieldHasWrongDataType,
@@ -814,7 +810,7 @@ pub const Parsed = struct {
             option_i = option.slice.end;
             if (option.identifier.class != .context_specific)
                 return error.CertificateFieldHasWrongDataType;
-            switch (compat.enumToInt(option.identifier.tag)) {
+            switch (@backingInt(option.identifier.tag)) {
                 0 => if (!baseDistanceIsZero(extension[option.slice.start..option.slice.end]))
                     return error.CertificateNameConstraintUnsupported,
                 1 => return error.CertificateNameConstraintUnsupported,
@@ -826,7 +822,7 @@ pub const Parsed = struct {
 
     fn supportedGeneralName(bytes: []const u8, elem: der.Element) NameConstraintError!?NameConstraintName {
         if (elem.identifier.class != .context_specific) return error.CertificateFieldHasWrongDataType;
-        const tag: GeneralNameTag = compat.enumFromInt(GeneralNameTag, compat.enumToInt(elem.identifier.tag));
+        const tag: GeneralNameTag = @fromBackingInt(@backingInt(elem.identifier.tag));
         return switch (tag) {
             .rfc822Name,
             .dNSName,
@@ -1123,7 +1119,7 @@ pub const Parsed = struct {
             name_i = general_name.slice.end;
             if (general_name.identifier.class != .context_specific) continue;
             const value = subject_alt_name[general_name.slice.start..general_name.slice.end];
-            switch (compat.enumFromInt(GeneralNameTag, compat.enumToInt(general_name.identifier.tag))) {
+            switch (@as(GeneralNameTag, @fromBackingInt(@backingInt(general_name.identifier.tag)))) {
                 .dNSName => switch (reference) {
                     .dns => |dns_name| if (checkHostName(dns_name, value)) return,
                     .ip4, .ip6 => {},
@@ -2876,7 +2872,7 @@ const Date = struct {
             while (month < date.month) : (month += 1) {
                 const days: u64 = std.time.epoch.getDaysInMonth(
                     date.year,
-                    compat.enumFromInt(std.time.epoch.Month, month),
+                    @fromBackingInt(month),
                 );
                 sec += days * std.time.epoch.secs_per_day;
             }
@@ -3054,7 +3050,7 @@ fn parseRsaPssParameters(
         pos = field.slice.end;
         if (field.identifier.class != .context_specific or field.identifier.pc != .constructed)
             return error.CertificateFieldHasWrongDataType;
-        const tag: u8 = compat.enumToInt(field.identifier.tag);
+        const tag: u8 = @backingInt(field.identifier.tag);
         if (last_tag) |prev| {
             if (tag <= prev) return error.CertificateFieldHasWrongDataType;
         }

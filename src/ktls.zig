@@ -29,7 +29,6 @@
 //!   - include/uapi/linux/tls.h
 //!   - RFC 8446 §5.3 (per-record nonce / IV split), §7.1 (traffic key derivation)
 const std = @import("std");
-const compat = @import("compat.zig");
 const testing = std.testing;
 const assert = std.debug.assert;
 const linux = std.os.linux;
@@ -140,7 +139,7 @@ pub const PackError = error{CipherMismatch};
 pub fn packAesGcm128(info: KtlsInfo) PackError!Tls12CryptoInfoAesGcm128 {
     if (info.cipher_type != .aes_gcm_128) return error.CipherMismatch;
     return .{
-        .info = .{ .version = info.version, .cipher_type = compat.enumToInt(info.cipher_type) },
+        .info = .{ .version = info.version, .cipher_type = @backingInt(info.cipher_type) },
         .iv = info.iv[0..8].*,
         .key = info.key[0..16].*,
         .salt = info.salt[0..4].*,
@@ -152,7 +151,7 @@ pub fn packAesGcm128(info: KtlsInfo) PackError!Tls12CryptoInfoAesGcm128 {
 pub fn packAesGcm256(info: KtlsInfo) PackError!Tls12CryptoInfoAesGcm256 {
     if (info.cipher_type != .aes_gcm_256) return error.CipherMismatch;
     return .{
-        .info = .{ .version = info.version, .cipher_type = compat.enumToInt(info.cipher_type) },
+        .info = .{ .version = info.version, .cipher_type = @backingInt(info.cipher_type) },
         .iv = info.iv[0..8].*,
         .key = info.key[0..32].*,
         .salt = info.salt[0..4].*,
@@ -165,7 +164,7 @@ pub fn packAesGcm256(info: KtlsInfo) PackError!Tls12CryptoInfoAesGcm256 {
 pub fn packChaCha20Poly1305(info: KtlsInfo) PackError!Tls12CryptoInfoChaCha20Poly1305 {
     if (info.cipher_type != .chacha20_poly1305) return error.CipherMismatch;
     return .{
-        .info = .{ .version = info.version, .cipher_type = compat.enumToInt(info.cipher_type) },
+        .info = .{ .version = info.version, .cipher_type = @backingInt(info.cipher_type) },
         .iv = info.iv[0..12].*,
         .key = info.key[0..32].*,
         .rec_seq = info.rec_seq,
@@ -254,7 +253,7 @@ pub fn installCryptoInfo(
 fn syscallErrno(rc: usize) linux.E {
     const signed: isize = @bitCast(rc);
     const int = if (signed > -4096 and signed < 0) -signed else 0;
-    return compat.enumFromInt(linux.E, int);
+    return @fromBackingInt(@as(@typeInfo(linux.E).@"enum".tag_type, @intCast(int)));
 }
 
 /// Compress a kTLS setsockopt errno onto the install outcome. Total by
@@ -372,14 +371,14 @@ pub fn parseRecordType(control: []const u8, flags: u32) ParseError!?RecordType {
 // include/uapi/linux/tls.h — kernel UAPI cipher_type values match the tls
 // KtlsCipherType enum integers.
 test "kernel cipher_type values match KtlsCipherType" {
-    try testing.expectEqual(@as(u16, 51), compat.enumToInt(KtlsCipherType.aes_gcm_128));
-    try testing.expectEqual(@as(u16, 52), compat.enumToInt(KtlsCipherType.aes_gcm_256));
-    try testing.expectEqual(@as(u16, 54), compat.enumToInt(KtlsCipherType.chacha20_poly1305));
-    try testing.expectEqual(TLS_CIPHER_AES_GCM_128, compat.enumToInt(KtlsCipherType.aes_gcm_128));
-    try testing.expectEqual(TLS_CIPHER_AES_GCM_256, compat.enumToInt(KtlsCipherType.aes_gcm_256));
+    try testing.expectEqual(@as(u16, 51), @backingInt(KtlsCipherType.aes_gcm_128));
+    try testing.expectEqual(@as(u16, 52), @backingInt(KtlsCipherType.aes_gcm_256));
+    try testing.expectEqual(@as(u16, 54), @backingInt(KtlsCipherType.chacha20_poly1305));
+    try testing.expectEqual(TLS_CIPHER_AES_GCM_128, @backingInt(KtlsCipherType.aes_gcm_128));
+    try testing.expectEqual(TLS_CIPHER_AES_GCM_256, @backingInt(KtlsCipherType.aes_gcm_256));
     try testing.expectEqual(
         TLS_CIPHER_CHACHA20_POLY1305,
-        compat.enumToInt(KtlsCipherType.chacha20_poly1305),
+        @backingInt(KtlsCipherType.chacha20_poly1305),
     );
 }
 

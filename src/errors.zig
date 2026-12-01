@@ -15,7 +15,6 @@
 //! failed. Integrations project errors through `classify` and alerts through
 //! `alert.alertForError`.
 const std = @import("std");
-const compat = @import("compat.zig");
 const testing = std.testing;
 
 const alert = @import("alert.zig");
@@ -296,9 +295,11 @@ test "classify: remaining buckets" {
 // told a peer its legal 0-RTT handshake was a protocol violation.
 test "every handshake error maps to an alert that matches the fault" {
     @setEvalBranchQuota(200_000);
-    const member_names = comptime compat.errorNames(HandshakeError);
-    if (member_names.len == 0)
+    const member_names = comptime @typeInfo(HandshakeError).error_set.error_names orelse
         @compileError("HandshakeError must be a closed error set");
+    // A closed but memberless set would make the loop below vacuous.
+    if (member_names.len == 0)
+        @compileError("HandshakeError must not be empty");
     inline for (member_names) |member| {
         const err = @field(HandshakeError, member);
         const class = classify(err);
