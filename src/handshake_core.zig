@@ -397,7 +397,7 @@ pub const Client = struct {
     pub fn start(self: *Client, client_hello_msg: []const u8) Error!void {
         if (self.state != .start) return error.UnexpectedMessage;
         try level.check(.client_hello, .plaintext);
-        if (client_hello.parse(client_hello_msg)) |ch| {
+        if (client_hello.parse(client_hello_msg, .{})) |ch| {
             self.offered_cert_signature_schemes.capture(ch.certificateSignatureSchemes());
         } else |_| {
             self.offered_cert_signature_schemes.captureSchemes(
@@ -615,18 +615,17 @@ pub const Client = struct {
         var share_buffer: [hybrid_kex.max_client_share_len]u8 = undefined;
         const share = try self.prepareHybrid(&keypairs, &share_buffer);
         self.keypairs = keypairs;
-        const ch = try client_hello.encodeWithHybridGroupsAndExtensions(
-            out,
-            random,
-            keypairs.x25519.public_key,
-            keypairs.p256.public_key,
-            if (keypairs.p384) |k| k.public_key else null,
-            host,
-            alpn,
-            self.hybrid.supported_groups,
-            share,
-            extras,
-        );
+        const ch = try client_hello.encode(out, .{
+            .random = random,
+            .public_key = keypairs.x25519.public_key,
+            .public_key_p256 = keypairs.p256.public_key,
+            .public_key_p384 = if (keypairs.p384) |k| k.public_key else null,
+            .server_name = host,
+            .alpn_protocols = alpn,
+            .hybrid_groups = self.hybrid.supported_groups,
+            .hybrid_share = share,
+            .extra_extensions = extras,
+        });
         try self.start(ch);
         return ch;
     }
@@ -669,26 +668,24 @@ pub const Client = struct {
         var share_buffer: [hybrid_kex.max_client_share_len]u8 = undefined;
         const share = try self.prepareHybrid(&keypairs, &share_buffer);
         self.keypairs = keypairs;
-        const result = try client_hello.encodeWithPskAndHybridGroups(
-            out,
-            random,
-            keypairs.x25519.public_key,
-            keypairs.p256.public_key,
-            if (keypairs.p384) |k| k.public_key else null,
-            host,
-            alpn,
-            self.hybrid.supported_groups,
-            share,
-            .psk_dhe_ke,
-            identity,
-            obfuscated_ticket_age,
-            switch (suite) {
+        const result = try client_hello.encodeWithPsk(out, .{
+            .random = random,
+            .public_key = keypairs.x25519.public_key,
+            .public_key_p256 = keypairs.p256.public_key,
+            .public_key_p384 = if (keypairs.p384) |k| k.public_key else null,
+            .server_name = host,
+            .alpn_protocols = alpn,
+            .hybrid_groups = self.hybrid.supported_groups,
+            .hybrid_share = share,
+        }, .{
+            .mode = .psk_dhe_ke,
+            .identity = identity,
+            .obfuscated_ticket_age = obfuscated_ticket_age,
+            .binder_len = switch (suite) {
                 .aes_256_gcm_sha384 => 48,
                 else => 32,
             },
-            false,
-            &.{},
-        );
+        });
         const msg = result.msg;
 
         // The binder covers the message truncated before the binders vector,
@@ -787,17 +784,13 @@ pub const Client = struct {
         out: []u8,
     ) Error![]const u8 {
         if (self.state != .wait_client_hello2) return error.UnexpectedMessage;
-        const ch2 = try client_hello.encodeRetryAfterHrr(
-            out,
-            random,
-            keypairs.x25519.public_key,
-            keypairs.p256.public_key,
-            if (keypairs.p384) |k| k.public_key else null,
-            group,
-            null,
-            null,
-            &.{},
-        );
+        const ch2 = (try client_hello.encodeRetry(out, .{
+            .random = random,
+            .x25519_public_key = keypairs.x25519.public_key,
+            .p256_public_key = keypairs.p256.public_key,
+            .p384_public_key = if (keypairs.p384) |k| k.public_key else null,
+            .selected_group = group,
+        })).msg;
         self.suite.update(ch2);
         try self.queue.push(.{ .message = .{ .level = .plaintext, .bytes = ch2 } });
         self.state = .wait_server_hello;
@@ -1504,7 +1497,7 @@ pub const Server = struct {
         self.extension_sink.len = 0;
         self.offered_signature_schemes.clear();
         self.offered_cert_signature_schemes.clear();
-        const parsed = client_hello.parseWithExtensions(client_hello_msg, .{
+        const parsed = client_hello.parse(client_hello_msg, .{
             .allowed_extensions = self.allowed_extensions,
             .received = &self.extension_sink,
         }) catch |err| switch (err) {
@@ -2534,7 +2527,7 @@ test "client hybrid: the core retains the KEM key and decapsulates the server sh
     );
     try testing.expect(client.kem_key != null);
 
-    const parsed = try client_hello.parse(ch);
+    const parsed = try client_hello.parse(ch, .{});
     try testing.expectEqual(@as(usize, 1), parsed.hybrid_key_shares.len);
     const client_share = parsed.hybrid_key_shares.constSlice()[0];
     try testing.expectEqual(@as(kex.NamedGroup, .x25519_mlkem768), client_share.group);
@@ -4109,18 +4102,11 @@ test "hrr: both roles reset the transcript to message_hash(ClientHello1) || HRR"
     defer client.deinit();
 
     var ch1_buf: [1024]u8 = undefined;
-    const ch1 = try client_hello.encodeWithHybridGroupsAndExtensions(
-        &ch1_buf,
-        .zero,
-        client_keypairs.x25519.public_key,
-        client_keypairs.p256.public_key,
-        null,
-        null,
-        &.{},
-        &.{},
-        null,
-        &.{},
-    );
+    const ch1 = try client_hello.encode(&ch1_buf, .{
+        .random = .zero,
+        .public_key = client_keypairs.x25519.public_key,
+        .public_key_p256 = client_keypairs.p256.public_key,
+    });
     try client.start(ch1);
     _ = client.next().?;
 
@@ -4321,7 +4307,7 @@ test "startEncoded: the core encodes what it then absorbs" {
     const out = client.next().?;
     try testing.expectEqual(level.Level.plaintext, out.message.level);
     try testing.expectEqualSlices(u8, ch, out.message.bytes);
-    _ = try client_hello.parse(ch);
+    _ = try client_hello.parse(ch, .{});
 }
 
 // Tickets, core to core: the server issues one after the handshake, the client

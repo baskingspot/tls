@@ -43,13 +43,11 @@ pub fn main(init: std.process.Init) !void {
     });
 
     var ch_buf: [512]u8 = undefined;
-    const client_hello = try tls.client_hello.encode(
-        &ch_buf,
-        random,
-        kp.public_key,
-        "server",
-        &.{},
-    );
+    const client_hello = try tls.client_hello.encode(&ch_buf, .{
+        .random = random,
+        .public_key = kp.public_key,
+        .server_name = "server",
+    });
     try stdout.print("ClientHello: {} bytes\n", .{client_hello.len});
 
     // ── ServerHello ────────────────────────

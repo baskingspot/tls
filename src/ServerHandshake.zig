@@ -446,10 +446,31 @@ fn encodeClientHelloForTest(
     server_name: ?[]const u8,
     alpn: root.AlpnProtocols,
 ) ![]u8 {
+    return client_hello.encode(buf, try clientHelloParamsForTest(key, server_name, alpn));
+}
+
+/// Params for `encodeClientHelloForTest`: whichever group this build
+/// advertises carries the first flight.
+fn clientHelloParamsForTest(
+    key: x25519.PublicKey,
+    server_name: ?[]const u8,
+    alpn: root.AlpnProtocols,
+) !client_hello.EncodeParams {
     if (comptime root.capabilities.supportsGroup(.client, .x25519))
-        return client_hello.encode(buf, .zero, key, server_name, alpn);
+        return .{
+            .random = .zero,
+            .public_key = key,
+            .server_name = server_name,
+            .alpn_protocols = alpn,
+        };
     const p256_key = try testP256KeyPair();
-    return client_hello.encodeWithP256(buf, .zero, key, p256_key.public_key, server_name, alpn);
+    return .{
+        .random = .zero,
+        .public_key = key,
+        .public_key_p256 = p256_key.public_key,
+        .server_name = server_name,
+        .alpn_protocols = alpn,
+    };
 }
 
 fn encodeClientHelloWithPskForTest(
@@ -467,20 +488,20 @@ fn encodeClientHelloWithPskForTest(
         null
     else
         (try testP256KeyPair()).public_key;
-    return client_hello.encodeWithPsk(
-        buf,
-        .zero,
-        key,
-        p256_key,
-        null,
-        server_name,
-        alpn,
-        psk_mode,
-        identity,
-        obfuscated_ticket_age,
-        binder_len,
-        offer_early_data,
-    );
+    const params: client_hello.EncodeParams = .{
+        .random = .zero,
+        .public_key = key,
+        .public_key_p256 = p256_key,
+        .server_name = server_name,
+        .alpn_protocols = alpn,
+    };
+    return client_hello.encodeWithPsk(buf, params, .{
+        .mode = psk_mode,
+        .identity = identity,
+        .obfuscated_ticket_age = obfuscated_ticket_age,
+        .binder_len = binder_len,
+        .early_data = if (offer_early_data) .offer else .none,
+    });
 }
 
 /// These tests rewrite an X25519 first flight or hand-build the default
@@ -1419,7 +1440,7 @@ fn processClientHelloMessage(
         self.early_data_skip_bytes = 0;
     }
     try self.validateHybridGroups();
-    const ch = try client_hello.parse(ch_msg);
+    const ch = try client_hello.parse(ch_msg, .{});
     self.offered_signature_schemes.capture(ch.signature_schemes);
     self.offered_cert_signature_schemes.capture(ch.certificateSignatureSchemes());
 
@@ -3865,17 +3886,16 @@ test "acceptClientHello: negotiates secp384r1 key share" {
     const server_p384 = try p384.KeyPair.generateDeterministic(.init(test_p384_seed_b));
 
     var p384_ch_buf: [768]u8 = undefined;
-    const p384_ch = try client_hello.encodeRetryAfterHrr(
-        &p384_ch_buf,
-        .zero,
-        client_x25519.public_key,
-        client_p256.public_key,
-        client_p384.public_key,
-        .secp384r1,
-        null,
-        null,
-        &.{},
-    );
+    const p384_ch = (try client_hello.encodeRetry(&p384_ch_buf, .{
+        .random = .zero,
+        .x25519_public_key = client_x25519.public_key,
+        .p256_public_key = client_p256.public_key,
+        .p384_public_key = client_p384.public_key,
+        .selected_group = .secp384r1,
+        .cookie = null,
+        .server_name = null,
+        .alpn_protocols = &.{},
+    })).msg;
     var record: [1024]u8 = undefined;
     const header: frame.Header = .init(.handshake, @intCast(p384_ch.len));
     header.write(record[0..frame.header_len]);
@@ -4239,7 +4259,7 @@ fn clientHelloWithPskIdentities(
     offers: []const TestPskOffer,
     identities_slack: usize,
 ) (error{ BufferTooShort, NoPskExtension } || client_hello.ParseError)!MultiPskClientHello {
-    const parsed = try client_hello.parse(base);
+    const parsed = try client_hello.parse(base, .{});
     const psk_ext = parsed.psk_ext orelse return error.NoPskExtension;
     // psk_ext points at ext_data; the 4-byte extension header precedes it.
     const ext_start = (@intFromPtr(psk_ext.ptr) - @intFromPtr(base.ptr)) - 4;
@@ -4737,17 +4757,16 @@ test "acceptClientHello: rejects ClientHello2 that ignores HRR selected group" {
     const client_p384 = try p384.KeyPair.generateDeterministic(.init(test_p384_seed_a));
     const first_group = firstFlightGroupForTest();
     var ch1_buf: [768]u8 = undefined;
-    const ch1 = try client_hello.encodeRetryAfterHrr(
-        &ch1_buf,
-        .zero,
-        client_keypair.public_key,
-        client_p256.public_key,
-        client_p384.public_key,
-        first_group,
-        null,
-        null,
-        &.{},
-    );
+    const ch1 = (try client_hello.encodeRetry(&ch1_buf, .{
+        .random = .zero,
+        .x25519_public_key = client_keypair.public_key,
+        .p256_public_key = client_p256.public_key,
+        .p384_public_key = client_p384.public_key,
+        .selected_group = first_group,
+        .cookie = null,
+        .server_name = null,
+        .alpn_protocols = &.{},
+    })).msg;
     patchClientHelloKeyShareGroup(ch1, 0x6a6a);
     var ch1_record: [1024]u8 = undefined;
     const ch1_header: frame.Header = .init(.handshake, @intCast(ch1.len));
@@ -4761,17 +4780,16 @@ test "acceptClientHello: rejects ClientHello2 that ignores HRR selected group" {
 
     const wrong_group: NamedGroup = if (first_group == .x25519) .secp256r1 else .secp384r1;
     var ch2_buf: [768]u8 = undefined;
-    const ch2 = try client_hello.encodeRetryAfterHrr(
-        &ch2_buf,
-        .zero,
-        client_keypair.public_key,
-        client_p256.public_key,
-        client_p384.public_key,
-        wrong_group,
-        null,
-        null,
-        &.{},
-    );
+    const ch2 = (try client_hello.encodeRetry(&ch2_buf, .{
+        .random = .zero,
+        .x25519_public_key = client_keypair.public_key,
+        .p256_public_key = client_p256.public_key,
+        .p384_public_key = client_p384.public_key,
+        .selected_group = wrong_group,
+        .cookie = null,
+        .server_name = null,
+        .alpn_protocols = &.{},
+    })).msg;
     var ch2_record: [1024]u8 = undefined;
     const ch2_header: frame.Header = .init(.handshake, @intCast(ch2.len));
     ch2_header.write(ch2_record[0..frame.header_len]);
@@ -4790,17 +4808,16 @@ test "acceptClientHello: rejects ClientHello2 with extra key share" {
     const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
     const client_p384 = try p384.KeyPair.generateDeterministic(.init(test_p384_seed_a));
     var ch1_buf: [768]u8 = undefined;
-    const ch1 = try client_hello.encodeRetryAfterHrr(
-        &ch1_buf,
-        .zero,
-        client_keypair.public_key,
-        client_p256.public_key,
-        client_p384.public_key,
-        firstFlightGroupForTest(),
-        null,
-        null,
-        &.{},
-    );
+    const ch1 = (try client_hello.encodeRetry(&ch1_buf, .{
+        .random = .zero,
+        .x25519_public_key = client_keypair.public_key,
+        .p256_public_key = client_p256.public_key,
+        .p384_public_key = client_p384.public_key,
+        .selected_group = firstFlightGroupForTest(),
+        .cookie = null,
+        .server_name = null,
+        .alpn_protocols = &.{},
+    })).msg;
     patchClientHelloKeyShareGroup(ch1, 0x6a6a);
     var ch1_record: [1024]u8 = undefined;
     const ch1_header: frame.Header = .init(.handshake, @intCast(ch1.len));
@@ -4813,15 +4830,14 @@ test "acceptClientHello: rejects ClientHello2 with extra key share" {
     _ = try server.acceptClientHello(ch1_record[0 .. frame.header_len + ch1.len], &out);
 
     var ch2_buf: [1024]u8 = undefined;
-    const ch2 = try client_hello.encodeWithP256P384(
-        &ch2_buf,
-        .zero,
-        client_keypair.public_key,
-        client_p256.public_key,
-        client_p384.public_key,
-        null,
-        &.{},
-    );
+    const ch2 = try client_hello.encode(&ch2_buf, .{
+        .random = .zero,
+        .public_key = client_keypair.public_key,
+        .public_key_p256 = client_p256.public_key,
+        .public_key_p384 = client_p384.public_key,
+        .server_name = null,
+        .alpn_protocols = &.{},
+    });
     var ch2_record: [1536]u8 = undefined;
     const ch2_header: frame.Header = .init(.handshake, @intCast(ch2.len));
     ch2_header.write(ch2_record[0..frame.header_len]);
@@ -9305,7 +9321,7 @@ test "selectPsk: verifies the binder for a matching PSK identity" {
     var out: [1024]u8 = undefined;
     const record = try client.startWithPsk(&ticket, &out, false);
     const ch_msg = record[frame.header_len..];
-    const parsed = try client_hello.parse(ch_msg);
+    const parsed = try client_hello.parse(ch_msg, .{});
 
     const Lookup = struct {
         const Self = @This();
@@ -9343,7 +9359,7 @@ test "selectPsk: rejects a PSK binder that does not verify" {
     var out: [1024]u8 = undefined;
     const record = try client.startWithPsk(&ticket, &out, false);
     const ch_msg = record[frame.header_len..];
-    const parsed = try client_hello.parse(ch_msg);
+    const parsed = try client_hello.parse(ch_msg, .{});
 
     const right_psk = blk: {
         const rm: hkdf.HkdfSha256.Prk = .init(.{
@@ -9412,7 +9428,7 @@ test "selectPsk: a bad first binder aborts before a later valid identity" {
     };
     var table: RetryPskTable = .{ .entries = &entries };
     const lookup: PskLookup = .{ .context = &table, .lookup = RetryPskTable.lookup };
-    const parsed = try client_hello.parse(multi.msg);
+    const parsed = try client_hello.parse(multi.msg, .{});
     try testing.expectError(
         error.InvalidPskBinder,
         selectPsk(parsed, multi.msg, lookup, .aes_128_gcm_sha256),
@@ -9450,7 +9466,7 @@ test "selectPsk: oversized binders_len does not overflow" {
     var ch_msg: [1024]u8 = undefined;
     @memcpy(ch_msg[0 .. record.len - frame.header_len], record[frame.header_len..]);
     const ch_body = ch_msg[0 .. record.len - frame.header_len];
-    const parsed = try client_hello.parse(ch_body);
+    const parsed = try client_hello.parse(ch_body, .{});
 
     // Overwrite the binders_len field (2 bytes at binders_offset) with 0xFFFF.
     ch_body[parsed.binders_offset] = 0xff;
@@ -9541,7 +9557,7 @@ test "PSK offer with only psk_ke disables resumption and ticket issuance" {
     ) orelse return error.TestUnexpectedResult;
     client_out[mode_extension + 5] = @backingInt(client_hello.PskKeyExchangeMode.psk_ke);
     const ch_msg = record[frame.header_len..];
-    const parsed = try client_hello.parse(ch_msg);
+    const parsed = try client_hello.parse(ch_msg, .{});
     const early = hkdf.HkdfSha256.pskEarlySecret(&psk);
     const binder_key = hkdf.HkdfSha256.resumptionBinderKey(early);
     const fin_key = hkdf.HkdfSha256.finishedKey(.{ .data = binder_key.data });
@@ -9862,7 +9878,7 @@ fn expectInMemoryPskResumption(
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&ticket, &client_out, false);
     client.completeWrite();
-    const parsed_ch1 = try client_hello.parse(ch_record[frame.header_len..]);
+    const parsed_ch1 = try client_hello.parse(ch_record[frame.header_len..], .{});
     const offered_ticket_age = try firstObfuscatedTicketAge(parsed_ch1);
     try testing.expectEqual(ticket.ticket_age_add, offered_ticket_age);
 
@@ -9917,7 +9933,7 @@ fn expectInMemoryPskResumption(
                 else => return error.UnexpectedEvent,
             };
             client.completeWrite();
-            const parsed_ch2 = try client_hello.parse(ch2_record[frame.header_len..]);
+            const parsed_ch2 = try client_hello.parse(ch2_record[frame.header_len..], .{});
             try testing.expect(parsed_ch2.psk_ext != null);
             try testing.expectEqual(offered_ticket_age, try firstObfuscatedTicketAge(parsed_ch2));
             try testing.expect(!parsed_ch2.offered_early_data);
@@ -10833,7 +10849,7 @@ fn chWithPrependedPskIdentity(
     dummy_identity: []const u8,
     psk: []const u8,
 ) ![]const u8 {
-    const parsed = try client_hello.parse(ch_msg);
+    const parsed = try client_hello.parse(ch_msg, .{});
     const psk_ext = parsed.psk_ext.?;
     var iter = try client_hello.PskOfferIter.init(psk_ext);
     const real = (try iter.next()).?;
@@ -10878,7 +10894,7 @@ fn chWithPrependedPskIdentity(
     memx.writeInt(u16, out[pos..][0..2], @intCast(old_ext_list_len + new_len - ch_msg.len));
 
     // Recompute the real binder over the modified truncated ClientHello.
-    const rebuilt = try client_hello.parse(out[0..new_len]);
+    const rebuilt = try client_hello.parse(out[0..new_len], .{});
     const H = hkdf.HkdfSha256;
     const early = H.pskEarlySecret(psk);
     const binder_key = H.resumptionBinderKey(early);
@@ -11486,7 +11502,7 @@ test "0-RTT: HRR decline skips in-flight early data and the retry handshake comp
     };
     client.completeWrite();
     try testing.expect(client.early_tx == null);
-    const parsed_ch2 = try client_hello.parse(ch2_record[frame.header_len..]);
+    const parsed_ch2 = try client_hello.parse(ch2_record[frame.header_len..], .{});
     try testing.expect(!parsed_ch2.offered_early_data);
 
     // ClientHello2 is accepted: the PSK is re-selected over the retry
@@ -11861,7 +11877,7 @@ test "0-RTT: HRR skip window closes at ClientHello2" {
         else => return error.UnexpectedEvent,
     };
     client.completeWrite();
-    const parsed_ch2 = try client_hello.parse(ch2_record[frame.header_len..]);
+    const parsed_ch2 = try client_hello.parse(ch2_record[frame.header_len..], .{});
     try testing.expect(!parsed_ch2.offered_early_data);
 
     // ClientHello2 closes the window and resets the accounting.
@@ -12332,7 +12348,8 @@ test "RFC 10024 hybrid group matrix negotiates through HRR" {
         const ch1_record = try client.start(&client_out);
         client.completeWrite();
         const ch1_header = try frame.parseHeader(ch1_record);
-        const ch1 = try client_hello.parse(ch1_record[frame.header_len..][0..ch1_header.length()]);
+        const ch1_body = ch1_record[frame.header_len..][0..ch1_header.length()];
+        const ch1 = try client_hello.parse(ch1_body, .{});
         try testing.expect(ch1.public_key != null and ch1.public_key_p256 != null);
 
         var config: Config = .{
@@ -12365,6 +12382,7 @@ test "RFC 10024 hybrid group matrix negotiates through HRR" {
         const ch2_header = try frame.parseHeader(ch2_record);
         const ch2 = try client_hello.parse(
             ch2_record[frame.header_len..][0..ch2_header.length()],
+            .{},
         );
         try testing.expectEqual(group, ch2.hybrid_key_shares.get(0).group);
         try testing.expect(ch2.public_key == null);
@@ -12401,16 +12419,16 @@ test "hybrid share requires explicit server policy" {
         .data = public_key,
     };
     var ch_buf: [4096]u8 = undefined;
-    const ch = try client_hello.encodeWithKem(
-        &ch_buf,
-        .zero,
-        client_keys.x25519.public_key,
-        client_keys.p256.public_key,
-        null,
-        null,
-        &.{},
-        share,
-    );
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = client_keys.x25519.public_key,
+        .public_key_p256 = client_keys.p256.public_key,
+        .public_key_p384 = null,
+        .server_name = null,
+        .alpn_protocols = &.{},
+        .hybrid_groups = &.{share.group},
+        .hybrid_share = share,
+    });
     var ch_record: [4096]u8 = undefined;
     const ch_header: frame.Header = .init(.handshake, @intCast(ch.len));
     ch_header.write(ch_record[0..frame.header_len]);
@@ -12452,17 +12470,16 @@ test "in-memory HRR round trip reaches app data" {
     // real x25519/p256 keypairs for ClientHello2.
     var ch1_buf: [512]u8 = undefined;
     const first_group = firstFlightGroupForTest();
-    const ch1 = try client_hello.encodeRetryAfterHrr(
-        &ch1_buf,
-        .zero,
-        client.keypairs.x25519.public_key,
-        client.keypairs.p256.public_key,
-        null,
-        first_group,
-        null,
-        null,
-        &.{},
-    );
+    const ch1 = (try client_hello.encodeRetry(&ch1_buf, .{
+        .random = .zero,
+        .x25519_public_key = client.keypairs.x25519.public_key,
+        .p256_public_key = client.keypairs.p256.public_key,
+        .p384_public_key = null,
+        .selected_group = first_group,
+        .cookie = null,
+        .server_name = null,
+        .alpn_protocols = &.{},
+    })).msg;
     patchClientHelloKeyShareGroup(@constCast(ch1), 0x6a6a);
     var ch1_record: [1024]u8 = undefined;
     const ch1_header: frame.Header = .init(.handshake, @intCast(ch1.len));

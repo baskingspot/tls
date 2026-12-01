@@ -23,6 +23,21 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `tls.client_hello` exposes four encoders and one parser instead
+  of a telescopic ladder. `encode(out, params)`, `encodedLen(params)`,
+  `encodeWithPsk(out, params, psk)`, `encodeRetry(out, retry_params)`, and
+  `parse(msg, opts)` replace `encodeWithP256`, `encodeWithP256P384`,
+  `encodeWithKem`, `encodeWithHybridGroups`,
+  `encodeWithHybridGroupsAndExtensions`, `encodeWithPskAndHybridGroups`,
+  `encodeRetryAfterHrr`, `encodeRetryAfterHrrWithHybrid`,
+  `encodeRetryAfterHrrWithHybridAndPsk`, `encodedLenWithP256`,
+  `encodedLenWithP256P384`, and `parseWithExtensions`. Capabilities travel in
+  `EncodeParams`, `PskParams`, and `RetryParams`, so a new knob no longer adds a
+  function. `parse` now takes `ParseOptions`, which was already available as
+  `parseWithExtensions`; callers pass `.{}` for the previous `parse`.
+  `encodeWithPsk` takes `EarlyDataOffer` (`none`/`offer`) instead of an
+  `offer_early_data: bool`, and `encodeRetry` returns `PskEncodeResult` so a
+  retry binder can be patched.
 - **Breaking:** `tls.capabilities` now publishes one `Profile` row per backend
   instead of a dozen named `bool` constants. `supportsServerX25519`,
   `supportsServerP256`, `supportsServerP384`, `supportsClientP384`,

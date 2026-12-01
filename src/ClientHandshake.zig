@@ -142,14 +142,23 @@ fn serverShareForTest(server_kp: x25519.KeyPair) server_hello.KeyShare {
 }
 
 /// A hand-built ClientHello whose first flight carries a group this build
-/// advertises: X25519 with the X25519-only encoder, P-256 in an approved-only
-/// build, which does not advertise X25519.
+/// advertises: X25519 by default, P-256 in an approved-only build, which does
+/// not advertise X25519.
 fn encodeClientHelloForTest(buf: []u8, key: x25519.PublicKey) ![]u8 {
+    return client_hello.encode(buf, try clientHelloParamsForTest(key));
+}
+
+/// Params for `encodeClientHelloForTest`.
+fn clientHelloParamsForTest(key: x25519.PublicKey) !client_hello.EncodeParams {
     if (comptime root.capabilities.supportsGroup(.client, .x25519))
-        return client_hello.encode(buf, .zero, key, null, &.{});
+        return .{ .random = .zero, .public_key = key };
     const seed: [32]u8 = @splat(0x5a);
     const p256_key = try p256.KeyPair.generateDeterministic(.init(seed));
-    return client_hello.encodeWithP256(buf, .zero, key, p256_key.public_key, null, &.{});
+    return .{
+        .random = .zero,
+        .public_key = key,
+        .public_key_p256 = p256_key.public_key,
+    };
 }
 
 /// These tests rewrite an X25519 first flight or hand-build the default
@@ -998,6 +1007,26 @@ fn sniName(self: *const ClientHandshake) ?[]const u8 {
     return host_name;
 }
 
+/// ClientHello params for this handshake's first flight, given the RFC 10024
+/// share the caller resolved. Both the plain and the PSK encoder read it, so
+/// the two flights cannot drift apart.
+fn clientHelloParams(
+    self: *const ClientHandshake,
+    hybrid_share: ?client_hello.KemShare,
+) client_hello.EncodeParams {
+    return .{
+        .random = self.random,
+        .public_key = self.keypairs.x25519.public_key,
+        .public_key_p256 = self.keypairs.p256.public_key,
+        .public_key_p384 = if (self.keypairs.p384) |keypair| keypair.public_key else null,
+        .server_name = self.sniName(),
+        .alpn_protocols = self.alpn_protocols,
+        .hybrid_groups = self.hybrid.supported_groups,
+        .hybrid_share = hybrid_share,
+        .extra_extensions = self.extra_extensions,
+    };
+}
+
 /// Begin the handshake: encode a ClientHello using the Config's `host_name`
 /// (for SNI) and `random`, frame it as a plaintext record into `out`, absorb
 /// it into the transcript, and advance start -> wait_sh. Returns the wire-ready
@@ -1019,17 +1048,9 @@ pub fn start(self: *ClientHandshake, out: []u8) StartError![]const u8 {
         hybrid_share = .{ .group = group, .data = public_key };
     }
 
-    const ch = try client_hello.encodeWithHybridGroupsAndExtensions(
+    const ch = try client_hello.encode(
         out[frame.header_len..],
-        self.random,
-        self.keypairs.x25519.public_key,
-        self.keypairs.p256.public_key,
-        if (self.keypairs.p384) |keypair| keypair.public_key else null,
-        self.sniName(),
-        self.alpn_protocols,
-        self.hybrid.supported_groups,
-        hybrid_share,
-        self.extra_extensions,
+        self.clientHelloParams(hybrid_share),
     );
     const header: frame.Header = .init(.handshake, @intCast(ch.len));
     header.write(out[0..frame.header_len]);
@@ -1115,22 +1136,16 @@ fn startWithPskOffer(
         hybrid_share = .{ .group = group, .data = public_key };
     }
 
-    const r = try client_hello.encodeWithPskAndHybridGroups(
+    const r = try client_hello.encodeWithPsk(
         out[frame.header_len..],
-        self.random,
-        self.keypairs.x25519.public_key,
-        self.keypairs.p256.public_key,
-        if (self.keypairs.p384) |keypair| keypair.public_key else null,
-        self.sniName(),
-        self.alpn_protocols,
-        self.hybrid.supported_groups,
-        hybrid_share,
-        .psk_dhe_ke,
-        identity,
-        obfuscated_ticket_age,
-        binder_len,
-        offer_early_data,
-        self.extra_extensions,
+        self.clientHelloParams(hybrid_share),
+        .{
+            .mode = .psk_dhe_ke,
+            .identity = identity,
+            .obfuscated_ticket_age = obfuscated_ticket_age,
+            .binder_len = binder_len,
+            .early_data = if (offer_early_data) .offer else .none,
+        },
     );
     const ch = r.msg;
     if (ch.len > frame.max_plaintext_len) return error.ClientHelloTooLarge;
@@ -1227,7 +1242,7 @@ pub fn injectClientHello(self: *ClientHandshake, client_hello_msg: []const u8) v
     self.offered_extensions = .empty;
     self.offered_groups = .empty;
     self.offered_key_shares = .empty;
-    const parsed = client_hello.parse(client_hello_msg) catch null;
+    const parsed = client_hello.parse(client_hello_msg, .{}) catch null;
     if (parsed) |ch| {
         self.legacy_session_id.appendSlice(ch.legacy_session_id) catch
             self.legacy_session_id.clear();
@@ -1778,20 +1793,19 @@ pub fn processHelloRetryRequest(
     // A compatible PSK remains in ClientHello2 with a fresh binder over
     // ClientHello1 || HRR || Truncate(ClientHello2). RFC 8446 §4.2.11.2.
     const retry_psk = try self.retryPskOffer(hrr.cipher_suite);
-    const encoded = try client_hello.encodeRetryAfterHrrWithHybridAndPsk(
-        out[frame.header_len..],
-        self.random,
-        self.keypairs.x25519.public_key,
-        self.keypairs.p256.public_key,
-        if (self.keypairs.p384) |keypair| keypair.public_key else null,
-        group,
-        hrr.cookie,
-        self.sniName(),
-        self.alpn_protocols,
-        self.hybrid.supported_groups,
-        hybrid_share,
-        retry_psk,
-    );
+    const encoded = try client_hello.encodeRetry(out[frame.header_len..], .{
+        .random = self.random,
+        .x25519_public_key = self.keypairs.x25519.public_key,
+        .p256_public_key = self.keypairs.p256.public_key,
+        .p384_public_key = if (self.keypairs.p384) |keypair| keypair.public_key else null,
+        .selected_group = group,
+        .cookie = hrr.cookie,
+        .server_name = self.sniName(),
+        .alpn_protocols = self.alpn_protocols,
+        .hybrid_groups = self.hybrid.supported_groups,
+        .hybrid_share = hybrid_share,
+        .psk = retry_psk,
+    });
     if (encoded.msg.len > frame.max_plaintext_len) return error.ClientHelloTooLarge;
 
     if (retry_psk != null) self.patchRetryPskBinder(encoded);
@@ -2759,14 +2773,13 @@ test "processServerHello: accepts secp256r1 key_share" {
     });
     defer hs.deinit();
     var ch_buf: [512]u8 = undefined;
-    const ch = try client_hello.encodeWithP256(
-        &ch_buf,
-        .zero,
-        hs.keypairs.x25519.public_key,
-        hs.keypairs.p256.public_key,
-        null,
-        &.{},
-    );
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = hs.keypairs.x25519.public_key,
+        .public_key_p256 = hs.keypairs.p256.public_key,
+        .server_name = null,
+        .alpn_protocols = &.{},
+    });
     hs.injectClientHello(ch);
 
     var sh_buf: [192]u8 = undefined;
@@ -2796,14 +2809,13 @@ test "processServerHello: rejects invalid secp256r1 point" {
     });
     defer hs.deinit();
     var ch_buf: [512]u8 = undefined;
-    const ch = try client_hello.encodeWithP256(
-        &ch_buf,
-        .zero,
-        hs.keypairs.x25519.public_key,
-        hs.keypairs.p256.public_key,
-        null,
-        &.{},
-    );
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = hs.keypairs.x25519.public_key,
+        .public_key_p256 = hs.keypairs.p256.public_key,
+        .server_name = null,
+        .alpn_protocols = &.{},
+    });
     hs.injectClientHello(ch);
 
     var sh_buf: [192]u8 = undefined;
@@ -4659,7 +4671,7 @@ test "startWithExternalPsk: shares the resumption ClientHello path" {
         .aes_128_gcm_sha256,
         &external_out,
     );
-    const parsed = try client_hello.parse(record[frame.header_len..]);
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
     const prefix_len = frame.header_len + parsed.binders_offset;
     try testing.expectEqualSlices(u8, expected[0..prefix_len], record[0..prefix_len]);
     try testing.expect(!mem.eql(
@@ -4714,7 +4726,7 @@ test "startWithExternalPsk: accepts an identity longer than ticket storage" {
         .aes_128_gcm_sha256,
         &out,
     );
-    const parsed = try client_hello.parse(record[frame.header_len..]);
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
     var offers: client_hello.PskOfferIter = try .init(parsed.psk_ext.?);
     try testing.expectEqualSlices(u8, &identity, (try offers.next()).?.identity);
 }
@@ -4784,20 +4796,16 @@ test "encodeWithPsk rejects an oversized extension vector" {
     var out: [std.math.maxInt(u16) + 1024]u8 = undefined;
     try testing.expectError(
         error.ExtensionTooLong,
-        client_hello.encodeWithPsk(
-            &out,
-            .zero,
-            x25519.KeyPair.generate().public_key,
-            (try p256.KeyPair.generate()).public_key,
-            null,
-            null,
-            &.{},
-            .psk_dhe_ke,
-            &identity,
-            0,
-            32,
-            false,
-        ),
+        client_hello.encodeWithPsk(&out, .{
+            .random = .zero,
+            .public_key = x25519.KeyPair.generate().public_key,
+            .public_key_p256 = (try p256.KeyPair.generate()).public_key,
+        }, .{
+            .mode = .psk_dhe_ke,
+            .identity = &identity,
+            .obfuscated_ticket_age = 0,
+            .binder_len = 32,
+        }),
     );
 }
 
@@ -4818,20 +4826,14 @@ test "ClientHello2 encoder rejects oversized PSK extensions" {
     var out: [64]u8 = undefined;
     try testing.expectError(
         error.ExtensionTooLong,
-        client_hello.encodeRetryAfterHrrWithHybridAndPsk(
-            &out,
-            .zero,
-            x25519.KeyPair.generate().public_key,
-            (try p256.KeyPair.generate()).public_key,
-            null,
-            selected_group,
-            "cookie",
-            null,
-            &.{},
-            &.{},
-            null,
-            offer,
-        ),
+        client_hello.encodeRetry(&out, .{
+            .random = .zero,
+            .x25519_public_key = x25519.KeyPair.generate().public_key,
+            .p256_public_key = (try p256.KeyPair.generate()).public_key,
+            .selected_group = selected_group,
+            .cookie = "cookie",
+            .psk = offer,
+        }),
     );
 }
 
@@ -4894,7 +4896,7 @@ test "startWithPsk: advertises configured RFC 10024 key share" {
 
     var out: [4096]u8 = undefined;
     const record = try hs.startWithPsk(&ticket, &out, false);
-    const parsed = try client_hello.parse(record[frame.header_len..]);
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
 
     try testing.expect(parsed.groups.contains(.secp256r1_mlkem768));
     try testing.expectEqual(
@@ -4917,7 +4919,7 @@ test "startWithPsk: ticket without early-data permission omits early_data" {
     defer hs.deinit();
     var out: [1024]u8 = undefined;
     const record = try hs.startWithPsk(&ticket, &out, true);
-    const parsed = try client_hello.parse(record[frame.header_len..]);
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
 
     try testing.expect(!parsed.offered_early_data);
     try testing.expect(hs.early_tx == null);
@@ -5721,20 +5723,20 @@ fn setupZeroRttClientForFuzz(
         null
     else
         hs.keypairs.p256.public_key;
-    const r = try client_hello.encodeWithPsk(
-        &ch_buf,
-        hs.random,
-        hs.keypairs.x25519.public_key,
-        p256_share,
-        null, // no P-384 key_share
-        hs.policy.host_name,
-        hs.alpn_protocols,
-        .psk_dhe_ke,
-        ticket.identity.constSlice(),
-        ticket.ticket_age_add,
-        32, // binder length for SHA-256 suites
-        true, // offer early_data
-    );
+    const r = try client_hello.encodeWithPsk(&ch_buf, .{
+        .random = hs.random,
+        .public_key = hs.keypairs.x25519.public_key,
+        .public_key_p256 = p256_share,
+        .server_name = hs.policy.host_name,
+        .alpn_protocols = hs.alpn_protocols,
+    }, .{
+        .mode = .psk_dhe_ke,
+        .identity = ticket.identity.constSlice(),
+        .obfuscated_ticket_age = ticket.ticket_age_add,
+        // Binder length for SHA-256 suites, and 0-RTT is offered.
+        .binder_len = 32,
+        .early_data = .offer,
+    });
     const ch = r.msg;
 
     // Compute the PSK binder over the truncated prefix and patch it in.
@@ -5931,14 +5933,13 @@ fn removeP256KeyShareForTest(buf: []u8, len: usize) ![]u8 {
 /// group for the HRR to select; the tests that use this skip there.
 fn encodeClientHelloMissingP256ShareForTest(out: []u8, hs: *const ClientHandshake) ![]u8 {
     if (comptime !root.capabilities.supportsGroup(.client, .x25519)) return error.SkipZigTest;
-    const full = try client_hello.encodeWithP256(
-        out,
-        hs.random,
-        hs.keypairs.x25519.public_key,
-        hs.keypairs.p256.public_key,
-        null,
-        &.{},
-    );
+    const full = try client_hello.encode(out, .{
+        .random = hs.random,
+        .public_key = hs.keypairs.x25519.public_key,
+        .public_key_p256 = hs.keypairs.p256.public_key,
+        .server_name = null,
+        .alpn_protocols = &.{},
+    });
     return removeP256KeyShareForTest(out, full.len);
 }
 
@@ -5960,14 +5961,13 @@ test "processHelloRetryRequest: rejects already-offered key_share group" {
     });
     defer hs.deinit();
     var ch_buf: [512]u8 = undefined;
-    const ch = try client_hello.encodeWithP256(
-        &ch_buf,
-        .zero,
-        hs.keypairs.x25519.public_key,
-        hs.keypairs.p256.public_key,
-        null,
-        &.{},
-    );
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = hs.keypairs.x25519.public_key,
+        .public_key_p256 = hs.keypairs.p256.public_key,
+        .server_name = null,
+        .alpn_protocols = &.{},
+    });
     hs.injectClientHello(ch);
 
     var hrr_buf: [128]u8 = undefined;
@@ -6004,7 +6004,7 @@ test "processHelloRetryRequest: secp256r1 selected produces ClientHello2" {
     try testing.expectEqual(.wait_sh, hs.state);
     try testing.expectEqual(NamedGroup.secp256r1, hs.retry_selected_group.?);
 
-    const parsed = try client_hello.parse(ch2_record[frame.header_len..]);
+    const parsed = try client_hello.parse(ch2_record[frame.header_len..], .{});
     try testing.expectEqual(@as(?x25519.PublicKey, null), parsed.public_key);
     try testing.expectEqualSlices(u8, &client_p256.public_key.data, &parsed.public_key_p256.?.data);
 }
@@ -6072,7 +6072,7 @@ test "processHelloRetryRequest: removes PSK with incompatible hash" {
     const hrr = try encodeHrrForTest(&hrr_buf, &.{}, .aes_128_gcm_sha256, group);
     var ch2_out: [4096]u8 = undefined;
     const ch2_record = (try hs.processHelloRetryRequest(hrr, &ch2_out)).?;
-    const parsed = try client_hello.parse(ch2_record[frame.header_len..]);
+    const parsed = try client_hello.parse(ch2_record[frame.header_len..], .{});
     try testing.expect(parsed.psk_ext == null);
     try testing.expect(hs.offered_psk == null);
 }
@@ -6434,14 +6434,13 @@ test "processServerHello: failed key exchange rolls back the transcript union" {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
     var ch_buf: [512]u8 = undefined;
-    const ch = try client_hello.encodeWithP256(
-        &ch_buf,
-        .zero,
-        hs.keypairs.x25519.public_key,
-        hs.keypairs.p256.public_key,
-        null,
-        &.{},
-    );
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = hs.keypairs.x25519.public_key,
+        .public_key_p256 = hs.keypairs.p256.public_key,
+        .server_name = null,
+        .alpn_protocols = &.{},
+    });
     hs.injectClientHello(ch);
 
     var bad_buf: [256]u8 = undefined;
@@ -6519,7 +6518,7 @@ test "processHelloRetryRequest: BufferTooShort rolls back; retry succeeds" {
     const ch2_record = (try hs.processHelloRetryRequest(hrr, &full_out)).?;
     try testing.expectEqual(.wait_sh, hs.state);
     try testing.expectEqual(NamedGroup.secp256r1, hs.retry_selected_group.?);
-    const parsed = try client_hello.parse(ch2_record[frame.header_len..]);
+    const parsed = try client_hello.parse(ch2_record[frame.header_len..], .{});
     try testing.expectEqual(@as(?x25519.PublicKey, null), parsed.public_key);
     try testing.expectEqualSlices(u8, &client_p256.public_key.data, &parsed.public_key_p256.?.data);
 }
