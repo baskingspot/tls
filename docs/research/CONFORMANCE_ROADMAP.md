@@ -168,7 +168,7 @@ bidirectional traffic-key oracle.
 
 ## Wycheproof boundary-vector policy
 
-Current Wycheproof tests live in `src/wycheproof.zig` and exercise ztls wrapper
+Current Wycheproof tests live in `src/test/wycheproof.zig` and exercise ztls wrapper
 behavior at the libcrypto boundary: X25519 normal and low-order public keys,
 AES-GCM AAD/tag plumbing, and ChaCha20-Poly1305 AAD/tag plumbing. ztls does not
 implement those primitives, so mirroring full primitive vector suites is not a

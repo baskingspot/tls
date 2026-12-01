@@ -13,7 +13,6 @@ const assert = std.debug.assert;
 const testing = std.testing;
 
 const backend = @import("crypto");
-const kex = @import("kex.zig");
 const entropy = @import("crypto").entropy;
 
 /// Draws a bounded `generate` may take. A rejected scalar is ~2^-32 of draws
@@ -37,9 +36,7 @@ pub const ScalarDerivation = enum {
 /// the error contract, the wipe on every exit, and SEC1 point validation —
 /// is shared code, so a new curve cannot inherit a stale copy.
 pub const Spec = struct {
-    /// The TLS 1.3 named group this curve implements (RFC 8446 §4.2.7).
-    group: kex.NamedGroup,
-    /// The backend's selector for this curve, returned by `toProvider`.
+    /// The backend's selector for this curve.
     curve_id: backend.CurveId,
     /// SEC1 uncompressed point length: 0x04 || X || Y.
     public_length: u16,
@@ -105,15 +102,6 @@ pub fn EcCurve(comptime spec: Spec) type {
                 std.crypto.secureZero(u8, std.mem.asBytes(self));
             }
         };
-
-        /// The backend curve selector for a named group, for callers that
-        /// pass a negotiated group straight through.
-        pub fn toProvider(group: kex.NamedGroup) backend.CurveId {
-            return switch (group) {
-                spec.group => spec.curve_id,
-                else => unreachable,
-            };
-        }
 
         /// Compute the ECDHE shared secret from our scalar and the peer's
         /// SEC1 uncompressed public point. The result is the field-element
@@ -187,7 +175,6 @@ pub fn EcCurve(comptime spec: Spec) type {
 }
 
 pub const p256 = EcCurve(.{
-    .group = .secp256r1,
     .curve_id = .p256,
     .public_length = 65,
     .secret_length = 32,
@@ -196,7 +183,6 @@ pub const p256 = EcCurve(.{
 });
 
 pub const p384 = EcCurve(.{
-    .group = .secp384r1,
     .curve_id = .p384,
     .public_length = 97,
     .secret_length = 48,

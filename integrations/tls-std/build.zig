@@ -2,16 +2,6 @@ const std = @import("std");
 
 const CryptoBackend = enum { auto, native, openssl, @"aws-lc", boringssl };
 
-/// `b.args` (removed in Zig 0.17) and `Run.addPassthruArgs` are the same
-/// feature on either side of the split. Probe the build API, not the version.
-fn passthruArgs(b: *std.Build, run: *std.Build.Step.Run) void {
-    if (comptime @hasDecl(std.Build.Step.Run, "addPassthruArgs")) {
-        run.addPassthruArgs();
-    } else if (b.args) |args| {
-        run.addArgs(args);
-    }
-}
-
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -67,6 +57,10 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{
             .{ .name = "tls", .module = tls_mod },
+            // `trust_store` delegates PEM decoding to the caller-driven
+            // transport's anchor loader, so the two integrations share one
+            // implementation instead of two copies of the DER pre-check.
+            .{ .name = "tls_nonblocking", .module = tls_dep.module("tls_nonblocking") },
         },
     });
 
@@ -93,7 +87,7 @@ pub fn build(b: *std.Build) void {
     const run_cmd = b.addRunArtifact(exe);
     run_step.dependOn(&run_cmd.step);
     run_cmd.step.dependOn(b.getInstallStep());
-    passthruArgs(b, run_cmd);
+    run_cmd.addPassthruArgs();
 
     // Examples: runnable programs that exercise the higher-order tls-std
     // API (Client.connect / Server.accept / Stream.reader / writer). Each is
@@ -142,7 +136,7 @@ pub fn build(b: *std.Build) void {
             .root_module = exe_mod,
         });
         const run = b.addRunArtifact(example_exe);
-        passthruArgs(b, run);
+        run.addPassthruArgs();
         const step = b.step(
             b.fmt("example-{s}", .{name}),
             b.fmt("Run {s} example", .{name}),

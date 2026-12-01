@@ -70,6 +70,12 @@ All notable changes to tls are recorded here. The format follows
 - Servers that request client certificates now accept PSS-signed chains through
   the default certificate policy (#219).
 
+### Removed
+
+- `tls.x25519.toProvider`, `tls.p256.toProvider`, `tls.p384.toProvider`, and the
+  `ec_kex.Spec.group` field. Nothing in the tree called them; a negotiated group
+  is already an `EcCurve` value, and a keypair is built from the curve type.
+
 ### Fixed
 
 - AEAD decryption securely zeroes the whole output slice on authentication failure

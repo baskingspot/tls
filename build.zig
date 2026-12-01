@@ -136,6 +136,9 @@ pub fn build(b: *Build) void {
             .optimize = optimize,
         });
         std_mod.addImport("tls", mod);
+        // One PEM-to-`Bundle` decoder for both transports: tls-std's trust-store
+        // walk delegates the decode to tls-nonblocking's `anchors`.
+        std_mod.addImport("tls_nonblocking", nonblocking_mod);
         std_mod.link_libc = true;
 
         const ktls_mod = b.addModule("tls_ktls", .{

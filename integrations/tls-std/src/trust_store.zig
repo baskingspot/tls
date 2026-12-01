@@ -12,6 +12,11 @@
 //! fails `tls.der.validCertificate` before std parses it. A corrupt entry is a
 //! load error, not a crash. Linux and macOS are the supported platforms.
 //!
+//! The PEM-to-`Bundle` decode itself is `tls_nonblocking.anchors`: a
+//! caller-driven transport loads anchors from the same bytes, so there is one
+//! implementation and a fix to the DER pre-check lands in both. This module adds
+//! the filesystem walk on top.
+//!
 //! It lives beside the transport rather than in `src/`: filling a `Bundle`
 //! allocates, and the engine allocates nothing.
 //!
@@ -22,25 +27,18 @@ const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Certificate = std.crypto.Certificate;
-const der = @import("tls").der;
-const TlsCertificate = @import("tls").Certificate;
+const anchors = @import("tls_nonblocking").anchors;
 
-/// PEM bodies wrap at 64 columns, so interior newlines are part of the encoding.
-const pem_decoder = std.base64.standard.decoderWithIgnore("\t\n\x0b\x0c\r ");
+/// PEM framing, base64, and the DER pre-check, all shared with
+/// `tls_nonblocking.anchors`.
+pub const Error = anchors.Error;
 
-/// Bundle offsets are u32, so no store can hold more than 4 GiB of DER.
-const max_store_bytes = std.math.maxInt(u32);
-
-pub const Error = Certificate.Bundle.ParseCertError || error{
-    /// Bundle indices are u32, so the concatenated DER cannot exceed 4 GiB.
-    BundleTooBig,
-    /// A BEGIN marker with no matching END marker after it.
-    MissingEndCertificateMarker,
-    /// A certificate body that is not valid base64.
-    InvalidPemBase64,
-    /// The decoded bytes do not form a complete DER certificate.
-    InvalidCertificateDer,
-};
+/// Add every PEM CERTIFICATE block in `pem` to `bundle` and return how many
+/// anchors the bundle gained. Nothing touches the filesystem. The ownership and
+/// atomicity contract is the one documented on the shared decoder: a failure on
+/// a later block leaves the anchors added before it, so drop the bundle rather
+/// than truncating `bundle.bytes`. RFC 7468 §2, RFC 5280 §4.1.
+pub const addCertsFromPemBytes = anchors.addCertsFromPemBytes;
 
 pub const LoadError = Error ||
     Certificate.Bundle.RescanError ||
@@ -52,6 +50,9 @@ pub const LoadError = Error ||
         /// else, pass `.bundle` or load anchors yourself.
         UnsupportedPlatform,
     };
+
+/// Bundle offsets are u32, so no store can hold more than 4 GiB of DER.
+const max_store_bytes = std.math.maxInt(u32);
 
 /// Fill `bundle` with the OS trust store, clearing whatever it held.
 ///
@@ -169,72 +170,4 @@ pub fn addCertsFromFile(
     const bytes = try dir.readFileAlloc(io, sub_path, gpa, .limited(max_store_bytes));
     defer gpa.free(bytes);
     _ = try addCertsFromPemBytes(bundle, gpa, bytes, now_sec);
-}
-
-/// Add every PEM CERTIFICATE block in `pem` to `bundle` and return how many
-/// anchors the bundle gained. Nothing touches the filesystem.
-///
-/// `parseCert` drops a certificate silently when it is expired at `now_sec` or
-/// carries an object identifier the parser does not recognize, so a zero return
-/// means nothing usable was added rather than a parse failure.
-///
-/// Not atomic: a failure on a later block leaves the anchors added before it in
-/// `bundle`. To discard the set, drop the bundle rather than truncating
-/// `bundle.bytes`, because `Bundle.map` stores offsets into those bytes.
-///
-/// RFC 7468 §2, RFC 5280 §4.1.
-pub fn addCertsFromPemBytes(
-    bundle: *Certificate.Bundle,
-    gpa: Allocator,
-    pem: []const u8,
-    now_sec: i64,
-) Error!u32 {
-    const begin_marker = "-----BEGIN CERTIFICATE-----";
-    const end_marker = "-----END CERTIFICATE-----";
-    var added: u32 = 0;
-    var pos: usize = 0;
-    while (std.mem.findPos(u8, pem, pos, begin_marker)) |begin| {
-        const body_start = begin + begin_marker.len;
-        const body_end = std.mem.findPos(u8, pem, body_start, end_marker) orelse
-            return error.MissingEndCertificateMarker;
-        pos = body_end + end_marker.len;
-
-        const encoded = std.mem.trim(u8, pem[body_start..body_end], " \t\r\n");
-        const start = std.math.cast(u32, bundle.bytes.items.len) orelse
-            return error.BundleTooBig;
-        const upper = pem_decoder.calcSizeUpperBound(encoded.len);
-        if (bundle.bytes.items.len + upper > max_store_bytes)
-            return error.BundleTooBig;
-
-        try bundle.bytes.ensureUnusedCapacity(gpa, upper);
-        const dest = bundle.bytes.allocatedSlice()[bundle.bytes.items.len..][0..upper];
-        const written = pem_decoder.decode(dest, encoded) catch
-            // `upper` is calcSizeUpperBound, so NoSpaceLeft cannot happen;
-            // every decode failure means the body was not valid base64.
-            return error.InvalidPemBase64;
-        bundle.bytes.items.len += written;
-        if (!der.validCertificate(bundle.bytes.items[start..][0..written])) {
-            bundle.bytes.items.len = start;
-            return error.InvalidCertificateDer;
-        }
-        // The envelope check above bounds the walk. This second check runs the
-        // engine's fork of the same parser over the same bytes, so a field it
-        // refuses never reaches std's copy of the walk.
-        _ = TlsCertificate.parse(.{
-            .buffer = bundle.bytes.items,
-            .index = start,
-        }) catch |err| {
-            bundle.bytes.items.len = start;
-            if (err == error.CertificateHasUnrecognizedObjectId) continue;
-            return error.InvalidCertificateDer;
-        };
-        bundle.parseCert(gpa, start, now_sec) catch |err| {
-            bundle.bytes.items.len = start;
-            if (err == error.CertificateHasUnrecognizedObjectId) continue;
-            return err;
-        };
-        // parseCert truncates back to `start` when it skips an anchor.
-        if (bundle.bytes.items.len > start) added += 1;
-    }
-    return added;
 }

@@ -137,7 +137,9 @@ caller that has its anchors somewhere else:
 
 Malformed DER is rejected before the standard library parses it. A truncated
 certificate in the store is a load error, not a crash: no part of the loader
-hands bytes to std's unchecked DER walk.
+hands bytes to std's unchecked DER walk. The PEM framing, base64, and DER
+pre-check are `tls_nonblocking.anchors`, which a caller-driven transport needs
+from the same bytes; the loader here adds the filesystem walk on top.
 
 ### Buffer configuration
 

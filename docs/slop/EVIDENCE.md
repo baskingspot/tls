@@ -1301,7 +1301,7 @@ data to openssl s_server and receives the HTTP response.
   client Certificate/CertificateVerify absorbed afterwards does not perturb the
   app-secret transcript. In-memory tls client ↔ server required-auth
   integration tests cover the success path and the forged-CV rejection, and
-  OpenSSL interop both directions is CI-gated in `src/interop.zig`: a tls
+  OpenSSL interop both directions is CI-gated in `src/test/interop.zig`: a tls
   server requiring auth accepts an `openssl s_client -cert -key` peer, and a
   tls client with credentials completes against `openssl s_server -Verify
   -CAfile`. Client-auth leaf EKU/KU enforcement is now live: the

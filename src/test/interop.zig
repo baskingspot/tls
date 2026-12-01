@@ -14,7 +14,7 @@ const path = Io.Dir.path;
 const fixtures = @import("fixtures");
 
 const entropy = @import("crypto").entropy;
-const tls = @import("root.zig");
+const tls = @import("../root.zig");
 
 const host = "127.0.0.1";
 const alpn_protocol = "http/1.1";

@@ -8,7 +8,7 @@ const mem = std.mem;
 const testing = std.testing;
 const print = std.debug.print;
 
-const Certificate = @import("certificate_parser.zig");
+const Certificate = @import("../certificate_parser.zig");
 const fixtures = @import("fixtures");
 
 const VectorFile = struct {

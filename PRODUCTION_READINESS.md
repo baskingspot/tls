@@ -64,7 +64,10 @@ RSASSA-PSS SubjectPublicKeyInfo issuer keys return
 unsupported (#219).
 
 The engine itself, meaning parsing, framing, transcript, and record sequencing,
-allocates nothing. The libcrypto backends allocate during setup and inside their
+allocates nothing. `rules/no-tls-owned-allocations.yml` scans every engine file
+under `src/` outside `src/test/` and `src/bench/`, and it carries no per-file
+exception: the harnesses that do allocate are test-only and live in `src/test/`.
+The libcrypto backends allocate during setup and inside their
 own routines, and that is stated rather than hidden.
 
 Certificate signature verification and ECDSA signature arithmetic are not

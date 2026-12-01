@@ -42,10 +42,10 @@ test {
     _ = @import("test/backend_native_hybrid_tests.zig");
     _ = @import("test/certificate_differential_tests.zig");
     _ = @import("test/hkdf_differential_tests.zig");
-    _ = @import("wycheproof.zig");
-    _ = @import("rsa_wycheproof.zig");
-    _ = @import("interop.zig");
+    _ = @import("test/wycheproof.zig");
+    _ = @import("test/rsa_wycheproof.zig");
+    _ = @import("test/interop.zig");
     _ = @import("fuzz_compat.zig");
-    _ = @import("certificate_name_constraints_differential_test.zig");
+    _ = @import("test/certificate_name_constraints_differential_test.zig");
     _ = @import("capi.zig");
 }

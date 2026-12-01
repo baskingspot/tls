@@ -1,8 +1,8 @@
 const std = @import("std");
 const testing = std.testing;
 
-const hex = @import("test.zig").hex;
-const tls = @import("root.zig");
+const hex = @import("../test.zig").hex;
+const tls = @import("../root.zig");
 
 // Wrapper-level Wycheproof coverage notes (#60 slice 60-A):
 //
@@ -18,7 +18,7 @@ const tls = @import("root.zig");
 // backend-dispatched. Its Wycheproof vectors (RSA-PSS, ECDSA P-256/P-384) live
 // in src/certificate.zig next to `verifySignedContent`, which is the function
 // they pin. Full RSA PKCS#1 v1.5 and RSA-PSS sets live in
-// src/rsa_wycheproof.zig and use the production `verifyDer` entry points.
+// src/test/rsa_wycheproof.zig and use the production `verifyDer` entry points.
 //
 // No dead/empty wrapper tests are added here. See backend_primitive_tests.zig
 // for P-256/P-384 ECDH coverage and certificate.zig for signature verify.

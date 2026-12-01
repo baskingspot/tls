@@ -8,6 +8,6 @@ test {
     _ = @import("hmac.zig");
     _ = @import("hybrid_kex.zig");
     _ = @import("mlkem.zig");
-    _ = @import("rsa_wycheproof.zig");
+    _ = @import("test/rsa_wycheproof.zig");
     _ = @import("x25519.zig");
 }

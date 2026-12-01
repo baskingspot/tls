@@ -450,7 +450,10 @@ lint-zig:
     zig fmt --check src/ examples/ bench/ tests/distribution-consumer/ build.zig
     ziglint-0-17 build.zig examples bench tests/distribution-consumer $(fd --extension zig --exclude certificate_parser.zig . src)
     baskingspot-lint src
-    ast-grep scan --rule rules/no-tls-owned-allocations.yml src --globs '*.zig' --globs '!src/test/**' --globs '!src/bench/**' --globs '!src/interop.zig' --report-style short
+    # Every engine file under `src/`. Test-only and benchmark modules live in
+    # `src/test/` and `src/bench/`, so the allocation rule needs no per-file
+    # exception.
+    ast-grep scan --rule rules/no-tls-owned-allocations.yml src --globs '*.zig' --globs '!src/test/**' --globs '!src/bench/**' --report-style short
     ast-grep scan --rule rules/no-c-pointer-types.yml src --globs '*.zig' --report-style short
     # std-alias rules: enforce the aliases we always want. certificate_parser.zig
     # is an upstream-derived std fork kept close to upstream, so it is excluded
