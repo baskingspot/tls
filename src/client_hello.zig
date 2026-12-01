@@ -82,7 +82,7 @@ const ext_sig_algs_cert_len = ext_header_len + 2 + cert_sig_scheme_count * 2;
 /// X25519 is the default first-flight group. An approved-only build does not
 /// advertise it (FIPS 140-3 IG: Curve25519 is not approved for key agreement),
 /// so P-256 carries the first flight there.
-const include_x25519: bool = capabilities.current.client_x25519;
+const include_x25519: bool = capabilities.supportsGroup(.client, .x25519);
 
 /// The group the first flight carries: X25519 by default, P-256 in an
 /// approved-only build, which does not advertise X25519.
@@ -123,7 +123,7 @@ fn encodedLenForTest(server_name: ?[]const u8, alpn_protocols: AlpnProtocols) !u
 }
 
 comptime {
-    assert(include_x25519 or capabilities.current.client_p256);
+    assert(include_x25519 or capabilities.supportsGroup(.client, .secp256r1));
 }
 
 fn alpnExtDataLen(protocols: AlpnProtocols) AlpnError!u16 {
@@ -1218,7 +1218,7 @@ pub fn encodeWithP256(
     server_name: ?[]const u8,
     alpn_protocols: AlpnProtocols,
 ) (error{ BufferTooShort, InvalidServerName, ServerNameTooLong } || AlpnError)![]u8 {
-    assert(capabilities.current.client_p256);
+    assert(capabilities.supportsGroup(.client, .secp256r1));
     return encodeInternalPlain(
         out,
         random,
@@ -1295,8 +1295,8 @@ pub fn encodeWithHybridGroups(
     kem_share: ?KemShare,
 ) (error{ BufferTooShort, InvalidServerName, ServerNameTooLong } ||
     capabilities.HybridPolicyError || AlpnError)![]u8 {
-    assert(capabilities.current.client_p256);
-    if (public_key_p384 != null) assert(capabilities.current.client_p384);
+    assert(capabilities.supportsGroup(.client, .secp256r1));
+    if (public_key_p384 != null) assert(capabilities.supportsGroup(.client, .secp384r1));
     try validateHybridGroups(hybrid_groups, kem_share);
     return encodeInternalPlain(
         out,
@@ -1331,8 +1331,8 @@ pub fn encodeWithHybridGroupsAndExtensions(
 ) (error{ BufferTooShort, InvalidServerName, ServerNameTooLong } ||
     capabilities.HybridPolicyError || AlpnError ||
     extension_type.ExtraExtensionError)![]u8 {
-    assert(capabilities.current.client_p256);
-    if (public_key_p384 != null) assert(capabilities.current.client_p384);
+    assert(capabilities.supportsGroup(.client, .secp256r1));
+    if (public_key_p384 != null) assert(capabilities.supportsGroup(.client, .secp384r1));
     try validateHybridGroups(hybrid_groups, kem_share);
     return encodeInternal(
         out,
@@ -1868,14 +1868,14 @@ pub const SupportedGroups = struct {
     }
 
     fn hasImplemented(self: SupportedGroups) bool {
-        return (capabilities.supportsServerX25519() and self.contains(.x25519)) or
-            (capabilities.supportsServerP256() and self.contains(.secp256r1)) or
-            (capabilities.supportsServerP384() and self.contains(.secp384r1)) or
-            (capabilities.supportsServerHybridGroup(.x25519_mlkem768) and
+        return (capabilities.supportsGroup(.server, .x25519) and self.contains(.x25519)) or
+            (capabilities.supportsGroup(.server, .secp256r1) and self.contains(.secp256r1)) or
+            (capabilities.supportsGroup(.server, .secp384r1) and self.contains(.secp384r1)) or
+            (capabilities.supportsGroup(.server, .x25519_mlkem768) and
                 self.contains(.x25519_mlkem768)) or
-            (capabilities.supportsServerHybridGroup(.secp256r1_mlkem768) and
+            (capabilities.supportsGroup(.server, .secp256r1_mlkem768) and
                 self.contains(.secp256r1_mlkem768)) or
-            (capabilities.supportsServerHybridGroup(.secp384r1_mlkem1024) and
+            (capabilities.supportsGroup(.server, .secp384r1_mlkem1024) and
                 self.contains(.secp384r1_mlkem1024));
     }
 };
@@ -3352,7 +3352,7 @@ test "KEM key_share round-trip: ClientHello encode → parse preserves 1216-byte
     var buf: [4096]u8 = undefined;
     // An approved-only build advertises no hybrid group, so the encoder
     // refuses one instead of building a flight with it.
-    if (comptime !capabilities.supportsClientHybridGroup(.x25519_mlkem768)) {
+    if (comptime !capabilities.supportsHybridGroup(.client, .x25519_mlkem768)) {
         var small: [4096]u8 = undefined;
         try testing.expectError(error.HybridGroupUnavailable, encodeWithKem(
             &small,

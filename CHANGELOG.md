@@ -23,6 +23,12 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `tls.capabilities` now publishes one `Profile` row per backend
+  instead of a dozen named `bool` constants. `supportsServerX25519`,
+  `supportsServerP256`, `supportsServerP384`, `supportsClientP384`,
+  `supportsServerX25519Mlkem768`, `supportsClientHybridGroup`, and
+  `supportsServerHybridGroup` are gone; call `supportsGroup(role, group)` and
+  `supportsHybridGroup(role, group)` instead.
 - The crypto provider backends moved to `baskingspot/crypto`, which `tls`
   depends on. `zig fetch --save` resolves it automatically; an existing
   `pkg-config` setup needs no change.

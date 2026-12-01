@@ -129,7 +129,7 @@ test "OpenSSL s_server interoperates with tls client" {
 // RFC 8446 §4.2.8.2, §7.4 — OpenSSL independently validates the tls
 // secp384r1 ClientHello share and derives matching handshake/traffic keys.
 test "OpenSSL s_server interoperates with tls P-384 client" {
-    if (!tls.capabilities.supportsClientP384()) return error.SkipZigTest;
+    if (!tls.capabilities.supportsGroup(.client, .secp384r1)) return error.SkipZigTest;
 
     var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
     defer arena_allocator.deinit();
@@ -161,7 +161,7 @@ test "OpenSSL s_server interoperates with tls RFC 10024 client groups" {
 
     var tested = false;
     for (hybrid_groups) |group| {
-        if (!tls.capabilities.supportsClientHybridGroup(group.tls_group)) continue;
+        if (!tls.capabilities.supportsHybridGroup(.client, group.tls_group)) continue;
         tested = true;
         try runClientGroup(arena, cert_path, key_path, group);
     }
@@ -232,7 +232,7 @@ test "OpenSSL s_client resumes with tls server-issued ticket" {
 // RFC 8446 §4.2.8.2, §7.4 — OpenSSL independently validates the tls
 // secp384r1 ServerHello share and derives matching handshake/traffic keys.
 test "OpenSSL s_client interoperates with tls P-384 server" {
-    if (!tls.capabilities.supportsServerP384()) return error.SkipZigTest;
+    if (!tls.capabilities.supportsGroup(.server, .secp384r1)) return error.SkipZigTest;
 
     var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
     defer arena_allocator.deinit();
@@ -250,7 +250,7 @@ test "OpenSSL s_client interoperates with tls RFC 10024 server groups" {
 
     var tested = false;
     for (hybrid_groups) |group| {
-        if (!tls.capabilities.supportsServerHybridGroup(group.tls_group)) continue;
+        if (!tls.capabilities.supportsHybridGroup(.server, group.tls_group)) continue;
         tested = true;
         try runServerGroup(arena, group);
     }

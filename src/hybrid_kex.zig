@@ -323,7 +323,7 @@ test "RFC 10024 hybrid groups round-trip" {
         .secp256r1_mlkem768,
         .secp384r1_mlkem1024,
     }) |group| {
-        if (!capabilities.supportsClientHybridGroup(group)) continue;
+        if (!capabilities.supportsHybridGroup(.client, group)) continue;
         var client_key = try ClientKeyPair.generate(group);
         defer client_key.deinit();
 
@@ -358,7 +358,7 @@ test "RFC 10024 hybrid groups round-trip" {
 // RFC 10024 §4.2 — reject a role-wrong or truncated server share before KEM or
 // ECDHE processing.
 test "hybrid decapsulation rejects wrong server share length" {
-    if (!capabilities.supportsClientHybridGroup(.x25519_mlkem768))
+    if (!capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
         return error.SkipZigTest;
     var keys = try KeyPairs.init(.generate());
     defer keys.secureZero();
@@ -381,7 +381,7 @@ test "hybrid decapsulation cannot ignore a tampered ciphertext" {
     var server_keys: KeyPairs = .initWithP256(.generate(), try .generate());
     defer server_keys.secureZero();
     for ([_]NamedGroup{ .x25519_mlkem768, .secp256r1_mlkem768 }) |group| {
-        if (!capabilities.supportsClientHybridGroup(group)) continue;
+        if (!capabilities.supportsHybridGroup(.client, group)) continue;
         var client_key = try ClientKeyPair.generate(group);
         defer client_key.deinit();
         var client_share_buf: [max_client_share_len]u8 = undefined;

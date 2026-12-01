@@ -1,24 +1,196 @@
 //! Public compile-time capability discovery for the selected crypto backend.
+//!
+//! Every table here is comptime data held in .rodata: a query scans at most
+//! six entries and allocates nothing.
 const std = @import("std");
 const testing = std.testing;
+const assert = std.debug.assert;
 
 const backend = @import("crypto");
-const provider = @import("crypto_capabilities.zig");
-pub const current = provider.current;
 const CipherSuite = @import("cipher_suite.zig").CipherSuite;
+const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
 const kex = @import("kex.zig");
 const NamedGroup = kex.NamedGroup;
-const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
 
 pub const Backend = backend.Backend;
 
+/// Handshake endpoint a capability question applies to. Roles are queried
+/// separately because a backend can implement one direction of a group before
+/// the other, and a server additionally needs a configured keypair.
 pub const Role = enum { client, server };
 
-/// Backend identity inferred from the selected libcrypto headers and FIPS policy.
+/// One backend's capability table.
+///
+/// Groups are slices, not `std.EnumSet(NamedGroup)`: that enum is
+/// non-exhaustive `enum(u16)`, so a set over it would be 8 KiB and would index
+/// out of range for a peer group the engine has never heard of. A slice turns
+/// an unknown group into a miss, which is the answer negotiation needs.
+pub const Profile = struct {
+    /// Cipher suites offered in ClientHello (RFC 8446 §4.1.2).
+    cipher_suites: []const CipherSuite,
+    /// Groups usable in a client key share (RFC 8446 §4.2.7, §4.2.8).
+    client_groups: []const NamedGroup,
+    /// Groups usable in a server key share (RFC 8446 §4.2.7, §4.2.8).
+    server_groups: []const NamedGroup,
+    /// CertificateVerify schemes (RFC 8446 §4.4.3).
+    certificate_verify_schemes: []const SignatureScheme,
+    /// Certificate-chain signature schemes (RFC 8446 §4.4.2.2).
+    certificate_signature_schemes: []const SignatureScheme,
+};
+
+/// Every cipher suite the engine implements, including ChaCha20-Poly1305.
+const all_cipher_suites: []const CipherSuite = &.{
+    .aes_128_gcm_sha256,
+    .aes_256_gcm_sha384,
+    .chacha20_poly1305_sha256,
+};
+
+/// NIST-approved cipher suites. ChaCha20-Poly1305 is not an approved algorithm.
+const approved_cipher_suites: []const CipherSuite = &.{
+    .aes_128_gcm_sha256,
+    .aes_256_gcm_sha384,
+};
+
+/// Every group the engine implements.
+const all_groups: []const NamedGroup = &.{
+    .x25519,
+    .secp256r1,
+    .secp384r1,
+    .x25519_mlkem768,
+    .secp256r1_mlkem768,
+    .secp384r1_mlkem1024,
+};
+
+/// Native implements ML-KEM-768 in tree and has no ML-KEM-1024 primitive, so
+/// the P-384 hybrid is absent (#199).
+const native_groups: []const NamedGroup = &.{
+    .x25519,
+    .secp256r1,
+    .secp384r1,
+    .x25519_mlkem768,
+    .secp256r1_mlkem768,
+};
+
+/// Approved key agreement: P-256 and P-384. FIPS 140-3 IG excludes curves that
+/// appear in SP 800-186 but not in SP 800-56Arev3, which is X25519. FIPS 203
+/// approves ML-KEM, but the RFC 10024 hybrid composition is this library's own
+/// construction and is not an approved scheme.
+const approved_groups: []const NamedGroup = &.{ .secp256r1, .secp384r1 };
+
+/// Certificate-chain signature schemes (RFC 8446 §4.4.2.2). Chain signatures
+/// verify in tree on every backend, so the list does not vary. Ed25519 is a
+/// chain-signature scheme only, because the engine has no Ed25519
+/// CertificateVerify path.
+const chain_signature_schemes: []const SignatureScheme = &.{
+    .rsa_pkcs1_sha256,
+    .rsa_pkcs1_sha384,
+    .rsa_pkcs1_sha512,
+    .ecdsa_secp256r1_sha256,
+    .ecdsa_secp384r1_sha384,
+    .rsa_pss_rsae_sha256,
+    .rsa_pss_rsae_sha384,
+    .rsa_pss_rsae_sha512,
+    .ed25519,
+};
+
+/// CertificateVerify schemes the libcrypto backends negotiate (RFC 8446
+/// §4.4.3). RSA-PSS with SHA-512 is absent here and present in the native row;
+/// the two lists stay independent so neither grows by accident.
+const provider_verify_schemes: []const SignatureScheme = &.{
+    .ecdsa_secp256r1_sha256,
+    .ecdsa_secp384r1_sha384,
+    .rsa_pss_rsae_sha256,
+    .rsa_pss_rsae_sha384,
+};
+
+/// CertificateVerify schemes native signs and verifies in tree: ECDSA plus
+/// verification-only RSA-PSS at all three hashes.
+const native_verify_schemes: []const SignatureScheme = &.{
+    .ecdsa_secp256r1_sha256,
+    .ecdsa_secp384r1_sha384,
+    .rsa_pss_rsae_sha256,
+    .rsa_pss_rsae_sha384,
+    .rsa_pss_rsae_sha512,
+};
+
+const native: Profile = .{
+    .cipher_suites = all_cipher_suites,
+    .client_groups = native_groups,
+    .server_groups = native_groups,
+    .certificate_verify_schemes = native_verify_schemes,
+    .certificate_signature_schemes = chain_signature_schemes,
+};
+
+const openssl: Profile = .{
+    .cipher_suites = all_cipher_suites,
+    .client_groups = all_groups,
+    .server_groups = all_groups,
+    .certificate_verify_schemes = provider_verify_schemes,
+    .certificate_signature_schemes = chain_signature_schemes,
+};
+
+/// Approved-algorithm capability table. `-Dcrypto-approved-only=true` selects
+/// this table when OpenSSL headers are active.
+///
+/// This narrows negotiation to algorithms a NIST-approved FIPS policy covers.
+/// It is not a validation claim: tls is not a FIPS 140-3 validated module, and
+/// signature verification, the TLS key schedule, all randomness, and (on
+/// OpenSSL) the transcript hash and EC key construction run outside the linked
+/// module. `PRODUCTION_READINESS.md` lists what runs where.
+const openssl_approved: Profile = .{
+    .cipher_suites = approved_cipher_suites,
+    .client_groups = approved_groups,
+    .server_groups = approved_groups,
+    .certificate_verify_schemes = provider_verify_schemes,
+    .certificate_signature_schemes = chain_signature_schemes,
+};
+
+const aws_lc: Profile = .{
+    .cipher_suites = all_cipher_suites,
+    .client_groups = all_groups,
+    .server_groups = all_groups,
+    .certificate_verify_schemes = provider_verify_schemes,
+    .certificate_signature_schemes = chain_signature_schemes,
+};
+
+/// FIPS 140-3 narrowed capability table. Signature verification is outside the
+/// validated module: certificate-chain and CertificateVerify signatures verify
+/// in-tree (#183). `-Dcrypto-approved-only=true` selects this table when
+/// AWS-LC headers are active. The caller is responsible for ensuring the linked
+/// AWS-LC libcrypto is actually a FIPS-validated build. No runtime provider
+/// probing is performed by tls.
+const aws_lc_approved: Profile = .{
+    .cipher_suites = approved_cipher_suites,
+    .client_groups = approved_groups,
+    .server_groups = approved_groups,
+    .certificate_verify_schemes = provider_verify_schemes,
+    .certificate_signature_schemes = chain_signature_schemes,
+};
+
+const boringssl: Profile = .{
+    .cipher_suites = all_cipher_suites,
+    .client_groups = all_groups,
+    .server_groups = all_groups,
+    .certificate_verify_schemes = provider_verify_schemes,
+    .certificate_signature_schemes = chain_signature_schemes,
+};
+
+/// Backend identity inferred from the selected libcrypto headers and FIPS
+/// policy.
 pub const active_backend: Backend = backend.active;
 
-/// True for a compile-time approved-algorithm capability identity.
+/// Selects the NIST-approved row over the full one.
 pub const approved_only: bool = backend.approved_only;
+
+/// The row the selected crypto backend and approval policy resolve to.
+pub const current: Profile = switch (active_backend) {
+    .native => native,
+    .openssl => openssl,
+    .@"openssl-approved" => openssl_approved,
+    .@"aws-lc" => aws_lc,
+    .@"aws-lc-approved" => aws_lc_approved,
+    .boringssl => boringssl,
+};
 
 /// TLS 1.3 cipher suites this build advertises. An approved-only build
 /// advertises AES-GCM only.
@@ -30,6 +202,72 @@ pub const hybrid_groups = [_]NamedGroup{
     .secp256r1_mlkem768,
     .secp384r1_mlkem1024,
 };
+
+comptime {
+    assert(cipher_suites.len > 0);
+    assert(current.certificate_verify_schemes.len > 0);
+    assert(current.certificate_signature_schemes.len > 0);
+    // Without X25519 or P-256 a role could not send or answer a key share at
+    // all, so every row must offer at least one of them.
+    assert(containsGroup(current.client_groups, .x25519) or
+        containsGroup(current.client_groups, .secp256r1));
+    assert(containsGroup(current.server_groups, .x25519) or
+        containsGroup(current.server_groups, .secp256r1));
+    // P-384 and the hybrid groups are implemented for both roles or for
+    // neither; a one-sided row would fail mid-handshake instead of at
+    // negotiation.
+    assert(containsGroup(current.client_groups, .secp384r1) ==
+        containsGroup(current.server_groups, .secp384r1));
+    for (hybrid_groups) |group| {
+        assert(containsGroup(current.client_groups, group) ==
+            containsGroup(current.server_groups, group));
+    }
+    if (active_backend == .native) {
+        assert(containsGroup(current.client_groups, .secp256r1));
+        assert(containsGroup(current.server_groups, .secp256r1));
+        assert(containsGroup(current.client_groups, .secp384r1));
+        assert(containsGroup(current.server_groups, .secp384r1));
+        assert(containsGroup(current.client_groups, .x25519_mlkem768));
+        assert(containsGroup(current.server_groups, .x25519_mlkem768));
+        assert(containsGroup(current.client_groups, .secp256r1_mlkem768));
+        assert(containsGroup(current.server_groups, .secp256r1_mlkem768));
+        assert(!containsGroup(current.client_groups, .secp384r1_mlkem1024));
+        assert(!containsGroup(current.server_groups, .secp384r1_mlkem1024));
+    }
+    if (active_backend != .native) {
+        assertApprovedSubset(openssl_approved, openssl);
+        assertApprovedSubset(aws_lc_approved, aws_lc);
+    }
+}
+
+/// Assert an approved row only ever narrows its unapproved sibling, so a
+/// policy build cannot negotiate an algorithm the full build lacks.
+fn assertApprovedSubset(comptime approved: Profile, comptime base: Profile) void {
+    assertSubset(approved.cipher_suites, base.cipher_suites);
+    assertSubset(approved.client_groups, base.client_groups);
+    assertSubset(approved.server_groups, base.server_groups);
+    assertSubset(approved.certificate_verify_schemes, base.certificate_verify_schemes);
+    assertSubset(approved.certificate_signature_schemes, base.certificate_signature_schemes);
+}
+
+fn assertSubset(comptime subset: anytype, comptime base: anytype) void {
+    for (subset) |item| {
+        var found = false;
+        for (base) |candidate| {
+            if (item == candidate) {
+                found = true;
+                break;
+            }
+        }
+        assert(found);
+    }
+}
+
+/// Report whether `groups` lists `group`. An unknown group misses instead of
+/// indexing, so a hostile supported_groups value stays harmless.
+fn containsGroup(groups: []const NamedGroup, group: NamedGroup) bool {
+    return std.mem.findScalar(NamedGroup, groups, group) != null;
+}
 
 pub const HybridPolicyError = error{
     /// The group list or initial-share relation is malformed.
@@ -56,77 +294,27 @@ pub fn supportsCertificateVerifyScheme(scheme: SignatureScheme) bool {
 
 /// Report whether this build accepts `scheme` in a certificate chain.
 pub fn supportsCertificateSignatureScheme(scheme: SignatureScheme) bool {
-    const schemes = current.certificate_signature_schemes;
-    for (schemes) |supported| {
+    for (current.certificate_signature_schemes) |supported| {
         if (scheme == supported) return true;
     }
     return false;
 }
 
-/// Report whether one role can use a classical group with the active backend.
-/// An approved-only build answers false for X25519.
+/// Report whether one role can use `group` with the active backend. An
+/// approved-only build answers false for X25519 and every hybrid group.
 pub fn supportsGroup(role: Role, group: NamedGroup) bool {
-    return switch (group) {
-        .x25519 => switch (role) {
-            .client => current.client_x25519,
-            .server => current.server_x25519,
-        },
-        .secp256r1 => switch (role) {
-            .client => current.client_p256,
-            .server => current.server_p256,
-        },
-        .secp384r1 => switch (role) {
-            .client => current.client_p384,
-            .server => current.server_p384,
-        },
-        else => supportsHybridGroup(role, group),
+    const groups = switch (role) {
+        .client => current.client_groups,
+        .server => current.server_groups,
     };
+    return containsGroup(groups, group);
 }
 
 /// Report whether one role can use an RFC 10024 group with the active backend.
+/// A classical or unknown group is never a hybrid answer.
 pub fn supportsHybridGroup(role: Role, group: NamedGroup) bool {
-    return switch (role) {
-        .client => supportsClientHybridGroup(group),
-        .server => supportsServerHybridGroup(group),
-    };
-}
-
-pub fn supportsServerX25519() bool {
-    return current.server_x25519;
-}
-
-pub fn supportsServerP256() bool {
-    return current.server_p256;
-}
-
-pub fn supportsServerP384() bool {
-    return current.server_p384;
-}
-
-pub fn supportsClientP384() bool {
-    return current.client_p384;
-}
-
-pub fn supportsClientHybridGroup(group: NamedGroup) bool {
-    return switch (group) {
-        .x25519_mlkem768 => current.client_x25519_mlkem768,
-        .secp256r1_mlkem768 => current.client_secp256r1_mlkem768,
-        .secp384r1_mlkem1024 => current.client_secp384r1_mlkem1024,
-        else => false,
-    };
-}
-
-pub fn supportsServerHybridGroup(group: NamedGroup) bool {
-    return switch (group) {
-        .x25519_mlkem768 => current.server_x25519_mlkem768,
-        .secp256r1_mlkem768 => current.server_secp256r1_mlkem768,
-        .secp384r1_mlkem1024 => current.server_secp384r1_mlkem1024,
-        else => false,
-    };
-}
-
-pub fn supportsServerX25519Mlkem768() bool {
-    return supportsServerHybridGroup(.x25519_mlkem768);
+    if (group.hybridSpec() == null) return false;
+    return supportsGroup(role, group);
 }
 
 /// Validate a borrowed RFC 10024 group list before key generation or wire I/O.
@@ -162,7 +350,7 @@ pub const HybridPolicy = struct {
     /// Validate the compiled support, group list, and initial-share relation.
     pub fn validate(self: HybridPolicy) HybridPolicyError!void {
         if (self.initial_key_share) |group| {
-            if (std.mem.findScalar(NamedGroup, self.supported_groups, group) == null)
+            if (!containsGroup(self.supported_groups, group))
                 return error.InvalidHybridPolicy;
         }
         try validateHybridGroups(.client, self.supported_groups);
@@ -184,17 +372,19 @@ pub fn requiresP384(groups: []const NamedGroup) bool {
     return policy.requiresP384();
 }
 
-test "active backend identity matches the private provider facade" {
+test "active backend identity matches the crypto backend" {
     try testing.expectEqualStrings(@tagName(backend.active), @tagName(active_backend));
     try testing.expectEqual(backend.approved_only, approved_only);
 }
 
 test "signature capability queries match the active backend" {
     for (SignatureScheme.supported_handshake) |scheme| {
-        try testing.expectEqual(
-            supportsCertificateVerifyScheme(scheme),
-            supportsCertificateVerifyScheme(scheme),
-        );
+        const advertised = std.mem.findScalar(
+            SignatureScheme,
+            current.certificate_verify_schemes,
+            scheme,
+        ) != null;
+        try testing.expectEqual(advertised, supportsCertificateVerifyScheme(scheme));
     }
     for (SignatureScheme.supported_certificate) |scheme| {
         const advertised = std.mem.findScalar(
@@ -210,11 +400,11 @@ test "signature capability queries match the active backend" {
 test "hybrid capability queries match the active backend" {
     for (hybrid_groups) |group| {
         try testing.expectEqual(
-            supportsClientHybridGroup(group),
+            supportsGroup(.client, group),
             supportsHybridGroup(.client, group),
         );
         try testing.expectEqual(
-            supportsServerHybridGroup(group),
+            supportsGroup(.server, group),
             supportsHybridGroup(.server, group),
         );
     }
@@ -286,5 +476,157 @@ test "approved: active capabilities follow the build policy" {
         try testing.expect(!supportsCipherSuite(.chacha20_poly1305_sha256));
     } else {
         try testing.expect(supportsCipherSuite(.chacha20_poly1305_sha256));
+    }
+}
+
+test "capabilities are non-empty for the active backend" {
+    try testing.expect(cipher_suites.len > 0);
+    try testing.expect(supportsGroup(.client, .x25519) or
+        supportsGroup(.client, .secp256r1));
+    try testing.expect(supportsGroup(.server, .x25519) or
+        supportsGroup(.server, .secp256r1));
+    try testing.expect(current.certificate_verify_schemes.len > 0);
+    try testing.expect(current.certificate_signature_schemes.len > 0);
+}
+
+test "client group capabilities match implemented client key-share plumbing" {
+    try testing.expect(supportsGroup(.client, .x25519) or
+        supportsGroup(.client, .secp256r1));
+    if (active_backend == .native) try testing.expect(supportsGroup(.client, .x25519));
+    try testing.expect(supportsGroup(.client, .secp256r1));
+}
+
+test "native capabilities scope RSA to verification" {
+    if (active_backend != .native) return error.SkipZigTest;
+    const pkcs1_schemes = [_]SignatureScheme{
+        .rsa_pkcs1_sha256,
+        .rsa_pkcs1_sha384,
+        .rsa_pkcs1_sha512,
+    };
+    for (pkcs1_schemes) |scheme| {
+        try testing.expect(std.mem.findScalar(
+            SignatureScheme,
+            current.certificate_signature_schemes,
+            scheme,
+        ) != null);
+        try testing.expect(std.mem.findScalar(
+            SignatureScheme,
+            current.certificate_verify_schemes,
+            scheme,
+        ) == null);
+    }
+    const pss_schemes = [_]SignatureScheme{
+        .rsa_pss_rsae_sha256,
+        .rsa_pss_rsae_sha384,
+        .rsa_pss_rsae_sha512,
+    };
+    for (pss_schemes) |scheme| {
+        try testing.expect(std.mem.findScalar(
+            SignatureScheme,
+            current.certificate_verify_schemes,
+            scheme,
+        ) != null);
+        try testing.expect(std.mem.findScalar(
+            SignatureScheme,
+            current.certificate_signature_schemes,
+            scheme,
+        ) != null);
+    }
+    try testing.expect(supportsGroup(.client, .x25519_mlkem768));
+    try testing.expect(supportsGroup(.server, .x25519_mlkem768));
+    try testing.expect(supportsGroup(.client, .secp256r1_mlkem768));
+    try testing.expect(supportsGroup(.server, .secp256r1_mlkem768));
+    try testing.expect(!supportsGroup(.client, .secp384r1_mlkem1024));
+    try testing.expect(!supportsGroup(.server, .secp384r1_mlkem1024));
+}
+
+test "approved: chacha20_poly1305_sha256 excluded from the approved cipher_suites" {
+    const suites = switch (active_backend) {
+        .openssl, .@"openssl-approved" => openssl_approved.cipher_suites,
+        .@"aws-lc", .@"aws-lc-approved" => aws_lc_approved.cipher_suites,
+        .boringssl, .native => return error.SkipZigTest,
+    };
+    for (suites) |suite| try testing.expect(suite != .chacha20_poly1305_sha256);
+}
+
+test "approved: x25519 excluded from the approved group capability" {
+    const caps = switch (active_backend) {
+        .openssl, .@"openssl-approved" => openssl_approved,
+        .@"aws-lc", .@"aws-lc-approved" => aws_lc_approved,
+        .boringssl, .native => return error.SkipZigTest,
+    };
+    try testing.expect(!containsGroup(caps.client_groups, .x25519));
+    try testing.expect(!containsGroup(caps.server_groups, .x25519));
+    try testing.expect(containsGroup(caps.client_groups, .secp256r1));
+    try testing.expect(containsGroup(caps.server_groups, .secp256r1));
+}
+
+fn approvedCertSigSchemes(comptime family: @TypeOf(active_backend)) []const SignatureScheme {
+    return switch (family) {
+        .openssl => openssl_approved.certificate_signature_schemes,
+        .@"aws-lc" => aws_lc_approved.certificate_signature_schemes,
+        else => unreachable,
+    };
+}
+
+test "approved: certificate_signature_schemes cover the FIPS 186-5 signature families" {
+    const schemes = switch (active_backend) {
+        .openssl, .@"openssl-approved" => approvedCertSigSchemes(.openssl),
+        .@"aws-lc", .@"aws-lc-approved" => approvedCertSigSchemes(.@"aws-lc"),
+        .boringssl, .native => return error.SkipZigTest,
+    };
+    // FIPS 186-5 approves RSASSA-PKCS1-v1_5, ECDSA, and EdDSA.
+    try testing.expect(std.mem.findScalar(SignatureScheme, schemes, .rsa_pkcs1_sha256) != null);
+    try testing.expect(std.mem.findScalar(
+        SignatureScheme,
+        schemes,
+        .ecdsa_secp256r1_sha256,
+    ) != null);
+    try testing.expect(std.mem.findScalar(SignatureScheme, schemes, .ed25519) != null);
+}
+
+test "approved: hybrid groups disabled in the approved capability table" {
+    const caps = switch (active_backend) {
+        .openssl, .@"openssl-approved" => openssl_approved,
+        .@"aws-lc", .@"aws-lc-approved" => aws_lc_approved,
+        .boringssl, .native => return error.SkipZigTest,
+    };
+    for (hybrid_groups) |group| {
+        try testing.expect(!containsGroup(caps.client_groups, group));
+        try testing.expect(!containsGroup(caps.server_groups, group));
+    }
+}
+
+test "approved: approved capabilities are a subset of the default capabilities" {
+    const fips_caps = switch (active_backend) {
+        .openssl, .@"openssl-approved" => openssl_approved,
+        .@"aws-lc", .@"aws-lc-approved" => aws_lc_approved,
+        .boringssl, .native => return error.SkipZigTest,
+    };
+    const base_caps = switch (active_backend) {
+        .openssl, .@"openssl-approved" => openssl,
+        .@"aws-lc", .@"aws-lc-approved" => aws_lc,
+        .boringssl, .native => return error.SkipZigTest,
+    };
+    for (fips_caps.cipher_suites) |suite| {
+        try testing.expect(std.mem.findScalar(
+            CipherSuite,
+            base_caps.cipher_suites,
+            suite,
+        ) != null);
+    }
+    for (fips_caps.certificate_verify_schemes) |scheme| {
+        try testing.expect(std.mem.findScalar(
+            SignatureScheme,
+            base_caps.certificate_verify_schemes,
+            scheme,
+        ) != null);
+    }
+    for (fips_caps.certificate_signature_schemes) |scheme| {
+        try testing.expect(std.mem.findScalar(
+            SignatureScheme,
+            base_caps.certificate_signature_schemes,
+            scheme,
+        ) != null);
     }
 }

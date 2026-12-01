@@ -1323,7 +1323,7 @@ fn resetEarlyDataStateForRetry(self: *ServerHandshake, offered_early_data: bool)
 
 fn supportsHybridGroup(self: *const ServerHandshake, group: NamedGroup) bool {
     const spec = group.hybridSpec() orelse return false;
-    if (!capabilities.supportsServerHybridGroup(group)) return false;
+    if (!capabilities.supportsHybridGroup(.server, group)) return false;
     if (spec.classical_group == .secp384r1 and self.keypairs.p384 == null)
         return false;
     return mem.findScalar(NamedGroup, self.hybrid_groups, group) != null;
@@ -1558,7 +1558,7 @@ fn processClientHelloMessage(
 
     const client_key_share: ClientKeyShare = if (self.retry_selected_group) |selected_group|
         switch (selected_group) {
-            .x25519 => if (capabilities.supportsServerX25519()) blk: {
+            .x25519 => if (capabilities.supportsGroup(.server, .x25519)) blk: {
                 if (ch.public_key) |public_key| {
                     if (ch.public_key_p256 != null or ch.public_key_p384 != null or
                         ch.hybrid_key_shares.len != 0)
@@ -1569,7 +1569,7 @@ fn processClientHelloMessage(
                 }
                 return error.IllegalParameter;
             } else return error.IllegalParameter,
-            .secp256r1 => if (capabilities.supportsServerP256()) blk: {
+            .secp256r1 => if (capabilities.supportsGroup(.server, .secp256r1)) blk: {
                 if (ch.public_key_p256) |public_key| {
                     if (ch.public_key != null or ch.public_key_p384 != null or
                         ch.hybrid_key_shares.len != 0)
@@ -1580,7 +1580,7 @@ fn processClientHelloMessage(
                 }
                 return error.IllegalParameter;
             } else return error.IllegalParameter,
-            .secp384r1 => if ((capabilities.supportsServerP384() and
+            .secp384r1 => if ((capabilities.supportsGroup(.server, .secp384r1) and
                 self.keypairs.p384 != null))
             blk: {
                 if (ch.public_key_p384) |public_key| {
@@ -1625,14 +1625,14 @@ fn processClientHelloMessage(
         self.resetEarlyDataStateForRetry(ch.offered_early_data);
         self.state = .wait_ch;
         return hrr;
-    } else if (ch.public_key != null and capabilities.supportsServerX25519())
+    } else if (ch.public_key != null and capabilities.supportsGroup(.server, .x25519))
         .{ .x25519 = ch.public_key.? }
-    else if (ch.public_key_p256 != null and capabilities.supportsServerP256())
+    else if (ch.public_key_p256 != null and capabilities.supportsGroup(.server, .secp256r1))
         .{ .secp256r1 = ch.public_key_p256.? }
     else if (ch.public_key_p384 != null and
-        (capabilities.supportsServerP384() and self.keypairs.p384 != null))
+        (capabilities.supportsGroup(.server, .secp384r1) and self.keypairs.p384 != null))
         .{ .secp384r1 = ch.public_key_p384.? }
-    else if (ch.groups.contains(.x25519) and capabilities.supportsServerX25519()) {
+    else if (ch.groups.contains(.x25519) and capabilities.supportsGroup(.server, .x25519)) {
         const hrr = try self.encodeHelloRetryRequest(
             ch_msg,
             &ch,
@@ -1644,7 +1644,7 @@ fn processClientHelloMessage(
         self.resetEarlyDataStateForRetry(ch.offered_early_data);
         self.state = .wait_ch;
         return hrr;
-    } else if (ch.groups.contains(.secp256r1) and capabilities.supportsServerP256()) {
+    } else if (ch.groups.contains(.secp256r1) and capabilities.supportsGroup(.server, .secp256r1)) {
         const hrr = try self.encodeHelloRetryRequest(
             ch_msg,
             &ch,
@@ -1657,7 +1657,7 @@ fn processClientHelloMessage(
         self.state = .wait_ch;
         return hrr;
     } else if (ch.groups.contains(.secp384r1) and
-        (capabilities.supportsServerP384() and self.keypairs.p384 != null))
+        (capabilities.supportsGroup(.server, .secp384r1) and self.keypairs.p384 != null))
     {
         const hrr = try self.encodeHelloRetryRequest(
             ch_msg,
@@ -3232,7 +3232,7 @@ fn clientEcdsaScalar() []const u8 {
 fn firstSupportedHrrTriggerGroup() ?NamedGroup {
     const candidates = [_]NamedGroup{ .x25519_mlkem768, .secp256r1_mlkem768 };
     for (candidates) |group| {
-        if (capabilities.supportsServerHybridGroup(group)) return group;
+        if (capabilities.supportsHybridGroup(.server, group)) return group;
     }
     return null;
 }
@@ -9199,7 +9199,7 @@ const ExternalHrrBinderCase = enum { valid, tampered };
 
 fn expectExternalPskHrr(case: ExternalHrrBinderCase) !void {
     const group: NamedGroup = .secp256r1_mlkem768;
-    if (!capabilities.supportsServerHybridGroup(group)) return error.SkipZigTest;
+    if (!capabilities.supportsHybridGroup(.server, group)) return error.SkipZigTest;
     const identity = "nvme0n1";
     const psk: [32]u8 = @splat(0x42);
     var client: ClientHandshake = .init(.{
@@ -9746,7 +9746,7 @@ test "in-memory RFC 10024 PSK resumption matrix reaches app data" {
     };
     var tested = false;
     for (groups) |group| {
-        if (!capabilities.supportsServerHybridGroup(group)) continue;
+        if (!capabilities.supportsHybridGroup(.server, group)) continue;
         tested = true;
         try expectInMemoryPskResumption(group, .direct, .aes_128_gcm_sha256);
     }
@@ -9764,7 +9764,7 @@ test "in-memory RFC 10024 PSK resumption survives HRR" {
     };
     var tested = false;
     for (groups) |group| {
-        if (!capabilities.supportsServerHybridGroup(group)) continue;
+        if (!capabilities.supportsHybridGroup(.server, group)) continue;
         tested = true;
         try expectInMemoryPskResumption(
             group,
@@ -9785,7 +9785,7 @@ test "in-memory RFC 10024 SHA-384 PSK resumption survives HRR" {
     };
     var tested = false;
     for (groups) |group| {
-        if (!capabilities.supportsServerHybridGroup(group)) continue;
+        if (!capabilities.supportsHybridGroup(.server, group)) continue;
         tested = true;
         try expectInMemoryPskResumption(
             group,
@@ -12110,8 +12110,8 @@ test "0-RTT: processClientFinished rejects Finished before EndOfEarlyData" {
 // RFC 8446 §4.2.8 / RFC 10024 §4.1 — when a client sends multiple hybrid
 // shares, the server chooses in its configured preference order.
 test "preferredHybridShare follows server preference" {
-    if (!capabilities.supportsServerHybridGroup(.x25519_mlkem768) or
-        !capabilities.supportsServerHybridGroup(.secp256r1_mlkem768))
+    if (!capabilities.supportsHybridGroup(.server, .x25519_mlkem768) or
+        !capabilities.supportsHybridGroup(.server, .secp256r1_mlkem768))
     {
         return error.SkipZigTest;
     }
@@ -12257,7 +12257,7 @@ test "in-memory RFC 10024 hybrid group matrix reaches app data" {
 
     for (hybrid_derivations) |case| {
         const group = case.group;
-        if (!capabilities.supportsServerHybridGroup(group)) continue;
+        if (!capabilities.supportsHybridGroup(.server, group)) continue;
         tested = true;
 
         const enabled_groups = [_]NamedGroup{group};
@@ -12310,7 +12310,7 @@ test "RFC 10024 hybrid group matrix negotiates through HRR" {
 
     for (hybrid_derivations) |case| {
         const group = case.group;
-        if (!capabilities.supportsServerHybridGroup(group)) continue;
+        if (!capabilities.supportsHybridGroup(.server, group)) continue;
         tested = true;
 
         const enabled_groups = [_]NamedGroup{group};
@@ -12384,7 +12384,7 @@ test "RFC 10024 hybrid group matrix negotiates through HRR" {
 // RFC 8446 §4.2.7, RFC 10024 §4 — a server that has not enabled hybrid
 // groups may ignore a valid hybrid share and select an offered classical share.
 test "hybrid share requires explicit server policy" {
-    if (!capabilities.supportsClientHybridGroup(.secp256r1_mlkem768))
+    if (!capabilities.supportsHybridGroup(.client, .secp256r1_mlkem768))
         return error.SkipZigTest;
 
     var client_keys: KeyPairs = .initWithP256(

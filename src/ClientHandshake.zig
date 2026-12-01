@@ -1688,7 +1688,7 @@ pub fn processHelloRetryRequest(
         .secp256r1_mlkem768,
         .secp384r1_mlkem1024,
         => {
-            if (!capabilities.supportsClientHybridGroup(group) or
+            if (!capabilities.supportsHybridGroup(.client, group) or
                 mem.findScalar(
                     NamedGroup,
                     self.hybrid.supported_groups,
@@ -4839,7 +4839,7 @@ test "ClientHello2 encoder rejects oversized PSK extensions" {
 // past the single-record plaintext limit.
 test "processHelloRetryRequest rejects an oversized ClientHello2" {
     const group: NamedGroup = .secp256r1_mlkem768;
-    if (!capabilities.supportsClientHybridGroup(group)) return error.SkipZigTest;
+    if (!capabilities.supportsHybridGroup(.client, group)) return error.SkipZigTest;
     const identity: [16000]u8 = @splat(0x61);
     const psk: [32]u8 = @splat(0x42);
     var hs: ClientHandshake = .init(.{
@@ -4872,7 +4872,7 @@ test "processHelloRetryRequest rejects an oversized ClientHello2" {
 // RFC 8446 §4.2.9, RFC 10024 §4.1 — psk_dhe_ke retains the configured
 // hybrid supported-group and initial key-share policy.
 test "startWithPsk: advertises configured RFC 10024 key share" {
-    if (!capabilities.supportsClientHybridGroup(.secp256r1_mlkem768))
+    if (!capabilities.supportsHybridGroup(.client, .secp256r1_mlkem768))
         return error.SkipZigTest;
 
     const psk: [32]u8 = @splat(0x42);
@@ -6050,7 +6050,7 @@ test "processHelloRetryRequest: transcript collapse matches §4.4.1" {
 // the cipher suite selected by HelloRetryRequest.
 test "processHelloRetryRequest: removes PSK with incompatible hash" {
     const group: NamedGroup = .x25519_mlkem768;
-    if (!capabilities.supportsClientHybridGroup(group)) return error.SkipZigTest;
+    if (!capabilities.supportsHybridGroup(.client, group)) return error.SkipZigTest;
 
     var hs: ClientHandshake = .init(.{
         .keypairs = try hrrTestKeyPairs(),
