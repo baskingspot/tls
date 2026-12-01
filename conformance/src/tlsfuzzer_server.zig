@@ -147,10 +147,18 @@ fn handleConnection(
     const random = harness.randomBytes(io);
     // RFC 8446 §5.1 — provide storage for fragmented ClientHello reassembly.
     var reassembly_buf: [tls.ServerHandshake.ch_reassembly_buffer_size]u8 = undefined;
+    const cert_der = switch (credential) {
+        .ecdsa => harness.testCertDer(),
+        .rsa => harness.testRsaCertDer(),
+    };
     var hs: tls.ServerHandshake = .init(
         .{
             .alpn_protocols = &.{ "http/1.1", "h2" },
             .hybrid_groups = groups,
+            .credentials = .{ .single = .{
+                .chain = .init(&.{cert_der}),
+                .signer = signer.signer(),
+            } },
         },
         .{
             .keypairs = .initWithP256P384(
@@ -163,11 +171,6 @@ fn handleConnection(
         },
     );
     defer hs.deinit();
-    const cert_der = switch (credential) {
-        .ecdsa => harness.testCertDer(),
-        .rsa => harness.testRsaCertDer(),
-    };
-    try hs.setCredentials(&.{cert_der}, signer.signer());
 
     var in_buf: [tls.frame.header_len + tls.frame.max_ciphertext_len]u8 = undefined;
     var out_buf: [harness.max_wire_record_len]u8 = undefined;
@@ -187,7 +190,7 @@ fn handleConnection(
             .write => |bytes| {
                 try tls.io.writeAll(io, stream, bytes);
                 hs.completeWrite();
-                if (hs.sendPreparedServerFlight(&out_buf) catch |err| {
+                if (hs.sendServerFlight(&out_buf) catch |err| {
                     harness.sendBestEffortAlert(io, &hs, stream, err, &out_buf);
                     return;
                 }) |flight| {

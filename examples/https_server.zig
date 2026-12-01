@@ -61,9 +61,15 @@ pub fn main(init: std.process.Init) !void {
     const server_keypair: tls.x25519.KeyPair = .generate();
     var random: tls.Random = undefined;
     io.random(&random.data);
+    var signer = try tls.signature.PrivateKey.fromP256Scalar(scalar[0..32]);
+    defer signer.deinit();
     var hs: tls.ServerHandshake = .init(
         .{
             .alpn_protocols = &.{"http/1.1"},
+            .credentials = .{ .single = .{
+                .chain = .init(&.{cert_der}),
+                .signer = signer.signer(),
+            } },
         },
         .{
             .keypairs = try .init(server_keypair),
@@ -71,10 +77,6 @@ pub fn main(init: std.process.Init) !void {
         },
     );
     defer hs.deinit();
-
-    var signer = try tls.signature.PrivateKey.fromP256Scalar(scalar[0..32]);
-    defer signer.deinit();
-    try hs.setCredentials(&.{cert_der}, signer.signer());
 
     var storage: tls.RecordBuffer.Storage = .empty;
     var rb: tls.RecordBuffer = .init(&storage.buffer);

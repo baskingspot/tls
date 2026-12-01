@@ -236,7 +236,7 @@ fn abortEarlyServer() CheckError!void {
             error.IdentityElement
         else
             error.MalformedKeyShare;
-        if (err != expected or server.state != .wait_ch or server.early_rx != null)
+        if (err != expected or server.state() != .wait_ch or server.early_rx != null)
             return error.UnexpectedBackendResult;
         return;
     };
@@ -276,7 +276,7 @@ fn abortClientFinished() CheckError!void {
         return error.UnexpectedBackendResult;
     _ = client.handleRecord(server_wire[0..server_hello.len], &client_wire) catch
         return error.UnexpectedBackendResult;
-    const flight = (server.sendPreparedServerFlight(&server_wire) catch
+    const flight = (server.sendServerFlight(&server_wire) catch
         return error.UnexpectedBackendResult) orelse return error.UnexpectedBackendResult;
     _ = client.handleRecord(server_wire[0..flight.len], &.{}) catch |err| {
         if (err != error.BufferTooShort or client.state() != .wait_ee)

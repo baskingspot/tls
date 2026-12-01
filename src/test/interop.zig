@@ -375,19 +375,23 @@ test "tls-to-tls TCP KeyUpdate round trip with ChaCha20-Poly1305" {
 
             var random: tls.Random = .empty;
             entropy.fill(&random.data);
+            const suites = [_]tls.CipherSuite{.chacha20_poly1305_sha256};
+            var signer = try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]);
+            defer signer.deinit();
             var hs: tls.ServerHandshake = .init(
-                .{},
+                .{
+                    .supported_suites = &suites,
+                    .credentials = .{ .single = .{
+                        .chain = .init(&.{server_cert_der}),
+                        .signer = signer.signer(),
+                    } },
+                },
                 .{
                     .keypairs = try .init(c.server_keypair),
                     .random = random,
                 },
             );
             defer hs.deinit();
-            const suites = [_]tls.CipherSuite{.chacha20_poly1305_sha256};
-            hs.supportSuites(&suites);
-            var signer = try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]);
-            defer signer.deinit();
-            try hs.setCredentials(&.{server_cert_der}, signer.signer());
 
             var storage: tls.RecordBuffer.Storage = .empty;
             var rb: tls.RecordBuffer = .init(&storage.buffer);
@@ -1354,7 +1358,17 @@ fn serve(
     else
         null;
     const groups = [_]tls.kex.NamedGroup{hybrid_group orelse .x25519_mlkem768};
-    var server_config: tls.ServerHandshake.ServerConfig = .{};
+    const supported = [_]tls.CipherSuite{suite};
+    var signer = try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]);
+    defer signer.deinit();
+    var server_config: tls.ServerHandshake.ServerConfig = .{
+        .supported_suites = &supported,
+        .alpn_protocols = &.{alpn_protocol},
+        .credentials = .{ .single = .{
+            .chain = .init(&.{server_cert_der}),
+            .signer = signer.signer(),
+        } },
+    };
     server_config.psk_lookup = if (ticket_phase == .reuse) .{
         .context = ticket_state.?,
         .lookup = ServerTicketState.lookup,
@@ -1366,13 +1380,6 @@ fn serve(
     };
     var hs: tls.ServerHandshake = .init(server_config, hs_config);
     defer hs.deinit();
-    hs.supportAlpn(&.{alpn_protocol});
-    const supported = [_]tls.CipherSuite{suite};
-    hs.supportSuites(&supported);
-
-    var signer = try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]);
-    defer signer.deinit();
-    try hs.setCredentials(&.{server_cert_der}, signer.signer());
 
     var storage: tls.RecordBuffer.Storage = .empty;
     var rb: tls.RecordBuffer = .init(&storage.buffer);
@@ -1403,7 +1410,7 @@ fn serveRecords(
                 .write => |w| {
                     try tls.io.writeAll(testing.io, stream, w);
                     hs.completeWrite();
-                    if (try hs.sendPreparedServerFlight(out)) |flight| {
+                    if (try hs.sendServerFlight(out)) |flight| {
                         try tls.io.writeAll(testing.io, stream, flight);
                         hs.completeWrite();
                     }
@@ -1543,10 +1550,19 @@ fn serveClientAuth(stream: Stream) !void {
     var server_random: tls.Random = .empty;
     entropy.fill(&server_random.data);
 
+    const supported = [_]tls.CipherSuite{.aes_128_gcm_sha256};
+    var signer = try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]);
+    defer signer.deinit();
     var hs: tls.ServerHandshake = .init(
         .{
+            .supported_suites = &supported,
+            .alpn_protocols = &.{alpn_protocol},
             .client_auth = .required,
             .insecure_no_client_chain_anchor = true,
+            .credentials = .{ .single = .{
+                .chain = .init(&.{server_cert_der}),
+                .signer = signer.signer(),
+            } },
         },
         .{
             .keypairs = try .init(server_keypair),
@@ -1554,13 +1570,6 @@ fn serveClientAuth(stream: Stream) !void {
         },
     );
     defer hs.deinit();
-    hs.supportAlpn(&.{alpn_protocol});
-    const supported = [_]tls.CipherSuite{.aes_128_gcm_sha256};
-    hs.supportSuites(&supported);
-
-    var signer = try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]);
-    defer signer.deinit();
-    try hs.setCredentials(&.{server_cert_der}, signer.signer());
 
     var storage: tls.RecordBuffer.Storage = .empty;
     var rb: tls.RecordBuffer = .init(&storage.buffer);
@@ -1587,7 +1596,7 @@ fn clientAuthRecords(
                 .write => |w| {
                     try tls.io.writeAll(testing.io, stream, w);
                     hs.completeWrite();
-                    if (try hs.sendPreparedServerFlight(out)) |flight| {
+                    if (try hs.sendServerFlight(out)) |flight| {
                         try tls.io.writeAll(testing.io, stream, flight);
                         hs.completeWrite();
                     }

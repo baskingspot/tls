@@ -620,36 +620,11 @@ pub const ServerEngine = union(enum) {
     }
 
     pub fn useHandshakeBuffer(self: *ServerEngine, storage: []u8) void {
-        self.handshakeEngine().useHandshakeBuffer(storage);
+        self.handshakeEngine().bindStorage(.{ .reassembly = storage });
     }
 
     pub fn useClientCertificateBuffer(self: *ServerEngine, storage: []u8) void {
-        self.handshakeEngine().useClientCertificateBuffer(storage);
-    }
-
-    pub fn setCredentials(
-        self: *ServerEngine,
-        certs_der: []const []const u8,
-        signer: tls.signature.Signer,
-    ) tls.ServerHandshake.CredentialError!void {
-        try self.handshakeEngine().setCredentials(certs_der, signer);
-    }
-
-    /// The client-auth policy is written once, before the handshake starts.
-    /// Union arms cannot expose fields, so the writes live here.
-    pub fn setClientAuth(
-        self: *ServerEngine,
-        mode: tls.ServerHandshake.ClientAuthPolicy,
-        trust: ClientTrust,
-        now_sec: i64,
-    ) void {
-        const hs = self.handshakeEngine();
-        hs.client_auth = mode;
-        switch (trust) {
-            .bundle => |b| hs.client_cert_policy.bundle = b,
-            .insecure => hs.client_cert_policy.insecure_no_chain_anchor = true,
-        }
-        hs.client_cert_policy.now_sec = now_sec;
+        self.handshakeEngine().bindStorage(.{ .client_certificate = storage });
     }
 
     pub fn isConnected(self: *const ServerEngine) bool {
@@ -757,7 +732,7 @@ pub const ServerEngine = union(enum) {
         // Verification is done, so the caller's trust bundle is no longer
         // borrowed. Dropping it here means the husk already holds no pointer
         // into caller memory by the time it is deinited.
-        hs.client_cert_policy.bundle = null;
+        hs.core.client_auth.verification.bundle = null;
         // Read the metadata first: extraction wipes the moved-from keys, and
         // these three are the whole of what `Info` reports afterwards.
         const alpn = hs.selectedAlpnProtocol();
@@ -1517,17 +1492,27 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
 
         // ── Init helpers ──────────────
 
-        /// Apply one client-auth mode's core wiring: the policy tag, the
-        /// trust anchors, and the wall clock client-certificate validity is
-        /// checked against. RFC 8446 §4.4.2. Server role only (accept is the
-        /// only caller, so a client instantiation never analyzes this).
-        fn wireClientAuth(
-            s: *Self,
-            mode: tls.ServerHandshake.ClientAuthPolicy,
-            trust: ClientTrust,
-            io: Io,
-        ) void {
-            s.hs.setClientAuth(mode, trust, Io.Timestamp.now(io, .real).toSeconds());
+        fn serverConfig(options: Options, io: Io) tls.ServerHandshake.ServerConfig {
+            var server_policy: tls.ServerHandshake.ServerConfig = .{
+                .alpn_protocols = options.alpn,
+                .hybrid_groups = options.hybrid_groups,
+                .credentials = .{ .single = .{
+                    .chain = .init(options.cert_chain),
+                    .signer = options.signer,
+                } },
+            };
+            switch (options.client_auth) {
+                .none => {},
+                inline .optional, .required => |trust, mode| {
+                    server_policy.client_auth = if (mode == .optional) .optional else .required;
+                    server_policy.client_auth_now_sec = Io.Timestamp.now(io, .real).toSeconds();
+                    switch (trust) {
+                        .bundle => |bundle| server_policy.client_auth_bundle = bundle,
+                        .insecure => server_policy.insecure_no_client_chain_anchor = true,
+                    }
+                },
+            }
+            return server_policy;
         }
 
         fn init(io: Io, sock: net.Stream, hs: Hs) Self {
@@ -1722,10 +1707,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     }
 
                     scratch.hs = .init(
-                        .{
-                            .alpn_protocols = options.alpn,
-                            .hybrid_groups = options.hybrid_groups,
-                        },
+                        serverConfig(options, io),
                         .{
                             .keypairs = keypairs,
                             .random = random,
@@ -1740,23 +1722,12 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     defer scratch.reassembly.secureZero();
                     defer scratch.hs.deinit();
 
-                    scratch.hs.useHandshakeBuffer(&scratch.reassembly.data);
+                    scratch.hs.bindStorage(.{ .reassembly = &scratch.reassembly.data });
                     s.* = .init(io, sock, .{ .handshaking = &scratch.hs });
                     s.finishInit();
                     errdefer s.deinit();
-
-                    s.hs.setCredentials(options.cert_chain, options.signer) catch
+                    scratch.hs.server_credentials.validate() catch
                         return error.InvalidOptions;
-
-                    // Client trust is borrowed only while accept drives the
-                    // handshake; `extractEstablished` drops the borrow, and the
-                    // established connection retains the verified leaf, not the
-                    // caller's trust bundle.
-                    switch (options.client_auth) {
-                        .none => {},
-                        .optional => |trust| s.wireClientAuth(.optional, trust, io),
-                        .required => |trust| s.wireClientAuth(.required, trust, io),
-                    }
 
                     try s.driveServerHandshake();
 

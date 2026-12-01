@@ -410,7 +410,7 @@ test "handshake core phases: rejected server ClientHello2 is retry-safe" {
     server.usePeerShareStorage(&shares);
     try server.provideClientHello(.plaintext, ch1, .aes_128_gcm_sha256);
     var hrr_buf: [256]u8 = undefined;
-    const hrr = try server.sendHelloRetryRequest(.secp256r1, &hrr_buf);
+    const hrr = try server.sendHelloRetryRequest(.secp256r1, "", &hrr_buf);
     _ = try client.acceptHelloRetryRequest(.plaintext, hrr);
     var ch2_buf: [2048]u8 = undefined;
     const ch2 = try client.sendClientHello2(.secp256r1, .zero, keys, &ch2_buf);

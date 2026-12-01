@@ -562,13 +562,18 @@ test "handleRecord: client Finished failure rolls back the whole server flight" 
         .insecure_no_chain_anchor = true,
     });
     defer client.deinit();
-    var server: tls.ServerHandshake = .init(.{}, .{
+    var signer: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    defer signer.deinit();
+    var server: tls.ServerHandshake = .init(.{
+        .credentials = .{ .single = .{
+            .chain = .init(&.{&fixtures.server_ecdsa_cert_der}),
+            .signer = signer.signer(),
+        } },
+    }, .{
         .keypairs = try .init(.generate()),
         .random = .zero,
     });
     defer server.deinit();
-    var signer: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
-    defer signer.deinit();
 
     var client_out: [4096]u8 = undefined;
     var server_out: [4096]u8 = undefined;
@@ -576,13 +581,7 @@ test "handleRecord: client Finished failure rolls back the whole server flight" 
     client.completeWrite();
     const sh = try server.acceptClientHello(hello, &server_out);
     try client.processServerHello(sh[frame.header_len..]);
-    var plaintext: [4096]u8 = undefined;
-    const flight = try server.sendAuthenticatedFlight(
-        &.{&fixtures.server_ecdsa_cert_der},
-        signer.signer(),
-        &plaintext,
-        &server_out,
-    );
+    const flight = (try server.sendServerFlight(&server_out)).?;
     var first: [4096]u8 = undefined;
     var retry: [4096]u8 = undefined;
     @memcpy(first[0..flight.len], flight);

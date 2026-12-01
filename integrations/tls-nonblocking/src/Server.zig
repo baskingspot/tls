@@ -80,12 +80,17 @@ pub fn init(
     config: Handshake.Config,
     buffers: Buffers,
 ) InitError!void {
-    try options.handshake.validate(&config.keypairs);
     if (options.cert_chain.len == 0) return error.MissingCredentials;
+    var handshake_config = options.handshake;
+    handshake_config.credentials = .{ .single = .{
+        .chain = .init(options.cert_chain),
+        .signer = options.signer,
+    } };
+    try handshake_config.validate(&config.keypairs);
     if (buffers.record.len < RecordBuffer.min_storage) return error.BufferTooSmall;
     if (buffers.out.len < frame.max_wire_record_len) return error.BufferTooSmall;
     self.* = .{
-        .hs = .init(options.handshake, config),
+        .hs = .init(handshake_config, config),
         .records = .init(buffers.record),
         .out = buffers.out,
         .pending_send = &.{},
@@ -96,8 +101,6 @@ pub fn init(
         .failure = null,
         .fatal_alert = null,
     };
-    errdefer self.hs.deinit();
-    try self.hs.setCredentials(options.cert_chain, options.signer);
 }
 
 /// Release backend state and inline secrets. Does not erase borrowed buffers.
@@ -187,7 +190,7 @@ pub fn next(self: *Server) Error!Event {
     // An echo caller can retain RX until write() succeeds. Service owed TX first.
     if (self.state == .handshaking) {
         if (self.pending_send.len != 0) return .need_output;
-        if (self.hs.sendPreparedServerFlight(self.out) catch |err| return self.fail(err)) |bytes| {
+        if (self.hs.sendServerFlight(self.out) catch |err| return self.fail(err)) |bytes| {
             self.pending_send = bytes;
             return .need_output;
         }

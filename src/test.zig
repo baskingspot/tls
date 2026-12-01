@@ -47,6 +47,7 @@ test {
     _ = @import("test/interop.zig");
     _ = @import("test/handshake_wire_goldens.zig");
     _ = @import("test/handshake_client_scenarios.zig");
+    _ = @import("test/handshake_server_scenarios.zig");
     _ = @import("test/handshake_core_phases.zig");
     _ = @import("fuzz_compat.zig");
     _ = @import("test/certificate_name_constraints_differential_test.zig");

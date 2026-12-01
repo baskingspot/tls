@@ -212,6 +212,7 @@ pub const Error = error{
         TooManyNewSessionTickets,
         InvalidHandshakeType,
         NoCommonSignatureScheme,
+        MissingServerCredentials,
         UnsupportedCipherSuite,
         ClientHelloTooLarge,
         HandshakeBufferTooShort,
@@ -1884,7 +1885,7 @@ pub const Server = struct {
     peer_shares: [6]PeerShare,
     peer_share_count: u8,
     allowed_extensions: []const extension_type.ExtraExtension,
-    extension_sink: extension_type.ExtensionSink,
+    extension_sink: ?*extension_type.ExtensionSink,
     send_extensions: []const extension_type.ExtraExtension,
     hybrid_groups: []const kex.NamedGroup,
     early_data_skip_limit: u32,
@@ -1908,12 +1909,13 @@ pub const Server = struct {
         certificate_storage: buffer.Slice(u8),
     };
 
+    // ast-grep-ignore: public-struct-field-default -- existing literals remain resumption entries
     pub const PskEntry = struct {
         psk: []const u8,
         cipher_suite: CipherSuite,
-        kind: hkdf.PskKind,
-        max_early_data_size: ?u32,
-        alpn: ?[]const u8,
+        kind: hkdf.PskKind = .resumption,
+        max_early_data_size: ?u32 = null,
+        alpn: ?[]const u8 = null,
 
         pub fn init(psk: []const u8, cipher_suite: CipherSuite) PskEntry {
             return .{
@@ -2000,11 +2002,16 @@ pub const Server = struct {
         client_hello_digest: RetryClientHelloDigest,
         psk: RetryPskCapture,
         selected_group: kex.NamedGroup,
+        selected_alpn: []const u8,
+        client_server_name: []const u8,
         early_data: EarlyDataState,
     };
 
     const Negotiation = struct {
-        selected_alpn: ?[]const u8,
+        selected_alpn: []const u8,
+        client_server_name: []const u8,
+        ticket_compatibility: TicketCompatibility,
+        selected_group: ?kex.NamedGroup,
         offered_groups: client_hello.SupportedGroups,
         offered_signature_schemes: signature.OfferedSchemes,
         offered_cert_signature_schemes: signature.OfferedCertificateSchemes,
@@ -2031,8 +2038,16 @@ pub const Server = struct {
 
     const Connected = struct {
         selected_psk: ?PskSelection,
+        selected_alpn: []const u8,
+        client_server_name: []const u8,
+        ticket_compatibility: TicketCompatibility,
         client_certificate: []const u8,
         early_data_end: EndOfEarlyData,
+    };
+
+    pub const TicketCompatibility = enum {
+        unavailable,
+        psk_dhe_ke,
     };
 
     pub const State = enum {
@@ -2070,7 +2085,7 @@ pub const Server = struct {
             .peer_shares = undefined,
             .peer_share_count = 0,
             .allowed_extensions = &.{},
-            .extension_sink = .init(&.{}),
+            .extension_sink = null,
             .send_extensions = &.{},
             .hybrid_groups = &.{},
             .early_data_skip_limit = default_early_data_skip_limit,
@@ -2153,11 +2168,12 @@ pub const Server = struct {
     pub fn receiveExtensions(
         self: *Server,
         allowed: []const extension_type.ExtraExtension,
-        slots: []extension_type.ExtraExtension,
+        sink: *extension_type.ExtensionSink,
     ) void {
         assert(self.phase == .wait_client_hello);
         self.allowed_extensions = allowed;
-        self.extension_sink = .init(slots);
+        sink.len = 0;
+        self.extension_sink = sink;
     }
 
     pub fn sendExtensions(self: *Server, extras: []const extension_type.ExtraExtension) void {
@@ -2220,12 +2236,48 @@ pub const Server = struct {
     }
 
     pub fn peerExtensions(self: *const Server) []const extension_type.ExtraExtension {
-        return self.extension_sink.slice();
+        const sink = self.extension_sink orelse return &.{};
+        return sink.slice();
     }
 
     pub fn selectedAlpn(self: *const Server) ?[]const u8 {
+        if (self.phase == .connected) {
+            const selected = self.phase.connected.selected_alpn;
+            return if (selected.len == 0) null else selected;
+        }
+        if (self.phase == .wait_client_hello2) {
+            const selected = self.phase.wait_client_hello2.selected_alpn;
+            return if (selected.len == 0) null else selected;
+        }
         const negotiation = self.currentNegotiation() orelse return null;
-        return negotiation.selected_alpn;
+        return if (negotiation.selected_alpn.len == 0) null else negotiation.selected_alpn;
+    }
+
+    pub fn clientServerName(self: *const Server) ?[]const u8 {
+        if (self.phase == .connected) {
+            const name = self.phase.connected.client_server_name;
+            return if (name.len == 0) null else name;
+        }
+        if (self.phase == .wait_client_hello2) {
+            const name = self.phase.wait_client_hello2.client_server_name;
+            return if (name.len == 0) null else name;
+        }
+        const negotiation = self.currentNegotiation() orelse return null;
+        return if (negotiation.client_server_name.len == 0)
+            null
+        else
+            negotiation.client_server_name;
+    }
+
+    pub fn ticketCompatibility(self: *const Server) TicketCompatibility {
+        if (self.phase == .connected) return self.phase.connected.ticket_compatibility;
+        const negotiation = self.currentNegotiation() orelse return .unavailable;
+        return negotiation.ticket_compatibility;
+    }
+
+    pub fn negotiatedGroup(self: *const Server) ?kex.NamedGroup {
+        const negotiation = self.currentNegotiation() orelse return null;
+        return negotiation.selected_group;
     }
 
     pub fn selectedPsk(self: *const Server) ?PskEntry {
@@ -2377,10 +2429,10 @@ pub const Server = struct {
         if (self.phase != .wait_client_hello and self.phase != .wait_client_hello2)
             return error.UnexpectedMessage;
         try level.check(.client_hello, provided);
-        self.extension_sink.len = 0;
+        if (self.extension_sink) |sink| sink.len = 0;
         const parsed = client_hello.parse(msg, .{
             .allowed_extensions = self.allowed_extensions,
-            .received = &self.extension_sink,
+            .received = self.extension_sink,
         }) catch |err| switch (err) {
             error.ExtensionSinkFull => return error.ExtensionSinkFull,
             error.NoCommonSignatureScheme => return error.NoCommonSignatureScheme,
@@ -2417,9 +2469,13 @@ pub const Server = struct {
 
     fn checkRequiredExtensions(self: *Server, msg: []const u8) Error!void {
         for (self.required_extensions) |required| {
-            if (client_hello.extension(msg, required) == null) {
+            const data = client_hello.extension(msg, required) orelse {
                 self.missing_extension = required;
                 return error.MissingRequiredExtension;
+            };
+            if (self.extension_sink) |sink| {
+                if (!sink.append(.{ .extension_type = required, .data = data }))
+                    return error.ExtensionSinkFull;
             }
         }
     }
@@ -2430,8 +2486,16 @@ pub const Server = struct {
         msg: []const u8,
         cipher_suite: CipherSuite,
     ) Error!Negotiation {
+        const psk_dhe_ke = @backingInt(client_hello.PskKeyExchangeMode.psk_dhe_ke);
+        const offers_psk_dhe_ke = if (parsed.psk_key_exchange_modes) |modes|
+            mem.findScalar(u8, modes, psk_dhe_ke) != null
+        else
+            false;
         var negotiation: Negotiation = .{
-            .selected_alpn = null,
+            .selected_alpn = "",
+            .client_server_name = parsed.server_name orelse "",
+            .ticket_compatibility = if (offers_psk_dhe_ke) .psk_dhe_ke else .unavailable,
+            .selected_group = null,
             .offered_groups = parsed.groups,
             .offered_signature_schemes = .empty,
             .offered_cert_signature_schemes = .empty,
@@ -2511,7 +2575,11 @@ pub const Server = struct {
         const limit = selection.entry.max_early_data_size orelse return;
         if (!parsed.offered_early_data or selection.identity_index != 0) return;
         if (selection.entry.cipher_suite != cipher_suite) return;
-        if (!alpnMatches(selection.entry.alpn, negotiation.selected_alpn)) return;
+        const selected_alpn: ?[]const u8 = if (negotiation.selected_alpn.len == 0)
+            null
+        else
+            negotiation.selected_alpn;
+        if (!alpnMatches(selection.entry.alpn, selected_alpn)) return;
         negotiation.early_data = .{ .accepted = .{
             .secret = undefined,
             .len = 0,
@@ -2583,9 +2651,9 @@ pub const Server = struct {
     }
 
     fn validateRetryKeyShare(parsed: client_hello.Parsed, group: kex.NamedGroup) Error!void {
-        const classical_count: u8 = @intFromBool(parsed.public_key != null) +
-            @intFromBool(parsed.public_key_p256 != null) +
-            @intFromBool(parsed.public_key_p384 != null);
+        const classical_count: u8 = @as(u8, @intFromBool(parsed.public_key != null)) +
+            @as(u8, @intFromBool(parsed.public_key_p256 != null)) +
+            @as(u8, @intFromBool(parsed.public_key_p384 != null));
         const hybrid_count: u8 = @intCast(parsed.hybrid_key_shares.len);
         const share_count: u8 = classical_count + hybrid_count;
         if (share_count != 1) return error.IllegalParameter;
@@ -2694,6 +2762,18 @@ pub const Server = struct {
         return mem.findScalar(kex.NamedGroup, self.hybrid_groups, group) != null;
     }
 
+    pub fn preferredHybridShare(
+        self: *const Server,
+        shares: []const client_hello.ParsedKemKeyShare,
+    ) ?*const client_hello.ParsedKemKeyShare {
+        for (self.hybrid_groups) |group| {
+            for (shares) |*share| {
+                if (share.group == group and self.supportsHybridGroup(group)) return share;
+            }
+        }
+        return null;
+    }
+
     fn peerShare(self: *const Server, group: kex.NamedGroup) ?[]const u8 {
         for (self.peer_shares[0..self.peer_share_count]) |share| {
             if (share.group == group) return share.bytes;
@@ -2706,18 +2786,19 @@ pub const Server = struct {
         parsed: client_hello.Parsed,
         negotiation: *Negotiation,
     ) Error!void {
-        negotiation.selected_alpn = parsed.selectAlpn(self.alpn);
+        negotiation.selected_alpn = parsed.selectAlpn(self.alpn) orelse "";
         if (parsed.alpn_protocols.len != 0 and self.alpn.len != 0 and
-            negotiation.selected_alpn == null) return error.NoApplicationProtocol;
+            negotiation.selected_alpn.len == 0) return error.NoApplicationProtocol;
     }
 
     pub fn sendHelloRetryRequest(
         self: *Server,
         selected_group: kex.NamedGroup,
+        legacy_session_id: []const u8,
         out: []u8,
     ) Error![]const u8 {
         var staged = self.*;
-        const hrr = try staged.sendHelloRetryRequestStaged(selected_group, out);
+        const hrr = try staged.sendHelloRetryRequestStaged(selected_group, legacy_session_id, out);
         self.* = staged;
         return hrr;
     }
@@ -2725,6 +2806,7 @@ pub const Server = struct {
     fn sendHelloRetryRequestStaged(
         self: *Server,
         selected_group: kex.NamedGroup,
+        legacy_session_id: []const u8,
         out: []u8,
     ) Error![]const u8 {
         if (self.phase != .wait_server_hello) return error.UnexpectedMessage;
@@ -2733,7 +2815,7 @@ pub const Server = struct {
         const cipher_suite = self.selectedSuite() orelse return error.UnexpectedMessage;
         const hrr = try server_hello.encodeHelloRetryRequest(
             out,
-            &.{},
+            legacy_session_id,
             cipher_suite,
             selected_group,
         );
@@ -2746,6 +2828,8 @@ pub const Server = struct {
             .client_hello_digest = negotiation.client_hello_digest,
             .psk = negotiation.retry_psk,
             .selected_group = selected_group,
+            .selected_alpn = negotiation.selected_alpn,
+            .client_server_name = negotiation.client_server_name,
             .early_data = early_data,
         } };
         return hrr;
@@ -2782,6 +2866,7 @@ pub const Server = struct {
         const shared = try self.deriveSharedSecret(group, &secret, &server_share);
         const key_share = self.serverKeyShare(group, server_share);
         const selected_psk = self.phase.wait_server_hello.selected_psk;
+        self.phase.wait_server_hello.selected_group = group;
         const msg = if (selected_psk) |selection|
             try server_hello.encodeWithKeyShareAndPsk(
                 out,
@@ -2846,6 +2931,7 @@ pub const Server = struct {
             &secret,
             &unused_server_share,
         );
+        self.phase.wait_server_hello.selected_group = parsed.key_share.group();
         try self.provideServerHelloParsed(msg, shared, parsed.selected_identity);
     }
 
@@ -2961,7 +3047,10 @@ pub const Server = struct {
                 .cipher_suite = staged.selectedSuite() orelse return error.UnexpectedMessage,
                 .kind = .resumption,
                 .max_early_data_size = null,
-                .alpn = staged.phase.wait_server_hello.selected_alpn,
+                .alpn = if (staged.phase.wait_server_hello.selected_alpn.len == 0)
+                    null
+                else
+                    staged.phase.wait_server_hello.selected_alpn,
             },
             .identity_index = 0,
         };
@@ -2991,6 +3080,24 @@ pub const Server = struct {
         return early.* == .accepted and early.accepted.end == .received;
     }
 
+    pub fn earlyDataLimit(self: *const Server) ?u32 {
+        const early = self.earlyData() orelse return null;
+        if (early.* != .accepted) return null;
+        return early.accepted.limit;
+    }
+
+    pub fn earlyDataReceived(self: *const Server) u32 {
+        const early = self.earlyData() orelse return 0;
+        if (early.* != .accepted) return 0;
+        return early.accepted.received;
+    }
+
+    pub fn earlyDataSkipBytes(self: *const Server) u32 {
+        const early = self.earlyData() orelse return 0;
+        if (early.* != .declined) return 0;
+        return early.declined.skipped;
+    }
+
     pub fn receiveEarlyData(self: *Server, content_len: u32) Error!void {
         const early = self.earlyDataMutable() orelse return error.UnexpectedMessage;
         if (early.* != .accepted or early.accepted.end != .pending)
@@ -3000,6 +3107,11 @@ pub const Server = struct {
         const limit = accepted.limit orelse std.math.maxInt(u32);
         if (content_len > limit - accepted.received) return error.UnexpectedMessage;
         accepted.received += content_len;
+    }
+
+    pub fn closeEarlyDataSkipWindow(self: *Server) void {
+        const early = self.earlyDataMutable() orelse return;
+        if (early.* == .declined) early.declined.skip = .off;
     }
 
     pub fn skipEarlyData(self: *Server, skipped: u32) Error!void {
@@ -3016,7 +3128,7 @@ pub const Server = struct {
 
     pub fn sendFlight(
         self: *Server,
-        creds: Credentials,
+        creds: ?Credentials,
         alpn: ?[]const u8,
         out: []u8,
     ) Error!void {
@@ -3027,7 +3139,7 @@ pub const Server = struct {
 
     fn sendFlightStaged(
         self: *Server,
-        creds: Credentials,
+        creds: ?Credentials,
         alpn: ?[]const u8,
         out: []u8,
     ) Error!void {
@@ -3036,8 +3148,9 @@ pub const Server = struct {
         var position: u32 = 0;
         try self.encodeEncryptedExtensions(negotiation, alpn, out, &position);
         if (negotiation.selected_psk == null) {
+            const credentials = creds orelse return error.MissingServerCredentials;
             try self.encodeCertificateRequest(out, &position);
-            try self.encodeServerAuthentication(creds, out, &position);
+            try self.encodeServerAuthentication(credentials, out, &position);
         }
         try self.encodeServerFinished(out, &position);
         const application_transcript = self.transcriptHash();
@@ -3056,7 +3169,10 @@ pub const Server = struct {
         try extension_type.validateExtraExtensions(self.send_extensions);
         const msg = try encrypted_extensions.encodeWithExtensions(
             out[position.*..],
-            alpn orelse negotiation.selected_alpn,
+            alpn orelse if (negotiation.selected_alpn.len == 0)
+                null
+            else
+                negotiation.selected_alpn,
             negotiation.early_data == .accepted,
             self.send_extensions,
         );
@@ -3272,15 +3388,23 @@ pub const Server = struct {
         try self.queue.push(.{ .write_level = .application });
         try self.queue.push(.{ .key_available = .application });
         try self.queue.push(.done);
-        const early_data_end: EndOfEarlyData = if (flight.negotiation.early_data == .accepted)
-            flight.negotiation.early_data.accepted.end
+        const negotiation = flight.negotiation;
+        const early_data_end: EndOfEarlyData = if (negotiation.early_data == .accepted)
+            negotiation.early_data.accepted.end
         else
             .pending;
         self.phase = .{ .connected = .{
-            .selected_psk = flight.negotiation.selected_psk,
+            .selected_psk = negotiation.selected_psk,
+            .selected_alpn = negotiation.selected_alpn,
+            .client_server_name = negotiation.client_server_name,
+            .ticket_compatibility = negotiation.ticket_compatibility,
             .client_certificate = self.client_auth.certificate_storage.constSlice(),
             .early_data_end = early_data_end,
         } };
+        switch (self.suite) {
+            .buffering => unreachable,
+            inline .sha256, .sha384 => |*arm| arm.forgetHandshakeSecrets(),
+        }
     }
 
     pub fn handshakeSecrets(self: *const Server) ?HandshakeSecrets {
@@ -3368,7 +3492,7 @@ pub const Server = struct {
     ) usize {
         const negotiation = self.currentNegotiation();
         const selected_alpn = if (negotiation) |value|
-            alpn orelse value.selected_alpn
+            alpn orelse if (value.selected_alpn.len == 0) null else value.selected_alpn
         else
             alpn;
         var len = encrypted_extensions.encodedLen(selected_alpn, false);
@@ -4502,7 +4626,7 @@ test "server: a hybrid-only key_share is no usable share, answered by HelloRetry
         try server.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
         try testing.expectEqual(@as(?kex.NamedGroup, null), server.selectedGroup());
         var hrr_buf: [256]u8 = undefined;
-        _ = try server.sendHelloRetryRequest(.x25519, &hrr_buf);
+        _ = try server.sendHelloRetryRequest(.x25519, "", &hrr_buf);
         try testing.expect(server.state() == .wait_client_hello2);
     }
 }
@@ -5061,7 +5185,8 @@ test "core: both roles carry 0x0039 and agree on application secrets" {
     var server: Server = .init(&server_out);
     defer server.deinit();
     var server_received: [4]extension_type.ExtraExtension = undefined;
-    server.receiveExtensions(&allowed, &server_received);
+    var server_sink: extension_type.ExtensionSink = .init(&server_received);
+    server.receiveExtensions(&allowed, &server_sink);
     server.sendExtensions(&server_extras);
     server.useKeypairs(server_keys);
     server.usePeerShareStorage(&share_storage);
@@ -5188,7 +5313,9 @@ test "server: extension misuse is refused, an unlisted extension ignored" {
     var slots_b: [16]level.Output = undefined;
     var full: Server = .init(&slots_b);
     defer full.deinit();
-    full.receiveExtensions(&allowed, &.{});
+    var no_extensions: [0]extension_type.ExtraExtension = undefined;
+    var full_sink: extension_type.ExtensionSink = .init(&no_extensions);
+    full.receiveExtensions(&allowed, &full_sink);
     try testing.expectError(
         error.ExtensionSinkFull,
         full.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256),
@@ -5507,7 +5634,7 @@ test "hrr: both roles reset the transcript to message_hash(ClientHello1) || HRR"
     try server.provideClientHello(.plaintext, ch1, .aes_128_gcm_sha256);
 
     var hrr_buf: [256]u8 = undefined;
-    const hrr = try server.sendHelloRetryRequest(.secp256r1, &hrr_buf);
+    const hrr = try server.sendHelloRetryRequest(.secp256r1, "", &hrr_buf);
 
     const group = try client.acceptHelloRetryRequest(.plaintext, hrr);
     try testing.expectEqual(kex.NamedGroup.secp256r1, group);
@@ -6711,7 +6838,7 @@ test "core server: HRR PSK continuity and retry binder verify" {
     server.usePskLookup(.{ .context = &psk_entry, .lookup = coreResumptionLookup });
     try server.provideClientHello(.plaintext, ch1, .aes_128_gcm_sha256);
     var hrr_buf: [256]u8 = undefined;
-    const hrr = try server.sendHelloRetryRequest(.secp256r1, &hrr_buf);
+    const hrr = try server.sendHelloRetryRequest(.secp256r1, "", &hrr_buf);
     _ = try client.acceptHelloRetryRequest(.plaintext, hrr);
     var ch2_buf: [2048]u8 = undefined;
     const ch2 = try client.sendClientHello2(.secp256r1, .zero, keypairs, &ch2_buf);
@@ -6755,7 +6882,7 @@ test "core server: early-data accounting bounds accepted and declined bytes" {
     declined.setEarlyDataSkipLimit(3);
     try declined.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
     var hrr_buf: [256]u8 = undefined;
-    _ = try declined.sendHelloRetryRequest(.secp256r1, &hrr_buf);
+    _ = try declined.sendHelloRetryRequest(.secp256r1, "", &hrr_buf);
     try testing.expectEqual(
         Server.EarlyDataSkip.await_client_hello2,
         declined.earlyDataSkipWindow(),
@@ -6810,7 +6937,7 @@ test "core server: hybrid preference drives HRR and ClientHello2 encapsulation" 
     try testing.expectEqual(@as(?kex.NamedGroup, null), server.selectedGroup());
     try testing.expectEqual(@as(?kex.NamedGroup, group), server.preferredRetryGroup());
     var hrr_buf: [256]u8 = undefined;
-    const hrr = try server.sendHelloRetryRequest(group, &hrr_buf);
+    const hrr = try server.sendHelloRetryRequest(group, "", &hrr_buf);
     _ = try client.acceptHelloRetryRequest(.plaintext, hrr);
     var ch2_buf: [4096]u8 = undefined;
     const ch2 = try client.sendClientHello2(group, .zero, client_keys, &ch2_buf);

@@ -235,13 +235,19 @@ fn runFullHandshake(comptime profile: Profile) !void {
     var client: tls.ClientHandshake = goldenClient(client_keypairs);
     defer client.deinit();
 
-    var server: tls.ServerHandshake = .init(.{}, try goldenServerConfig());
+    var signer = try goldenSigner();
+    defer signer.deinit();
+    var server: tls.ServerHandshake = .init(.{
+        .credentials = .{ .single = .{
+            .chain = .init(&.{fixtures.server_ecdsa_cert_der[0..]}),
+            .signer = signer.signer(),
+        } },
+    }, try goldenServerConfig());
     defer server.deinit();
 
     var cbuf: [4096]u8 = undefined;
     var sbuf: [4096]u8 = undefined;
     var finbuf: [256]u8 = undefined;
-    var plaintext: [4096]u8 = undefined;
     var flight_copy: [4096]u8 = undefined;
 
     const ch = try client.start(&cbuf);
@@ -252,18 +258,12 @@ fn runFullHandshake(comptime profile: Profile) !void {
     try expectWire(sh, G.server_hello);
     try client.processServerHello(sh[frame.header_len..]);
 
-    var signer = try goldenSigner();
-    defer signer.deinit();
-    const flight = try server.sendAuthenticatedFlight(
-        &.{fixtures.server_ecdsa_cert_der[0..]},
-        signer.signer(),
-        &plaintext,
-        &sbuf,
-    );
+    const flight = (try server.sendServerFlight(&sbuf)).?;
     // The client decrypts its copy in place, so pin from a copy the record path
     // never touches.
     @memcpy(flight_copy[0..flight.len], flight);
     try expectWire(flight_copy[0..flight.len], G.server_flight);
+    server.completeWrite();
 
     const finished = switch (try client.handleRecord(flight_copy[0..flight.len], &finbuf)) {
         .write => |bytes| bytes,

@@ -163,6 +163,18 @@ fn deterministicClientHandshake() tls.ClientHandshake {
     });
 }
 
+fn sendBenchServerFlight(
+    server: *tls.ServerHandshake,
+    out: []u8,
+    signer: tls.signature.Signer,
+) tls.ServerHandshake.FlightError![]const u8 {
+    server.server_credentials = .{ .single = .{
+        .chain = .init(&.{server_cert_der}),
+        .signer = signer,
+    } };
+    return (try server.sendServerFlight(out)).?;
+}
+
 fn deterministicServerHandshake() tls.ServerHandshake {
     return .init(
         .{},
@@ -200,18 +212,14 @@ fn connectPair(comptime suite: Suite) !struct {
     );
     errdefer server.deinit();
     const suites = [_]tls.CipherSuite{suite.cipherSuite()};
-    server.supportSuites(&suites);
+    server.supported_suites = &suites;
     var server_out: [8192]u8 = undefined;
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
     var signer: tls.signature.PrivateKey = try .fromP256Scalar(server_scalar[0..32]);
     defer signer.deinit();
-    const flight_record = try server.sendPreparedAuthenticatedFlight(
-        &.{server_cert_der},
-        signer.signer(),
-        &server_out,
-    );
+    const flight_record = try sendBenchServerFlight(&server, &server_out, signer.signer());
     const ev = try client.handleRecord(server_out[0..flight_record.len], &client_out);
     const client_finished = switch (ev) {
         .write => |w| w,
@@ -284,7 +292,7 @@ fn benchHandshakeServerAccept(comptime suite: Suite) testingx.Function {
             while (try b.loop()) {
                 var server: tls.ServerHandshake = deterministicServerHandshake();
                 const suites = [_]tls.CipherSuite{suite.cipherSuite()};
-                server.supportSuites(&suites);
+                server.supported_suites = &suites;
                 var server_out: [8192]u8 = undefined;
                 _ = server.acceptClientHello(
                     ch_record,
@@ -314,7 +322,7 @@ fn benchHandshakeClientServerHello(comptime suite: Suite) testingx.Function {
 
             var server: tls.ServerHandshake = deterministicServerHandshake();
             const suites = [_]tls.CipherSuite{suite.cipherSuite()};
-            server.supportSuites(&suites);
+            server.supported_suites = &suites;
             var server_out: [8192]u8 = undefined;
             const sh_record = server.acceptClientHello(
                 ch_record,
@@ -349,7 +357,7 @@ fn benchHandshakeServerFlight(comptime suite: Suite) testingx.Function {
 
             var server: tls.ServerHandshake = deterministicServerHandshake();
             const suites = [_]tls.CipherSuite{suite.cipherSuite()};
-            server.supportSuites(&suites);
+            server.supported_suites = &suites;
             var server_out: [8192]u8 = undefined;
             const sh_record = server.acceptClientHello(
                 ch_record,
@@ -366,14 +374,10 @@ fn benchHandshakeServerFlight(comptime suite: Suite) testingx.Function {
 
             while (try b.loop()) {
                 var s: tls.ServerHandshake = deterministicServerHandshake();
-                s.supportSuites(&suites);
+                s.supported_suites = &suites;
                 var so: [8192]u8 = undefined;
                 _ = s.acceptClientHello(ch_record, &so) catch unreachable;
-                _ = s.sendPreparedAuthenticatedFlight(
-                    &.{server_cert_der},
-                    signer.signer(),
-                    &so,
-                ) catch unreachable;
+                _ = sendBenchServerFlight(&s, &so, signer.signer()) catch unreachable;
                 b.keepAlive(&s);
                 s.deinit();
             }
@@ -400,7 +404,7 @@ fn benchHandshakeClientFlight(comptime suite: Suite) testingx.Function {
 
             var server: tls.ServerHandshake = deterministicServerHandshake();
             const suites = [_]tls.CipherSuite{suite.cipherSuite()};
-            server.supportSuites(&suites);
+            server.supported_suites = &suites;
             var server_out: [8192]u8 = undefined;
             const sh_record = server.acceptClientHello(
                 ch_record,
@@ -414,10 +418,10 @@ fn benchHandshakeClientFlight(comptime suite: Suite) testingx.Function {
                 server_scalar[0..32],
             ) catch unreachable;
             defer signer.deinit();
-            const flight_record = server.sendPreparedAuthenticatedFlight(
-                &.{server_cert_der},
-                signer.signer(),
+            const flight_record = sendBenchServerFlight(
+                &server,
                 &server_out,
+                signer.signer(),
             ) catch unreachable;
 
             while (try b.loop()) {
@@ -464,18 +468,14 @@ fn serverFinishedInput(comptime suite: Suite) !ServerFinishedInput {
     var server: tls.ServerHandshake = deterministicServerHandshake();
     errdefer server.deinit();
     const suites = [_]tls.CipherSuite{suite.cipherSuite()};
-    server.supportSuites(&suites);
+    server.supported_suites = &suites;
     var server_out: [8192]u8 = undefined;
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
     var signer: tls.signature.PrivateKey = try .fromP256Scalar(server_scalar[0..32]);
     defer signer.deinit();
-    const flight_record = try server.sendPreparedAuthenticatedFlight(
-        &.{server_cert_der},
-        signer.signer(),
-        &server_out,
-    );
+    const flight_record = try sendBenchServerFlight(&server, &server_out, signer.signer());
     const ev = try client.handleRecord(server_out[0..flight_record.len], &client_out);
     const client_finished = switch (ev) {
         .write => |w| w,

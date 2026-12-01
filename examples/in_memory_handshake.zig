@@ -70,6 +70,10 @@ pub fn main(init: std.process.Init) !void {
     var server: tls.ServerHandshake = .init(
         .{
             .alpn_protocols = &.{"h2"},
+            .credentials = .{ .single = .{
+                .chain = .init(&.{cert_der}),
+                .signer = signer_api,
+            } },
         },
         .{
             .keypairs = try .init(server_keypair),
@@ -77,7 +81,6 @@ pub fn main(init: std.process.Init) !void {
         },
     );
     defer server.deinit();
-    try server.setCredentials(&.{cert_der}, signer_api);
 
     // Caller-owned buffers. The engine never allocates; we provide all storage.
     var client_out: tls.ClientHandshake.OutBuffer = .empty;
@@ -92,7 +95,7 @@ pub fn main(init: std.process.Init) !void {
     // 2. ServerHello — server consumes ClientHello and emits ServerHello.
     const sh_record = try server.acceptClientHello(ch_record, &server_out.buffer);
     server.completeWrite();
-    print("[server] ServerHello sent → state={s}\n", .{@tagName(server.state)});
+    print("[server] ServerHello sent → state={s}\n", .{@tagName(server.state())});
 
     // 3. Client installs handshake keys from ServerHello.
     try client.processServerHello(sh_record[tls.frame.header_len..]);
@@ -100,7 +103,7 @@ pub fn main(init: std.process.Init) !void {
 
     // 4. Server sends authenticated flight: EE + Cert + CertificateVerify + Finished.
     const flight_record = (try server.sendServerFlightBuffered(&flight)).?;
-    print("[server] authenticated flight sent → state={s}\n", .{@tagName(server.state)});
+    print("[server] authenticated flight sent → state={s}\n", .{@tagName(server.state())});
 
     // 5. Client processes the encrypted flight and auto-emits its Finished.
     const client_event = try client.handleRecord(flight_record, &client_out.buffer);
@@ -115,7 +118,7 @@ pub fn main(init: std.process.Init) !void {
     // 6. Server verifies client Finished and reaches connected.
     server.completeWrite();
     try server.processClientFinished(client_out.slice());
-    print("[server] client Finished verified → state={s}\n", .{@tagName(server.state)});
+    print("[server] client Finished verified → state={s}\n", .{@tagName(server.state())});
 
     // ── Verify handshake completed ───────────────────
     assert(client.isConnected());

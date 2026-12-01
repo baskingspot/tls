@@ -27,6 +27,14 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `ServerHandshake.ServerConfig` now carries `credentials`,
+  including single and candidate-chain configurations, and `Config` plus one
+  post-placement `bindStorage` call replace the suite, ALPN, credential, and
+  buffer setters. `sendServerFlight` and `sendServerFlightBuffered` replace the
+  seven previous flight entry points. The record adapter delegates negotiation,
+  transcript, PSK, early-data, client-authentication, and key-schedule state to
+  `handshake_core.Server`; failed records and flight emission roll back the
+  whole attempted transition so a valid retry starts from the prior epoch (#242).
 - **Breaking:** `ClientHandshake.Config` now carries `credentials`,
   `peer_cert_buffer`, ALPN, reassembly, and traffic-secret storage directly.
   The post-init `offerAlpn`, `useHandshakeBuffer`, `useTrafficSecretStorage`,

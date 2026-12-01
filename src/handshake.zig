@@ -120,11 +120,9 @@ fn requireEngineField(comptime T: type, comptime field: []const u8) bool {
 }
 
 fn requireHandshakeShape(comptime T: type) void {
-    // `state` is deliberately not required: the handshake engines carry it and
-    // each helper asserts they are connected, while EstablishedSession has no
-    // state field — it is connected by construction. ClientHandshake stores
-    // suite state in `suite`; ServerHandshake stores it in `suite_state`;
-    // ratchetKtlsTx keeps that distinction local.
+    // `state` is deliberately not required: EstablishedSession has no state
+    // field because it is connected by construction. Handshake adapters assert
+    // their public connected precondition before entering these helpers.
     inline for (&.{ "pending_write", "key_update_obligation", "tx" }) |field| {
         if (!requireEngineField(T, field))
             @compileError("engine helpers expect a " ++ field ++ " field");
@@ -139,9 +137,8 @@ inline fn assertConnected(self: anytype) void {
 
 /// The field set every connected record path touches: traffic record layers,
 /// KeyUpdate reassembly, the post-handshake flood counter, the latest peer
-/// alert, the owed KeyUpdate response, and the TX latch. Suite state is named
-/// `suite_state` on ServerHandshake and `suite` on ClientHandshake and
-/// EstablishedSession.
+/// alert, the owed KeyUpdate response, and the TX latch. Handshake adapters
+/// keep suite state in `core.suite`; EstablishedSession keeps it in `suite`.
 fn requireEstablishedShape(comptime T: type) void {
     inline for (&.{
         "rx",                   "tx",              "ku_frag",
@@ -151,8 +148,9 @@ fn requireEstablishedShape(comptime T: type) void {
         if (!requireEngineField(T, field))
             @compileError("established helpers expect a " ++ field ++ " field");
     }
-    if (!requireEngineField(T, "suite_state") and !requireEngineField(T, "suite"))
-        @compileError("established helpers expect a suite_state or suite field");
+    if (!requireEngineField(T, "core") and !requireEngineField(T, "suite_state") and
+        !requireEngineField(T, "suite"))
+        @compileError("established helpers expect core.suite or a suite field");
 }
 
 pub fn validateChangeCipherSpec(fragment: []const u8) error{UnexpectedRecord}!void {
@@ -229,7 +227,9 @@ pub fn ratchetKtlsTx(
     comptime requireHandshakeShape(@TypeOf(self));
     assertConnected(self);
     if (self.pending_write.isPending()) return error.PendingWrite;
-    const suite = if (@hasField(@TypeOf(self.*), "suite_state"))
+    const suite = if (@hasField(@TypeOf(self.*), "core"))
+        &self.core.suite
+    else if (@hasField(@TypeOf(self.*), "suite_state"))
         &self.suite_state
     else
         &self.suite;
@@ -291,7 +291,9 @@ fn reassembleServerKeyUpdate(self: anytype, content: []u8) ReceiveError!?KeyUpda
             self.ku_frag.clear();
             return error.TooManyKeyUpdates;
         }
-        const suite = if (@hasField(@TypeOf(self.*), "suite_state"))
+        const suite = if (@hasField(@TypeOf(self.*), "core"))
+            &self.core.suite
+        else if (@hasField(@TypeOf(self.*), "suite_state"))
             &self.suite_state
         else
             &self.suite;

@@ -458,6 +458,10 @@ fn serverRun(
     var hs: tls.ServerHandshake = .init(
         .{
             .alpn_protocols = &.{alpn},
+            .credentials = .{ .single = .{
+                .chain = .init(certs),
+                .signer = private_key.signer(),
+            } },
         },
         .{
             .keypairs = try .init(.generate()),
@@ -466,7 +470,6 @@ fn serverRun(
         },
     );
     defer hs.deinit();
-    try hs.setCredentials(certs, private_key.signer());
 
     var storage: tls.RecordBuffer.Storage = .empty;
     var rb: tls.RecordBuffer = .init(&storage.buffer);

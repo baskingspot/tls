@@ -74,9 +74,15 @@ fn serverRun(ctx: *ServerCtx) !void {
     var random: tls.Random = undefined;
     io.random(&random.data);
 
+    var signer: tls.signature.PrivateKey = try .fromP256Scalar(scalar[0..32]);
+    defer signer.deinit();
     var hs: tls.ServerHandshake = .init(
         .{
             .alpn_protocols = &.{alpn},
+            .credentials = .{ .single = .{
+                .chain = .init(&.{cert_der}),
+                .signer = signer.signer(),
+            } },
         },
         .{
             .keypairs = try .init(ctx.keypair),
@@ -84,10 +90,6 @@ fn serverRun(ctx: *ServerCtx) !void {
         },
     );
     defer hs.deinit();
-
-    var signer: tls.signature.PrivateKey = try .fromP256Scalar(scalar[0..32]);
-    defer signer.deinit();
-    try hs.setCredentials(&.{cert_der}, signer.signer());
 
     var storage: tls.RecordBuffer.Storage = .empty;
     var rb: tls.RecordBuffer = .init(&storage.buffer);
