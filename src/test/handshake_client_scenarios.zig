@@ -268,10 +268,27 @@ test "startWithExternalPsk: bounds the encoded ClientHello" {
     var out: [std.math.maxInt(u16) + 1024]u8 = undefined;
     const exact = try startExternalForTest(identity[0..exact_identity_len], &psk, &out);
     try testing.expectEqual(frame.max_plaintext_len + frame.header_len, exact.len);
-    try testing.expectError(
-        error.ClientHelloTooLarge,
-        startExternalForTest(identity[0 .. exact_identity_len + 1], &psk, &out),
-    );
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer client.deinit();
+    try testing.expectError(error.ClientHelloTooLarge, client.startWithPsk(&out, .{
+        .external = .{
+            .identity = identity[0 .. exact_identity_len + 1],
+            .psk = &psk,
+            .cipher_suite = .aes_128_gcm_sha256,
+        },
+    }));
+    try testing.expectEqual(.start, client.state());
+    const retry = try client.startWithPsk(&out, .{ .external = .{
+        .identity = identity[0..exact_identity_len],
+        .psk = &psk,
+        .cipher_suite = .aes_128_gcm_sha256,
+    } });
+    try testing.expectEqual(frame.max_plaintext_len + frame.header_len, retry.len);
     try testing.expectError(
         error.ExtensionTooLong,
         startExternalForTest(&identity, &psk, &out),

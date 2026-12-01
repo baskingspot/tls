@@ -5,6 +5,7 @@ const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
 
+const capabilities = @import("../capabilities.zig");
 const certificate = @import("../certificate.zig");
 const client_hello = @import("../client_hello.zig");
 const core = @import("../handshake_core.zig");
@@ -14,7 +15,6 @@ const handshake = @import("../handshake.zig");
 const level = @import("../level.zig");
 const server_hello = @import("../server_hello.zig");
 const signature = @import("../signature.zig");
-const x25519 = @import("../x25519.zig");
 
 const Client = core.Client;
 const KeyPairs = @import("../handshake_key_pairs.zig").KeyPairs;
@@ -37,6 +37,12 @@ fn startClient(slots: []level.Output, ch_out: []u8, ch_len: *u32) !Client {
     return client;
 }
 
+fn serverShareForTest(keypairs: *const KeyPairs) server_hello.KeyShare {
+    if (comptime capabilities.supportsGroup(.client, .x25519))
+        return .{ .x25519 = keypairs.x25519.public_key };
+    return .{ .secp256r1 = keypairs.p256.public_key };
+}
+
 fn clientAfterMessages(slots: []level.Output, wanted: u8) !Client {
     var ch_buf: [2048]u8 = undefined;
     var ch_len: u32 = 0;
@@ -52,7 +58,7 @@ fn clientAfterMessages(slots: []level.Output, wanted: u8) !Client {
     server.usePeerShareStorage(&shares);
     try server.provideClientHello(.plaintext, ch_buf[0..ch_len], .aes_128_gcm_sha256);
 
-    const share: server_hello.KeyShare = .{ .x25519 = server_keys.x25519.public_key };
+    const share = serverShareForTest(&server_keys);
     var sh_buf: [256]u8 = undefined;
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
@@ -98,14 +104,16 @@ test "handshake core phases: rejected ServerHello is retry-safe" {
     var ch_len: u32 = 0;
     var client = try startClient(&slots, &ch_buf, &ch_len);
     defer client.deinit();
-    const server_key: x25519.KeyPair = .generate();
+    var server_keys: KeyPairs = try .init(.generate());
+    defer server_keys.secureZero();
+    const share = serverShareForTest(&server_keys);
     var sh_buf: [256]u8 = undefined;
-    const sh = try server_hello.encode(
+    const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
         @splat(0x42),
         &.{},
         .aes_128_gcm_sha256,
-        server_key.public_key,
+        &share,
     );
     sh_buf[3] +%= 1;
     for (0..2) |_| {
@@ -245,6 +253,8 @@ const ServerPair = struct {
     server: Server,
 };
 
+const server_pair_psk: [32]u8 = @splat(0x42);
+
 const ServerScenario = enum {
     plain,
     client_auth,
@@ -281,8 +291,8 @@ fn serverPair(
     var shares: [core.peer_share_storage_len]u8 = undefined;
     server.useKeypairs(server_keys);
     server.usePeerShareStorage(&shares);
-    const psk: [32]u8 = @splat(0x42);
-    var psk_entry: Server.PskEntry = .init(&psk, .aes_128_gcm_sha256);
+    const psk: []const u8 = &server_pair_psk;
+    var psk_entry: Server.PskEntry = .init(psk, .aes_128_gcm_sha256);
     psk_entry.max_early_data_size = 1024;
     if (scenario == .early_data) configureEarlyLookup(&server, &psk_entry);
     var ch_buf: [2048]u8 = undefined;
@@ -293,13 +303,13 @@ fn serverPair(
             client_keys,
             null,
             &.{},
-            &psk,
+            psk,
             "tkt1",
             0,
         ),
         else => try client.startEncoded(&ch_buf, .zero, client_keys, null, &.{}, &.{}),
     };
-    if (scenario == .early_data) try client.offerEarlyData(&psk);
+    if (scenario == .early_data) try client.offerEarlyData(psk);
     if (scenario == .client_auth or scenario == .optional_client_auth) {
         var policy = testPolicy();
         policy.leaf_usage = .client_auth;
@@ -312,6 +322,11 @@ fn serverPair(
     const parsed = try client_hello.parse(ch, .{});
     var sh_buf: [256]u8 = undefined;
     const sh = try server.sendServerHello(.zero, parsed.legacy_session_id, &sh_buf);
+    // The factory's lookup context and share storage are stack-local; neither
+    // may escape with the returned long-lived pair.
+    server.psk_lookup = null;
+    server.peer_share_storage = &.{};
+    server.peer_share_count = 0;
     try client.provide(.plaintext, sh);
     while (server.next()) |_| {}
     while (client.next()) |_| {}

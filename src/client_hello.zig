@@ -178,8 +178,8 @@ fn alpnExtDataLen(protocols: AlpnProtocols) AlpnError!u16 {
     return @intCast(2 + list_len);
 }
 
-fn alpnExtLen(protocols: AlpnProtocols) AlpnError!u16 {
-    const data_len = try alpnExtDataLen(protocols);
+fn alpnExtLen(protocols: AlpnProtocols) AlpnError!usize {
+    const data_len: usize = try alpnExtDataLen(protocols);
     return ext_header_len + data_len;
 }
 
@@ -234,9 +234,9 @@ fn baseExtensionsLen(
     hybrid_groups: []const NamedGroup,
     kem: ?KemShare,
 ) ExtensionsLenError!u16 {
-    const sni: u16 = if (server_name) |n| try sniExtLen(n) else 0;
-    const alpn: u16 = if (alpn_protocols.len == 0) 0 else try alpnExtLen(alpn_protocols);
-    const total = sni +
+    const sni: usize = if (server_name) |n| try sniExtLen(n) else 0;
+    const alpn: usize = if (alpn_protocols.len == 0) 0 else try alpnExtLen(alpn_protocols);
+    const total: usize = sni +
         alpn +
         ext_supported_versions_len +
         ext_header_len + 2 + groupCount(include_p256, include_p384, hybrid_groups) * 2 +
@@ -583,8 +583,8 @@ pub const RetryParams = struct {
 /// Total extensions length for ClientHello2: the selected group's one
 /// key_share, an optional cookie, and the retained PSK.
 fn retryExtensionsLen(params: RetryParams) RetryEncodeError!u16 {
-    const sni: u16 = if (params.server_name) |n| try sniExtLen(n) else 0;
-    const alpn: u16 = if (params.alpn_protocols.len == 0)
+    const sni: usize = if (params.server_name) |n| try sniExtLen(n) else 0;
+    const alpn: usize = if (params.alpn_protocols.len == 0)
         0
     else
         try alpnExtLen(params.alpn_protocols);
@@ -594,7 +594,7 @@ fn retryExtensionsLen(params: RetryParams) RetryEncodeError!u16 {
     else
         0;
     const ks = try singleKeyShareLen(params.selected_group, params.hybrid_share);
-    const total = sni +
+    const total: usize = sni +
         alpn +
         ext_supported_versions_len +
         ext_header_len + 2 +
@@ -2124,6 +2124,22 @@ test "encode: rejects invalid ALPN protocols" {
     try testing.expectError(error.EmptyAlpnProtocol, encode(&buf, empty_name));
     const long_name = try paramsForTest(.zero, .zero, null, &.{&@as([256]u8, @splat('a'))});
     try testing.expectError(error.AlpnProtocolTooLong, encode(&buf, long_name));
+}
+
+// RFC 7301 §3.1, RFC 8446 §4.2 — the ALPN list and enclosing extension
+// vector have independent u16 bounds, so their sums must not wrap u16 first.
+test "encode: ALPN and extension lengths reject u16 overflow" {
+    const long: [255]u8 = @splat('a');
+    const short: [253]u8 = @splat('b');
+    var protocols: [256][]const u8 = undefined;
+    for (protocols[0..255]) |*protocol| protocol.* = &long;
+    protocols[255] = short[0..252];
+    try testing.expectEqual(std.math.maxInt(u16), try alpnExtDataLen(&protocols));
+    const exact_alpn = try paramsForTest(.zero, .zero, null, &protocols);
+    try testing.expectError(error.ExtensionTooLong, encodedLen(exact_alpn));
+    protocols[255] = &short;
+    const oversized_alpn = try paramsForTest(.zero, .zero, null, &protocols);
+    try testing.expectError(error.TooManyAlpnBytes, encodedLen(oversized_alpn));
 }
 
 fn expectSignatureSchemeList(ext: []const u8, schemes: []const SignatureScheme) !void {

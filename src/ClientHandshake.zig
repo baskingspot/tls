@@ -439,7 +439,7 @@ pub fn completeWrite(self: *ClientHandshake) void {
 pub fn state(self: *const ClientHandshake) State {
     return switch (self.core.state()) {
         .start => .start,
-        .wait_server_hello, .server_hello_done, .wait_client_hello2 => .wait_sh,
+        .wait_server_hello, .wait_client_hello2 => .wait_sh,
         .wait_encrypted_extensions => .wait_ee,
         .wait_certificate => if (self.core.phase.wait_certificate.certificate_request == null)
             .wait_cert_or_cr
@@ -521,19 +521,27 @@ fn frameClientHello(self: *ClientHandshake, out: []u8, msg: []const u8) StartErr
 
 pub fn start(self: *ClientHandshake, out: []u8) StartError![]const u8 {
     assert(self.state() == .start);
+    assert(self.core.kem_key == null);
     if (out.len < frame.header_len) return error.BufferTooShort;
     try validateHybridPolicy(self.core.hybrid, &self.core.keypairs.?);
+    var staged = self.*;
     var slots: [8]level.Output = undefined;
-    self.core.queue = .init(&slots);
-    const msg = try self.core.startEncoded(
+    staged.core.queue = .init(&slots);
+    errdefer {
+        staged.core.queue = .init(&.{});
+        if (staged.core.kem_key) |*key| key.deinit();
+    }
+    const msg = try staged.core.startEncoded(
         out[frame.header_len..],
-        self.random,
-        self.core.keypairs.?,
-        self.sniName(),
-        self.core.alpn,
-        self.core.allowed_extensions,
+        staged.random,
+        staged.core.keypairs.?,
+        staged.sniName(),
+        staged.core.alpn,
+        staged.core.allowed_extensions,
     );
-    return self.frameClientHello(out, msg);
+    const record = try staged.frameClientHello(out, msg);
+    self.* = staged;
+    return record;
 }
 
 pub fn startWithPsk(
@@ -542,23 +550,33 @@ pub fn startWithPsk(
     offer: PskStart,
 ) StartError![]const u8 {
     assert(self.state() == .start);
+    assert(self.core.kem_key == null);
+    assert(self.early_tx == null);
     if (out.len < frame.header_len) return error.BufferTooShort;
+    var staged = self.*;
     var slots: [8]level.Output = undefined;
-    self.core.queue = .init(&slots);
+    staged.core.queue = .init(&slots);
+    errdefer {
+        staged.core.queue = .init(&.{});
+        if (staged.early_tx) |*early| early.deinit();
+        if (staged.core.kem_key) |*key| key.deinit();
+    }
     const msg = switch (offer) {
-        .resumption => |resumption| try self.startResumption(out, resumption),
-        .external => |external| try self.core.startEncodedWithExternalPsk(
+        .resumption => |resumption| try staged.startResumption(out, resumption),
+        .external => |external| try staged.core.startEncodedWithExternalPsk(
             out[frame.header_len..],
-            self.random,
-            self.core.keypairs.?,
-            self.sniName(),
-            self.core.alpn,
+            staged.random,
+            staged.core.keypairs.?,
+            staged.sniName(),
+            staged.core.alpn,
             external.psk,
             external.identity,
             external.cipher_suite,
         ),
     };
-    return self.frameClientHello(out, msg);
+    const record = try staged.frameClientHello(out, msg);
+    self.* = staged;
+    return record;
 }
 
 fn startResumption(
@@ -700,7 +718,7 @@ fn processHelloRetryRequestTransactional(
     header.write(out[0..frame.header_len]);
     self.discardCoreOutputs();
     retired.early = self.early_tx;
-    self.early_tx = null;
+    self.secureZeroEarlyTxMovedFrom();
     return out[0 .. frame.header_len + encoded.len];
 }
 
@@ -726,7 +744,18 @@ const RetiredLayers = struct {
         if (self.early) |*layer| layer.deinit();
         self.* = undefined;
     }
+
+    fn secureZeroMovedFrom(self: *RetiredLayers) void {
+        if (self.rx) |*layer| layer.secureZeroMovedFrom();
+        if (self.tx) |*layer| layer.secureZeroMovedFrom();
+        if (self.early) |*layer| layer.secureZeroMovedFrom();
+    }
 };
+
+fn secureZeroEarlyTxMovedFrom(self: *ClientHandshake) void {
+    if (self.early_tx) |*early| early.secureZeroMovedFrom();
+    self.early_tx = null;
+}
 
 pub const Event = handshake.Event;
 pub const ReceiveEvent = handshake.ReceiveEvent;
@@ -739,6 +768,7 @@ pub fn handleRecord(self: *ClientHandshake, record: []u8, out: []u8) HandleError
     var staged = self.*;
     var retired: RetiredLayers = .{};
     const ev = staged.handleRecordTransactional(record, out, &retired) catch |err| {
+        retired.secureZeroMovedFrom();
         if (retired.rx != null) staged.rx.deinit();
         if (retired.tx != null) staged.tx.deinit();
         if (err == error.PeerAlert) self.core.last_alert = staged.core.last_alert;
@@ -1031,7 +1061,7 @@ fn processFlightMessage(self: *ClientHandshake, msg: HandshakeReader.Message) Fl
         if (self.peer_extensions) |sink| sink.* = self.core.extension_sink;
         if (self.core.earlyDataStatus() == .accepted and self.early_tx == null)
             return error.UnexpectedMessage;
-        if (self.core.earlyDataStatus() == .not_accepted) self.early_tx = null;
+        if (self.core.earlyDataStatus() == .not_accepted) self.secureZeroEarlyTxMovedFrom();
     }
 }
 
@@ -1082,7 +1112,7 @@ fn clientFinishedTransactional(
         out_pos = try staged.sendEndOfEarlyData(out);
         staged.core.queue = .init(&slots);
     } else if (staged.early_tx != null) {
-        staged.early_tx = null;
+        staged.secureZeroEarlyTxMovedFrom();
     }
     var plaintext: [frame.max_plaintext_len]u8 = undefined;
     defer crypto.secureZero(u8, &plaintext);
@@ -1100,16 +1130,19 @@ fn clientFinishedTransactional(
         owned.rx.deinit();
         owned.tx.deinit();
     }
-    const record = staged.tx.encrypt(
+    const record = try staged.tx.encrypt(
         .handshake,
         plaintext[0..flight_len],
         out[out_pos..],
-    ) catch return error.BufferTooShort;
+    );
     staged.rx = layers.rx;
     staged.tx = layers.tx;
     retired.rx = self.rx;
     retired.tx = self.tx;
-    retired.early = self.early_tx;
+    if (self.early_tx != null) {
+        assert(retired.early == null);
+        retired.early = self.early_tx;
+    }
     self.* = staged;
     return out[0 .. out_pos + record.len];
 }
@@ -1124,9 +1157,8 @@ pub fn clientFinished(self: *ClientHandshake, out: []u8) ClientFinishedError![]c
 fn sendEndOfEarlyData(self: *ClientHandshake, out: []u8) ClientFinishedError!u32 {
     var msg: [4]u8 = undefined;
     _ = try self.core.sendEndOfEarlyData(&msg);
-    const record = self.early_tx.?.encrypt(.handshake, &msg, out) catch
-        return error.BufferTooShort;
-    self.early_tx = null;
+    const record = try self.early_tx.?.encrypt(.handshake, &msg, out);
+    self.secureZeroEarlyTxMovedFrom();
     self.discardCoreOutputs();
     return @intCast(record.len);
 }
@@ -1148,7 +1180,7 @@ pub fn clientFinishedMessage(
     assert(self.state() == .send_finished);
     if (self.core.earlyDataAccepted()) return error.EarlyDataUnsupported;
     var staged = self.*;
-    staged.early_tx = null;
+    staged.secureZeroEarlyTxMovedFrom();
     var slots: [8]level.Output = undefined;
     staged.core.queue = .init(&slots);
     _ = staged.core.sendClientFinished(out) catch |err| return switch (err) {
@@ -3459,7 +3491,7 @@ test "EncryptedExtensions: rejects early_data without early traffic keys" {
     defer hs.deinit();
     try advanceZeroRttClientToEe(&hs, x25519.KeyPair.generate(), .selected, .aes_128_gcm_sha256);
     hs.early_tx.?.deinit();
-    hs.early_tx = null;
+    hs.secureZeroEarlyTxMovedFrom();
 
     try testing.expectError(
         error.UnexpectedMessage,

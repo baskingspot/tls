@@ -718,6 +718,12 @@ const RetiredLayers = struct {
         if (self.early) |*layer| layer.deinit();
         self.* = undefined;
     }
+
+    fn secureZeroMovedFrom(self: *RetiredLayers) void {
+        if (self.rx) |*layer| layer.secureZeroMovedFrom();
+        if (self.tx) |*layer| layer.secureZeroMovedFrom();
+        if (self.early) |*layer| layer.secureZeroMovedFrom();
+    }
 };
 
 pub fn handleRecord(self: *ServerHandshake, record: []u8, out: []u8) HandleError!Event {
@@ -731,6 +737,7 @@ pub fn handleRecord(self: *ServerHandshake, record: []u8, out: []u8) HandleError
     var staged = self.*;
     var retired: RetiredLayers = .{};
     const event = staged.handleHandshakeRecord(record, out, &retired) catch |err| {
+        retired.secureZeroMovedFrom();
         if (retired.rx != null) staged.rx.deinit();
         if (retired.tx != null) staged.tx.deinit();
         if (err == error.PeerAlert) self.last_peer_alert = staged.last_peer_alert;
@@ -922,6 +929,7 @@ fn handleEarlyRecord(
             try self.provideClientFlight(.early, decrypted.content);
             self.discardCoreOutputs();
             retired.early = self.early_rx;
+            if (self.early_rx) |*early| early.secureZeroMovedFrom();
             self.early_rx = null;
             return .none;
         },

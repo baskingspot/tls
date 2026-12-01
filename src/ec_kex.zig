@@ -36,8 +36,6 @@ pub const ScalarDerivation = enum {
 /// the error contract, the wipe on every exit, and SEC1 point validation —
 /// is shared code, so a new curve cannot inherit a stale copy.
 pub const Spec = struct {
-    /// The backend's selector for this curve.
-    curve_id: backend.CurveId,
     /// SEC1 uncompressed point length: 0x04 || X || Y.
     public_length: u16,
     /// Scalar length, which is also the DHE shared-secret length.
@@ -175,7 +173,6 @@ pub fn EcCurve(comptime spec: Spec) type {
 }
 
 pub const p256 = EcCurve(.{
-    .curve_id = .p256,
     .public_length = 65,
     .secret_length = 32,
     .curve = backend.p256,
@@ -183,7 +180,6 @@ pub const p256 = EcCurve(.{
 });
 
 pub const p384 = EcCurve(.{
-    .curve_id = .p384,
     .public_length = 97,
     .secret_length = 48,
     .curve = backend.p384,

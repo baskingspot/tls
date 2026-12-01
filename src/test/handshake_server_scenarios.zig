@@ -8854,6 +8854,71 @@ test "0-RTT: HRR decline skips in-flight early data and the retry handshake comp
     );
 }
 
+const AcceptedHrrLookup = struct {
+    psk: []const u8,
+    identity: []const u8,
+
+    fn get(ctx: *anyopaque, identity: []const u8) ?PskEntry {
+        const self: *AcceptedHrrLookup = @ptrCast(@alignCast(ctx));
+        if (!mem.eql(u8, identity, self.identity)) return null;
+        return .{
+            .psk = self.psk,
+            .cipher_suite = .aes_128_gcm_sha256,
+            .max_early_data_size = 16384,
+        };
+    }
+};
+
+// RFC 8446 §4.2.10, §4.1.4 — an acceptable early-data offer becomes a decline
+// when HRR is forced, and already-in-flight records use a fresh bounded skip
+// window rather than failing as unexpected application data.
+test "0-RTT: acceptable offer forcing HRR skips in-flight early data" {
+    const group = firstSupportedHrrTriggerGroup() orelse return error.SkipZigTest;
+    var groups = [1]NamedGroup{group};
+    const psk: [32]u8 = @splat(0x42);
+    const identity = "accepted-hrr-ticket";
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .{ .supported_groups = &groups, .initial_key_share = null },
+    });
+    defer client.deinit();
+    var ticket: ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, 16384);
+    ticket.identity.appendSliceAssumeCapacity(identity);
+    ticket.psk.appendSliceAssumeCapacity(&psk);
+    var client_out: [4096]u8 = undefined;
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .early_data = .offer,
+    } });
+    client.completeWrite();
+    var early_buf: [256]u8 = undefined;
+    const early_record = try client.sendEarlyData("hello 0-rtt", &early_buf);
+    client.completeWrite();
+
+    var lookup: AcceptedHrrLookup = .{ .psk = &psk, .identity = identity };
+    var server: ServerHandshake = .init(.{
+        .psk_lookup = .{ .context = &lookup, .lookup = AcceptedHrrLookup.get },
+        .hybrid_groups = &groups,
+    }, .{ .keypairs = try .init(.generate()), .random = .zero });
+    defer server.deinit();
+    var server_out: [4096]u8 = undefined;
+    _ = try server.acceptClientHello(ch_record, &server_out);
+    try testing.expectEqual(.await_client_hello2, server.core.earlyDataSkipWindow());
+    var early_rx: [256]u8 = undefined;
+    @memcpy(early_rx[0..early_record.len], early_record);
+    try testing.expectEqual(
+        Event.none,
+        try server.handleRecord(early_rx[0..early_record.len], &server_out),
+    );
+    try testing.expectEqual(
+        @as(u32, @intCast(early_record.len - frame.header_len)),
+        server.core.earlyDataSkipBytes(),
+    );
+}
+
 // RFC 8446 §4.2.10, §5.2 — the decline-skip budget must cover one full
 // maximum-size early-data record: 2^14 plaintext + 1 inner content-type
 // byte + 16 AEAD tag bytes = 16401 wire payload bytes.

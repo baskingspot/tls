@@ -134,12 +134,6 @@ All notable changes to tls are recorded here. The format follows
   event arm carries; `ClientHandshake.NewSessionTicket` stays as an alias.
 - `tls.p384.KeyPair.fromSecret` builds a P-384 keypair from a caller-supplied
   scalar, matching `tls.p256.KeyPair.fromSecret` (#125).
-- `ClientHandshake.startWithExternalPsk` offers an externally provisioned
-  identity and key with age zero, `psk_dhe_ke`, and no early data. Set
-  `PskEntry.kind = .external` in the server lookup. A selected identity needs
-  no certificate credentials. External identities can exceed the 256-byte
-  resumption-ticket capacity. Empty identities and keys shorter than 16 bytes
-  return `error.EmptyIdentity` and `error.PskTooShort` (#227).
 - Native builds register `zig build bench`, including AES-256-GCM seal/open rows
   at 4 KiB and 16 KiB, without linking libcrypto.
 - Clients advertise and accept `rsa_pss_rsae_sha256/384/512` in
@@ -150,9 +144,9 @@ All notable changes to tls are recorded here. The format follows
 
 ### Removed
 
-- `tls.x25519.toProvider`, `tls.p256.toProvider`, `tls.p384.toProvider`, and the
-  `ec_kex.Spec.group` field. Nothing in the tree called them; a negotiated group
-  is already an `EcCurve` value, and a keypair is built from the curve type.
+- `tls.x25519.toProvider`, `tls.p256.toProvider`, and `tls.p384.toProvider`.
+  Nothing in the tree called them; a negotiated group is already an `EcCurve`
+  value, and a keypair is built from the curve type.
 
 ### Fixed
 

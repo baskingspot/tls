@@ -158,7 +158,6 @@ const default_early_data_skip_limit: u32 = 16 * 1024 + 256;
 
 pub const Error = error{
     /// A message arrived at a level it cannot occupy. RFC 9001 §4.1.3.
-    /// A message arrived at a level it cannot occupy. RFC 9001 §4.1.3.
     WrongLevel,
     /// The caller asked for an output the queue has no room for.
     QueueFull,
@@ -343,7 +342,6 @@ pub const Client = struct {
     pub const State = enum {
         start,
         wait_server_hello,
-        server_hello_done,
         wait_encrypted_extensions,
         wait_certificate,
         wait_certificate_verify,
@@ -356,7 +354,6 @@ pub const Client = struct {
     pub const Phase = union(State) {
         start: void,
         wait_server_hello: WaitServerHello,
-        server_hello_done: ServerFlight,
         wait_encrypted_extensions: ServerFlight,
         wait_certificate: ServerFlight,
         wait_certificate_verify: CertificateVerify,
@@ -419,7 +416,7 @@ pub const Client = struct {
     pub fn selectedSuite(self: *const Client) ?CipherSuite {
         return switch (self.suite) {
             .buffering => null,
-            inline .sha256, .sha384 => |arm| arm.aead,
+            inline .sha256, .sha384 => |*arm| arm.aead,
         };
     }
 
@@ -495,7 +492,6 @@ pub const Client = struct {
         return switch (self.phase) {
             .wait_server_hello => |waiting| waiting.retry_group,
             .wait_client_hello2 => |retry| retry.selected_group,
-            .server_hello_done,
             .wait_encrypted_extensions,
             .wait_certificate,
             .wait_finished,
@@ -519,7 +515,6 @@ pub const Client = struct {
 
     fn serverFlight(self: *const Client) ?*const ServerFlight {
         return switch (self.phase) {
-            .server_hello_done,
             .wait_encrypted_extensions,
             .wait_certificate,
             .wait_finished,
@@ -821,7 +816,7 @@ pub const Client = struct {
         const msg_type: handshake.Type = @fromBackingInt(msg[0]);
         try level.check(msg_type, provided);
         switch (self.phase) {
-            .server_hello_done, .wait_encrypted_extensions => |*flight| {
+            .wait_encrypted_extensions => |*flight| {
                 if (msg_type != .encrypted_extensions) return error.UnexpectedMessage;
                 try self.acceptEncryptedExtensions(flight, msg);
             },
@@ -1252,6 +1247,7 @@ pub const Client = struct {
         self.suite.update(result.msg);
         try self.queue.push(.{ .message = .{ .level = .plaintext, .bytes = result.msg } });
         self.keypairs = keypairs;
+        if (self.early) |*early| crypto.secureZero(u8, &early.data);
         self.early = null;
         self.phase = .{ .wait_server_hello = .{
             .offer = retry.offer,
@@ -2149,7 +2145,7 @@ pub const Server = struct {
     pub fn selectedSuite(self: *const Server) ?CipherSuite {
         return switch (self.suite) {
             .buffering => null,
-            inline .sha256, .sha384 => |arm| arm.aead,
+            inline .sha256, .sha384 => |*arm| arm.aead,
         };
     }
 
@@ -2367,8 +2363,9 @@ pub const Server = struct {
         const psk_ext = parsed.psk_ext orelse return null;
         var offers: client_hello.PskOfferIter = try .init(psk_ext);
         const prefix = msg[0..parsed.binders_offset];
-        var index: u16 = 0;
+        var index: u32 = 0;
         while (try offers.next()) |offer| : (index += 1) {
+            const identity_index = try pskIdentityIndex(index);
             const entry = lookup.lookup(lookup.context, offer.identity) orelse continue;
             if (entry.cipher_suite.hash() != negotiated_suite.hash()) continue;
             const verified = switch (entry.cipher_suite) {
@@ -2390,9 +2387,14 @@ pub const Server = struct {
                 ),
             };
             if (!verified) return error.InvalidPskBinder;
-            return .{ .entry = entry, .identity_index = index };
+            return .{ .entry = entry, .identity_index = identity_index };
         }
         return null;
+    }
+
+    fn pskIdentityIndex(index: u32) error{TooManyPskIdentities}!u16 {
+        if (index > std.math.maxInt(u16)) return error.TooManyPskIdentities;
+        return @intCast(index);
     }
 
     fn verifyBinderSha(
@@ -2852,7 +2854,7 @@ pub const Server = struct {
         out: []u8,
     ) Error![]const u8 {
         if (self.phase != .wait_server_hello) return error.UnexpectedMessage;
-        const negotiation = self.phase.wait_server_hello;
+        var negotiation = self.phase.wait_server_hello;
         if (negotiation.retry_psk == .overflow) return error.TooManyPskIdentities;
         const cipher_suite = self.selectedSuite() orelse return error.UnexpectedMessage;
         const hrr = try server_hello.encodeHelloRetryRequest(
@@ -2862,8 +2864,17 @@ pub const Server = struct {
             selected_group,
         );
         const client_hello_hash = self.transcriptHash();
-        var early_data = negotiation.early_data;
-        if (early_data == .declined) early_data.declined.skip = .await_client_hello2;
+        if (negotiation.early_data == .accepted) {
+            crypto.secureZero(u8, &negotiation.early_data.accepted.secret);
+            crypto.secureZero(u8, &self.phase.wait_server_hello.early_data.accepted.secret);
+        }
+        // HRR always declines early data, but records already in flight still
+        // need one fresh bounded skip window while ClientHello2 is pending.
+        const early_data: EarlyDataState = .{ .declined = .{
+            .skip = .await_client_hello2,
+            .skipped = 0,
+            .limit = self.early_data_skip_limit,
+        } };
         resetTranscriptForHrr(&self.suite, client_hello_hash.slice(), hrr);
         try self.queue.push(.{ .message = .{ .level = .plaintext, .bytes = hrr } });
         self.phase = .{ .wait_client_hello2 = .{
@@ -4733,7 +4744,13 @@ fn selectedFor(server_keys: KeyPairs, shares: []const RawShare) !?kex.NamedGroup
 // RFC 8446 §4.2.8 - the server picks by its own preference, not the client's
 // order, and only among groups it holds a credential for.
 test "server: selectedGroup follows group_preference, not the client's order" {
-    const preference = Server.group_preference;
+    var preference: [Server.group_preference.len]kex.NamedGroup = undefined;
+    var preference_len: u8 = 0;
+    for (Server.group_preference) |group| {
+        if (!capabilities.supportsGroup(.server, group)) continue;
+        preference[preference_len] = group;
+        preference_len += 1;
+    }
     var client_keys: KeyPairs = try .init(.generate());
     defer client_keys.secureZero();
     var client_p384 = try p384.KeyPair.generate();
@@ -4751,15 +4768,22 @@ test "server: selectedGroup follows group_preference, not the client's order" {
     const p256_share: RawShare = .{ .group = .secp256r1, .key = &client_keys.p256.public_key.data };
     const p384_share: RawShare = .{ .group = .secp384r1, .key = &client_p384.public_key.data };
     const Expect = ?kex.NamedGroup;
+    const p256_index = mem.findScalar(
+        kex.NamedGroup,
+        preference[0..preference_len],
+        .secp256r1,
+    ).?;
     try testing.expectEqual(@as(Expect, preference[0]), try selectedFor(server_keys, &.{
         p256_share, x,
     }));
-    try testing.expectEqual(@as(Expect, preference[1]), try selectedFor(server_p384_keys, &.{
-        p384_share, p256_share,
-    }));
-    try testing.expectEqual(@as(Expect, preference[2]), try selectedFor(server_p384_keys, &.{
-        p384_share,
-    }));
+    try testing.expectEqual(@as(Expect, preference[p256_index]), try selectedFor(
+        server_p384_keys,
+        &.{ p384_share, p256_share },
+    ));
+    try testing.expectEqual(@as(Expect, preference[preference_len - 1]), try selectedFor(
+        server_p384_keys,
+        &.{p384_share},
+    ));
     // No P-384 credential: a P-384 share is not one this server can use.
     try testing.expectEqual(@as(Expect, null), try selectedFor(server_keys, &.{p384_share}));
 }
@@ -5558,6 +5582,19 @@ pub fn binderFor(
     return Hkdf.binder(finished_key, &th);
 }
 
+// RFC 8446 §4.2.11 — selected_identity is a u16 wire index; a wider
+// admission counter must reject the first unrepresentable identity.
+test "psk: identity index rejects values beyond the wire u16" {
+    try testing.expectEqual(
+        std.math.maxInt(u16),
+        try Server.pskIdentityIndex(std.math.maxInt(u16)),
+    );
+    try testing.expectError(
+        error.TooManyPskIdentities,
+        Server.pskIdentityIndex(@as(u32, std.math.maxInt(u16)) + 1),
+    );
+}
+
 test "psk binder: RFC 8448 §4 binder key and value" {
     const H = hkdf.HkdfSha256;
 
@@ -6006,11 +6043,37 @@ test "early data: the client early secret matches RFC 8448 §4" {
     try testing.expectEqualSlices(u8, &rfc8448_early_secret, client.earlySecret().?);
 }
 
+fn sendPskFlightWithSecretForTest(
+    server: *Server,
+    key_share: *const server_hello.KeyShare,
+    random: [32]u8,
+    dhe: []const u8,
+    sh_buf: []u8,
+    flight_buf: []u8,
+) ![]const u8 {
+    const sh = try server_hello.encodeWithKeyShareAndPsk(
+        sh_buf,
+        random,
+        &.{},
+        .aes_128_gcm_sha256,
+        key_share,
+        0,
+    );
+    try server.provideServerHelloWithSecret(.plaintext, sh, dhe);
+    while (server.next()) |_| {}
+    var server_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    defer server_key.deinit();
+    try server.sendFlight(
+        .{ .chain = .{ .single = &fixtures.server_ecdsa_cert_der }, .signer = server_key.signer() },
+        null,
+        flight_buf,
+    );
+    return sh;
+}
+
 // Server-side 0-RTT: the same client early secret, derived from the same
 // ClientHello, and the EndOfEarlyData rule enforced on the receive side.
 test "early data: the server derives the same early secret, and demands EndOfEarlyData" {
-    const server_hello_mod = server_hello;
-
     var keypairs: KeyPairs = try .init(try .generateDeterministic(.init(@splat(0xc1))));
     keypairs.p256 = try .generateDeterministic(.init(@splat(0xc2)));
 
@@ -6048,26 +6111,16 @@ test "early data: the server derives the same early secret, and demands EndOfEar
     try testing.expectEqualSlices(u8, client.earlySecret().?, server.earlySecret().?);
 
     // Build the server flight and have the client verify it.
-    const share: x25519.KeyPair = try .generateDeterministic(.init(@splat(0xc3)));
-    const key_share: server_hello_mod.KeyShare = .{ .x25519 = share.public_key };
-    var sh_buf: [256]u8 = undefined;
-    const sh = try server_hello_mod.encodeWithKeyShareAndPsk(
-        &sh_buf,
-        @splat(0xc4),
-        &.{},
-        .aes_128_gcm_sha256,
-        &key_share,
-        0,
-    );
+    const key_share = serverShareForTest(keypairs);
     const dhe: [32]u8 = @splat(0x7d);
-    try server.provideServerHelloWithSecret(.plaintext, sh, &dhe);
-    while (server.next()) |_| {}
-    var server_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
-    defer server_key.deinit();
+    var sh_buf: [256]u8 = undefined;
     var flight_buf: [2048]u8 = undefined;
-    try server.sendFlight(
-        .{ .chain = .{ .single = &fixtures.server_ecdsa_cert_der }, .signer = server_key.signer() },
-        null,
+    const sh = try sendPskFlightWithSecretForTest(
+        &server,
+        &key_share,
+        @splat(0xc4),
+        &dhe,
+        &sh_buf,
         &flight_buf,
     );
 
@@ -6124,27 +6177,16 @@ test "early data: skipping EndOfEarlyData is refused" {
     try server.admitEarlyData(&psk);
 
     // Move the server to `.flight_sent` by sending its flight.
-    const share: x25519.KeyPair = try .generateDeterministic(.init(@splat(0xd3)));
-    const key_share: server_hello.KeyShare = .{ .x25519 = share.public_key };
-    var sh_buf: [256]u8 = undefined;
-    const sh = try server_hello.encodeWithKeyShareAndPsk(
-        &sh_buf,
-        @splat(0xd4),
-        &.{},
-        .aes_128_gcm_sha256,
-        &key_share,
-        0,
-    );
+    const key_share = serverShareForTest(keypairs);
     const dhe: [32]u8 = @splat(0x7e);
-    try server.provideServerHelloWithSecret(.plaintext, sh, &dhe);
-    while (server.next()) |_| {}
-
-    var server_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
-    defer server_key.deinit();
+    var sh_buf: [256]u8 = undefined;
     var flight_buf: [2048]u8 = undefined;
-    try server.sendFlight(
-        .{ .chain = .{ .single = &fixtures.server_ecdsa_cert_der }, .signer = server_key.signer() },
-        null,
+    _ = try sendPskFlightWithSecretForTest(
+        &server,
+        &key_share,
+        @splat(0xd4),
+        &dhe,
+        &sh_buf,
         &flight_buf,
     );
     try testing.expectEqual(Server.State.wait_client_flight, server.state());
@@ -6194,8 +6236,7 @@ test "alpn: server preference wins and both roles see the selection" {
     try testing.expectEqualStrings("http/1.1", server.selectedAlpn().?);
 
     // The selection reaches the client through EncryptedExtensions.
-    const share: x25519.KeyPair = try .generateDeterministic(.init(@splat(0xe3)));
-    const key_share: server_hello.KeyShare = .{ .x25519 = share.public_key };
+    const key_share = serverShareForTest(keypairs);
     var sh_buf: [256]u8 = undefined;
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
