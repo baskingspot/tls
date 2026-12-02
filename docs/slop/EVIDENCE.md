@@ -5,6 +5,76 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+## 2026-12-02 native TLS-Anvil both roles and #52 attribution (#243)
+
+Scope: the native backend's TLS-Anvil client and server mutation results, the
+case-level attribution of the two client partial failures to #52, and local
+end-to-end coverage of `ServerHello.legacy_version` (RFC 8446 §4.2.1) and
+unknown `NewSessionTicket` extensions (RFC 8446 §4.6.1). The base revision is
+`7bb2ed1`, clean tree. The host is Linux arm64 with Zig 0.17.0, OpenJDK 21.0.12,
+and the pinned TLS-Anvil jar from `conformance/zig-out/tools/`.
+
+Commands, each after `rm -rf conformance/cache`:
+
+- `just conformance/anvil-client-native --output-folder /tmp/tls-anvil-native-client -testPackage de.rub.nds.tlstest.suite.tests.client.tls13.rfc8446`
+- `just conformance/anvil-server-native --output-folder /tmp/tls-anvil-native-server -testPackage de.rub.nds.tlstest.suite.tests.server.tls13.rfc8446`
+- `just conformance/anvil-report-dir <run dir>` for each
+
+Client (`report.json`, `Running: false`): `TotalTests 65`, `FinishedTests 65`,
+`StrictlySucceededTests 35`, `ConceptuallySucceededTests 2`, `DisabledTests 26`,
+`PartiallyFailedTests 2`, `FullyFailedTests 0`, `TestSuiteErrorTests 0`,
+`TestCaseCount 182`. Normalized counts: `passed 37`, `failed 2`,
+`expected_failed 2`, `expected_skipped 26`, `unexpected_skipped 0`,
+`not_attempted 0`, `unexpected []`. Case level: 163 strictly succeeded, 7
+conceptually succeeded, 12 fully failed.
+
+Server (`report.json`, `Running: false`): `TotalTests 73`, `FinishedTests 73`,
+`StrictlySucceededTests 43`, `ConceptuallySucceededTests 0`, `DisabledTests 30`,
+`PartiallyFailedTests 0`, `FullyFailedTests 0`, `TestSuiteErrorTests 0`,
+`TestCaseCount 247`. Normalized counts: `passed 43`, `failed 0`,
+`expected_failed 0`, `expected_skipped 30`, `unexpected_skipped 0`,
+`not_attempted 0`, `unexpected []`. Per-test results: 43
+`STRICTLY_SUCCEEDED`, 30 `DISABLED`, nothing else.
+
+The 12 client failures are exactly the two partial classes, 6 cases each:
+`client.tls13.rfc8446.SupportedVersions.invalidLegacyVersion` and
+`client.tls13.rfc8446.NewSessionTicket.ignoresUnknownNewSessionTicketExtension`.
+Every one of the 12 carries `CERTIFICATE.ROOT = DSA` with an RSA leaf of 1024,
+2048, or 4096 bits, in the adapter's `failure_combinations` and in the run's
+`results/*/_testRun.json` `FailureInducingCombinations`. The other six cases in
+each row strictly succeeded: three `ROOT = RSA` and three `ROOT = ECDH_ECDSA`,
+covering `RSA_PSS_RSAE_SHA256`, `RSA_PSS_RSAE_SHA384`, and
+`RSA_PSS_RSAE_SHA512` over AES-128-GCM, AES-256-GCM, and ChaCha20-Poly1305.
+No ED25519-root combination appears in either row's derivation. The failure
+alerts are `Alert(FATAL,BAD_CERTIFICATE)` and workflow aborts describing a
+failed `SendAction`; both are the DSA chain rejection sampled in #52, not the
+behaviors the test names.
+
+Skip list: `*RecordSizeLimit*` matched nothing in either run and its stated
+reason ("outside the supported surface (#34)") no longer holds now that RFC
+8449 negotiation is implemented, so that entry was deleted. Re-normalizing both
+runs after the deletion left every count unchanged and only shortened
+`unmatched_skip_patterns`.
+
+Local regression coverage added in `src/test/handshake_client_scenarios.zig`:
+`handleRecord: ServerHello legacy_version 0x0301 still completes the handshake`
+drives the engine's own server core with a `ServerHello` whose handshake
+`legacy_version` byte was rewritten to 0x01, so the CertificateVerify and
+Finished authenticate the doctored transcript and the client reaches
+`isConnected()`. `handleRecord: unknown NewSessionTicket extension is ignored
+midstream` completes a real client/server handshake, exchanges data both ways,
+then feeds a peer-encrypted `NewSessionTicket` carrying extension type 0x7f2a
+and asserts the ticket is surfaced and the client keeps sending data.
+
+Mutation checks, each restored afterwards (the full suite runs as
+`zig build test -Dcrypto=auto`; the default `-Dcrypto=native` build compiles
+only the native test roots and does not include these files):
+
+- Making `server_hello.parse` reject any `legacy_version` other than 0x0303
+  failed the new legacy-version test plus the pre-existing parse test.
+- Making `NewSessionTicket.parse` reject unrecognized extensions failed the new
+  ticket test plus the two pre-existing parse tests.
+
 ## 2026-11-26 external PSK (#227)
 
 Scope: the client external-PSK entry point, the RFC 8446 §7.1 binder labels,

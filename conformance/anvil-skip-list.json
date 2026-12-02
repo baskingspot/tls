@@ -18,10 +18,6 @@
       "reason": "TLS-Anvil runner does not provision the PSK/ticket state required for 0-RTT; core coverage is separate"
     },
     {
-      "pattern": "*RecordSizeLimit*",
-      "reason": "record_size_limit is intentionally outside the supported surface (#34)"
-    },
-    {
       "pattern": "*de.rub.nds.tlstest.suite.tests.server.tls13.rfc8446.EarlyData*",
       "reason": "TLS-Anvil @Disabled because this runner does not issue the session tickets needed for server-side EarlyData tests"
     },

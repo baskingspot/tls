@@ -1,5 +1,6 @@
 //! Black-box client scenarios over the public record-engine API.
 const std = @import("std");
+const assert = std.debug.assert;
 const crypto = std.crypto;
 const mem = std.mem;
 const testing = std.testing;
@@ -612,4 +613,210 @@ test "handleRecord: client Finished failure rolls back the whole server flight" 
     const event = try client.handleRecord(retry[0..flight.len], &client_out);
     try testing.expect(event == .write);
     try testing.expect(client.isConnected());
+}
+
+/// RFC 8446 §4.4.2-§4.4.4 — the encrypted server flight a peer sends after
+/// `hello_msg`, authenticated over `server_hello_msg` and nothing else. Driving
+/// the engine's own server core keeps the CertificateVerify and Finished real
+/// signatures over the exact bytes a caller hands the client, which is what
+/// makes a doctored ServerHello testable end to end.
+fn peerFlight(
+    hello_msg: []const u8,
+    server_hello_msg: []const u8,
+    suite: CipherSuite,
+    peer_keypairs: KeyPairs,
+    signer: signature.Signer,
+    out: []u8,
+) ![]u8 {
+    // This helper derives SHA-256 keys only; a SHA-384 suite would silently
+    // encrypt under the wrong schedule.
+    assert(suite == .aes_128_gcm_sha256);
+    var slots: [16]tls.level.Output = undefined;
+    var peer: tls.handshake_core.Server = .init(&slots);
+    defer peer.deinit();
+    peer.useKeypairs(peer_keypairs);
+    var peer_shares: [tls.handshake_core.peer_share_storage_len]u8 = undefined;
+    peer.usePeerShareStorage(&peer_shares);
+
+    try peer.provide(.plaintext, hello_msg, suite, server_hello_msg);
+    // The caller hands the ServerHello to the client itself, so its forwarded
+    // copy of that message is drained here rather than sent.
+    while (peer.next()) |_| {}
+    const secrets = peer.handshakeSecrets().?;
+    var secret: hkdf.HkdfSha256.TrafficSecret =
+        .init(secrets.server[0..hkdf.HkdfSha256.prk_len].*);
+    defer secret.secureZero();
+    var tx = try hkdf.HkdfSha256.makeRecordLayer(suite, secret);
+    defer tx.deinit();
+
+    const credentials = try tls.handshake_core.Credentials.init(
+        .init(&.{&fixtures.server_ecdsa_cert_der}),
+        signer,
+    );
+    // The engine's own flight path serializes into the record buffer and
+    // encrypts in place; mirroring it keeps this peer to one caller buffer.
+    try peer.sendFlight(credentials, null, out[frame.header_len..]);
+    var flight_len: usize = 0;
+    while (peer.next()) |output| switch (output) {
+        .message => |msg| flight_len += msg.bytes.len,
+        else => {},
+    };
+    return tx.encryptPrepared(.handshake, flight_len, out);
+}
+
+// RFC 8446 §4.2.1 — "If this extension is present, clients MUST ignore the
+// ServerHello.legacy_version value and MUST use only the supported_versions
+// extension to determine the selected version." The doctored field sits inside
+// the authenticated transcript, so the peer's CertificateVerify and Finished
+// verify only if the client hashed the same bytes it read. Completing the
+// handshake is therefore evidence about version selection, not about a parser
+// that swallowed a bad field.
+test "handleRecord: ServerHello legacy_version 0x0301 still completes the handshake" {
+    const suite: CipherSuite = .aes_128_gcm_sha256;
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .insecure_no_chain_anchor = true,
+    });
+    defer client.deinit();
+    var signer: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    defer signer.deinit();
+    var peer_keypairs: KeyPairs = try .init(.generate());
+    defer peer_keypairs.secureZero();
+
+    var client_out: [4096]u8 = undefined;
+    const hello = try client.start(&client_out);
+    client.completeWrite();
+    const hello_msg = hello[frame.header_len..];
+
+    var hello_buf: [256]u8 = undefined;
+    const parsed_hello = try client_hello.parse(hello_msg, .{});
+    const key_share: server_hello.KeyShare = .{ .x25519 = peer_keypairs.x25519.public_key };
+    const server_hello_msg = try server_hello.encodeWithKeyShare(
+        &hello_buf,
+        @splat(0x7d),
+        parsed_hello.legacy_session_id,
+        suite,
+        &key_share,
+    );
+    // legacy_version is the field right after the 4-byte handshake header;
+    // supported_versions keeps selecting 0x0304.
+    try testing.expectEqual(@as(u8, 0x03), server_hello_msg[5]);
+    hello_buf[5] = 0x01;
+    const doctored_hello = hello_buf[0..server_hello_msg.len];
+
+    var flight_buf: [4096]u8 = undefined;
+    const flight = try peerFlight(
+        hello_msg,
+        doctored_hello,
+        suite,
+        peer_keypairs,
+        signer.signer(),
+        &flight_buf,
+    );
+    try client.processServerHello(doctored_hello);
+    const event = try client.handleRecord(flight, &client_out);
+    try testing.expect(event == .write);
+    try testing.expect(client.isConnected());
+    try testing.expectEqual(suite, client.cipherSuite());
+}
+
+// RFC 8446 §4.6.1 — "In TLS 1.3, a client receiving a CertificateRequest or
+// NewSessionTicket MUST also ignore all unrecognized extensions." The ticket
+// arrives midstream, after data has flowed both ways, and the connection keeps
+// carrying application data afterwards.
+test "handleRecord: unknown NewSessionTicket extension is ignored midstream" {
+    var retained: tls.traffic_secrets.TrafficSecrets = .init();
+    defer retained.secureZero();
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .insecure_no_chain_anchor = true,
+        .traffic_secrets = &retained,
+    });
+    defer client.deinit();
+    var signer: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    defer signer.deinit();
+    var server: tls.ServerHandshake = .init(.{
+        .credentials = .{ .single = try .init(
+            .init(&.{&fixtures.server_ecdsa_cert_der}),
+            signer.signer(),
+        ) },
+    }, .{
+        .keypairs = try .init(.generate()),
+        .random = .zero,
+    });
+    defer server.deinit();
+
+    var client_out: [4096]u8 = undefined;
+    var server_out: [4096]u8 = undefined;
+    const hello = try client.start(&client_out);
+    client.completeWrite();
+    const sh = try server.acceptClientHello(hello, &server_out);
+    try client.processServerHello(sh[frame.header_len..]);
+    const flight = (try server.sendServerFlight(&server_out)).?;
+    server.completeWrite();
+    const finished = switch (try client.handleRecord(server_out[0..flight.len], &client_out)) {
+        .write => |bytes| bytes,
+        else => return error.UnexpectedClientEvent,
+    };
+    client.completeWrite();
+    try server.processClientFinished(client_out[0..finished.len]);
+    try testing.expectEqual(CipherSuite.aes_128_gcm_sha256, client.cipherSuite());
+
+    // Data flows both ways through the engine first, so the injected ticket is
+    // the peer's last record and the client's receive counter is exactly one
+    // past the engine's transmit counter.
+    const ping = try client.sendApplicationData("ping", &client_out);
+    client.completeWrite();
+    try testing.expectEqualStrings(
+        "ping",
+        try server.receiveApplicationData(client_out[0..ping.len]),
+    );
+    const pong = try server.sendApplicationData("pong", &server_out);
+    const received = try client.handleRecord(server_out[0..pong.len], &client_out);
+    try testing.expectEqualStrings("pong", received.application_data);
+
+    // A well-formed NewSessionTicket carrying one unrecognized extension
+    // (0x7f2a, one byte of payload).
+    const ticket_msg = [_]u8{
+        0x04, 0x00, 0x00, 0x14, // new_session_ticket, body length 20
+        0x00, 0x00, 0x0e, 0x10, // ticket_lifetime
+        0x12, 0x34, 0x56, 0x78, // ticket_age_add
+        0x01, 0xaa, // ticket_nonce
+        0x00, 0x01, 0xbb, // ticket
+        0x00, 0x05, // extensions length
+        0x7f, 0x2a, 0x00, 0x01, 0x00, // unknown type, length 1, payload
+    };
+    const app_secret = retained.server_application.?;
+    var secret: hkdf.HkdfSha256.TrafficSecret =
+        .init(app_secret.data[0..hkdf.HkdfSha256.prk_len].*);
+    defer secret.secureZero();
+    var peer_tx = try hkdf.HkdfSha256.makeRecordLayer(.aes_128_gcm_sha256, secret);
+    defer peer_tx.deinit();
+    // A RecordLayer counts from zero while the client expects the peer's second
+    // application-key record, so spend sequence number zero on a record that
+    // never reaches the wire.
+    var discarded: [64]u8 = undefined;
+    _ = try peer_tx.encrypt(.application_data, "", &discarded);
+    var ticket_record: [256]u8 = undefined;
+    const encrypted = try peer_tx.encrypt(.handshake, &ticket_msg, &ticket_record);
+    const event = try client.handleRecord(ticket_record[0..encrypted.len], &client_out);
+    try testing.expect(event == .new_session_ticket);
+    try testing.expectEqual(@as(?u32, null), event.new_session_ticket.max_early_data_size);
+    try testing.expectEqualSlices(u8, &.{0xbb}, event.new_session_ticket.ticket);
+
+    // The ticket changed nothing about the connection.
+    try testing.expect(client.isConnected());
+    try testing.expect(server.isConnected());
+    const after = try client.sendApplicationData("after ticket", &client_out);
+    client.completeWrite();
+    try testing.expectEqualStrings(
+        "after ticket",
+        try server.receiveApplicationData(client_out[0..after.len]),
+    );
 }
