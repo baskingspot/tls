@@ -2549,7 +2549,22 @@ pub fn parse(cert: Certificate) ParseError!Parsed {
             else
                 try der.Element.parse(cert_bytes, critical_elem.slice.end);
             switch (ext_id) {
-                .subject_alt_name => subject_alt_name_slice = ext_bytes_elem.slice,
+                .subject_alt_name => {
+                    // RFC 5280 §4.2.1.6 — SubjectAltName is a GeneralNames
+                    // SEQUENCE. Validate the outer wrapper here so callers
+                    // without hostname verification (such as mTLS client auth)
+                    // cannot silently accept a malformed SAN extension.
+                    const san_bytes = cert_bytes[ext_bytes_elem.slice.start..ext_bytes_elem.slice.end];
+                    const general_names = try der.Element.parse(san_bytes, 0);
+                    if (general_names.identifier.class != .universal or
+                        general_names.identifier.tag != .sequence or
+                        general_names.identifier.pc != .constructed or
+                        general_names.slice.end != san_bytes.len)
+                    {
+                        return error.CertificateFieldHasWrongDataType;
+                    }
+                    subject_alt_name_slice = ext_bytes_elem.slice;
+                },
                 .key_usage => key_usage_slice = ext_bytes_elem.slice,
                 .ext_key_usage => ext_key_usage_slice = ext_bytes_elem.slice,
                 .basic_constraints => {

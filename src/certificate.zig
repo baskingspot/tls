@@ -1823,6 +1823,16 @@ test "parse: rejects signed SAN with an invalid wrapper" {
                 .host_name = "critical.test",
             }),
         ));
+        // RFC 5280 §4.2.1.6 — malformed SAN must also fail when host_name is
+        // null (for example, mTLS client-certificate verification).
+        try testing.expectError(error.CertificateFieldHasWrongDataType, parse(
+            buildCertChainMsg(&buf, &.{cert}),
+            testPolicy(.{
+                .bundle = &bundle,
+                .now_sec = 1_800_000_000,
+                .host_name = null,
+            }),
+        ));
     }
 }
 
