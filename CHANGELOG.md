@@ -33,6 +33,11 @@ All notable changes to tls are recorded here. The format follows
 
 ### Fixed
 
+- `Certificate.parse` now enforces constructed DER `SEQUENCE` tags on the outer
+  Certificate, `tbsCertificate`, `signatureAlgorithm`, and `SubjectAltName`
+  (`GeneralNames`) wrappers unconditionally, closing false-accepts when
+  `host_name` is null (such as mTLS client certificates) (RFC 5280 §4.1,
+  §4.2.1.6; #239).
 - ClientHello2 preserves the configured SNI when the caller reuses the
   ClientHello1 output buffer for a HelloRetryRequest response (#243). Servers
   retain SNI independently of reused ClientHello record storage and match DNS
