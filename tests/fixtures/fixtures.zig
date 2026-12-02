@@ -250,12 +250,14 @@ pub const rsa_pss_key_encrypted_legacy_pem: []const u8 =
 pub const ec_p256_key_pem: []const u8 = rawSection("ec_p256_key_pem");
 /// P-384 PKCS#8 key — infers ecdsa_secp384r1_sha384 (#112).
 pub const ec_p384_key_pem: []const u8 = rawSection("ec_p384_key_pem");
-/// P-521 PKCS#8 key — loads everywhere; rejected by the CertificateVerify
-/// capability gate until a backend advertises ecdsa_secp521r1_sha512 (#112).
+/// P-521 PKCS#8 key — libcrypto loads it, but native rejects the curve and no
+/// profile advertises ecdsa_secp521r1_sha512 without in-tree P-521 arithmetic.
 pub const ec_p521_key_pem: []const u8 = rawSection("ec_p521_key_pem");
-/// Ed25519 PKCS#8 key — loads everywhere; rejected by the CertificateVerify
-/// capability gate until the sign seam grows a one-shot Ed25519 flow (#112).
+/// Ed25519 PKCS#8 key and its RFC 8410 seed — pairs with `ed25519_cert_der`.
+/// OpenSSL 3.6.5 generated the self-signed serverAuth credential on 2026-12-02;
+/// its SHA-256 certificate fingerprint starts 9D:2A:E3:44:9E:37:0D:9A.
 pub const ed25519_key_pem: []const u8 = rawSection("ed25519_key_pem");
+pub const ed25519_seed = decodeSection("ed25519_seed");
 /// secp224r1 PKCS#8 key — loads everywhere but has no TLS 1.3 ECDSA scheme
 /// (RFC 8446 §4.2.3): the deterministic loads-then-rejects inference vector.
 pub const ec_secp224r1_key_pem: []const u8 = rawSection("ec_secp224r1_key_pem");

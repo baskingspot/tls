@@ -26,6 +26,7 @@ pub const SignatureScheme = enum(u16) {
         .ecdsa_secp384r1_sha384,
         .rsa_pss_rsae_sha256,
         .rsa_pss_rsae_sha384,
+        .ed25519,
     };
 
     pub const supported_certificate: []const SignatureScheme = &.{

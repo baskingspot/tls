@@ -6,6 +6,7 @@ const Io = std.Io;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const Sha384 = std.crypto.hash.sha2.Sha384;
 const Sha512 = std.crypto.hash.sha2.Sha512;
+const Ed25519 = std.crypto.sign.Ed25519;
 const testing = std.testing;
 const print = std.debug.print;
 const mem = std.mem;
@@ -562,10 +563,11 @@ fn verifyIssuerNameConstraints(
 /// `pub_key` is the leaf certificate's SubjectPublicKey bits: a SEC1 point for
 /// ECDSA, an RSAPublicKey for RSA. Every scheme tls accepts for CertificateVerify
 /// verifies here, on in-tree primitives rather than the crypto backend:
-/// std.crypto for ECDSA, and the RSA module in `certificate_parser.zig` for
-/// RSASSA-PSS. That module's PSS verifier had no caller before this path, so
-/// #183 is where it starts to run. No libcrypto call is reachable from here,
-/// so a peer cannot exercise the C backend through a signature. RFC 8446 §4.4.3.
+/// std.crypto for ECDSA and Ed25519, and the RSA module in
+/// `certificate_parser.zig` for RSASSA-PSS. That module's PSS verifier had no
+/// caller before this path, so #183 is where it starts to run. No libcrypto call
+/// is reachable from here, so a peer cannot exercise the C backend through a
+/// signature. RFC 8446 §4.4.3.
 fn verifySignedContent(
     scheme: SignatureScheme,
     pub_key: []const u8,
@@ -580,6 +582,7 @@ fn verifySignedContent(
         .rsa_pss_rsae_sha256 => verifyRsaPss(Sha256, pub_key, signed_content, sig),
         .rsa_pss_rsae_sha384 => verifyRsaPss(Sha384, pub_key, signed_content, sig),
         .rsa_pss_rsae_sha512 => verifyRsaPss(Sha512, pub_key, signed_content, sig),
+        .ed25519 => verifyEd25519(pub_key, signed_content, sig),
         else => error.UnsupportedSignatureScheme,
     };
 }
@@ -602,6 +605,26 @@ fn verifyEcdsa(
     sig: []const u8,
 ) VerifyError!void {
     return ecdsa.Ecdsa(Curve, Hash).verify(pub_key, signed_content, sig);
+}
+
+/// RFC 8032 §5.1.7 — Ed25519 verifies PureEdDSA over the complete RFC 8446
+/// §4.4.3 content. TLS carries exactly a 32-byte raw public key and a 64-byte
+/// signature; malformed encodings fail before signature verification.
+fn verifyEd25519(
+    pub_key: []const u8,
+    signed_content: []const u8,
+    sig: []const u8,
+) VerifyError!void {
+    if (pub_key.len != Ed25519.PublicKey.encoded_length) return error.InvalidEncoding;
+    if (sig.len != Ed25519.Signature.encoded_length) return error.InvalidEncoding;
+    const public_key = Ed25519.PublicKey.fromBytes(
+        pub_key[0..Ed25519.PublicKey.encoded_length].*,
+    ) catch return error.InvalidEncoding;
+    const signature = Ed25519.Signature.fromBytes(
+        sig[0..Ed25519.Signature.encoded_length].*,
+    );
+    signature.verify(signed_content, public_key) catch
+        return error.SignatureVerificationFailed;
 }
 
 /// RFC 8446 §4.2.3 — rsa_pss_rsae_* is RSASSA-PSS with MGF1 over the same
@@ -2418,7 +2441,7 @@ test "parse: Ed25519 self-signed certificate verified via std.crypto" {
     var buf: [1024]u8 = undefined;
     const pub_key = try parse(buildCertMsg(&buf, ed25519CertDer()), testPolicy(.{
         .insecure_no_chain_anchor = true,
-        .now_sec = 1_790_000_000,
+        .now_sec = 1_796_300_000,
         .host_name = "ed25519.server.test",
     }));
     try testing.expect(pub_key.len > 0);
@@ -2613,6 +2636,95 @@ test "encodeCertificateVerify: wraps signature" {
     try testing.expectEqual(@as(u8, 0x0f), msg[0]);
     try testing.expectEqual(certificateVerifyEncodedLen(fixtureCvSig()), msg.len);
     try testing.expectEqualSlices(u8, fixtureCvSig(), msg[8..]);
+}
+
+/// RFC 8446 §4.4.3 and RFC 8032 §5.1.6 — sign the exact role context and
+/// transcript hash with the Ed25519 fixture seed, without a pre-hash.
+fn buildEd25519CvMsg(
+    buf: []u8,
+    comptime role: Role,
+    transcript_hash: []const u8,
+) []const u8 {
+    const context = switch (role) {
+        .server => server_certificate_verify_context,
+        .client => client_certificate_verify_context,
+    };
+    assert(transcript_hash.len <= 64);
+    var content: [context.len + 64]u8 = undefined;
+    @memcpy(content[0..context.len], context);
+    @memcpy(content[context.len..][0..transcript_hash.len], transcript_hash);
+    var key_pair = Ed25519.KeyPair.generateDeterministic(fixtures.ed25519_seed) catch
+        unreachable;
+    defer std.crypto.secureZero(u8, mem.asBytes(&key_pair));
+    const signature = key_pair.sign(content[0 .. context.len + transcript_hash.len], null) catch
+        unreachable;
+    return encodeCertificateVerify(
+        buf,
+        .ed25519,
+        &signature.toBytes(),
+    ) catch unreachable;
+}
+
+// RFC 8446 §4.4.3 and RFC 8032 §5.1.7 — both role contexts accept their own
+// valid Ed25519 CertificateVerify signatures.
+test "verifyCertificateVerify: Ed25519 accepts valid server and client signatures" {
+    var cert_buf: [1024]u8 = undefined;
+    const pub_key = try parse(buildCertMsg(&cert_buf, ed25519CertDer()), testPolicy(.{
+        .insecure_no_chain_anchor = true,
+        .now_sec = 1_796_300_000,
+    }));
+    var server_buf: [128]u8 = undefined;
+    const server_cv = buildEd25519CvMsg(&server_buf, .server, &test_transcript_hash);
+    try verifyCertificateVerify(.server, server_cv, pub_key, &test_transcript_hash, null);
+
+    var client_buf: [128]u8 = undefined;
+    const client_cv = buildEd25519CvMsg(&client_buf, .client, &test_transcript_hash);
+    try verifyCertificateVerify(.client, client_cv, pub_key, &test_transcript_hash, null);
+}
+
+// RFC 8446 §4.4.3 — Ed25519 rejects tampering, the wrong role or key, and
+// malformed key/signature lengths without accepting a prefix.
+test "verifyCertificateVerify: Ed25519 rejects tampering and malformed inputs" {
+    var cert_buf: [1024]u8 = undefined;
+    const pub_key = try parse(buildCertMsg(&cert_buf, ed25519CertDer()), testPolicy(.{
+        .insecure_no_chain_anchor = true,
+        .now_sec = 1_796_300_000,
+    }));
+    var cv_buf: [128]u8 = undefined;
+    const cv = buildEd25519CvMsg(&cv_buf, .server, &test_transcript_hash);
+    try testing.expectError(
+        error.SignatureVerificationFailed,
+        verifyCertificateVerify(.client, cv, pub_key, &test_transcript_hash, null),
+    );
+
+    cv_buf[cv.len - 1] ^= 1;
+    try testing.expectError(
+        error.SignatureVerificationFailed,
+        verifyCertificateVerify(.server, cv, pub_key, &test_transcript_hash, null),
+    );
+    cv_buf[cv.len - 1] ^= 1;
+    const other = try Ed25519.KeyPair.generateDeterministic(@splat(0x42));
+    try testing.expectError(
+        error.SignatureVerificationFailed,
+        verifyCertificateVerify(
+            .server,
+            cv,
+            &other.public_key.toBytes(),
+            &test_transcript_hash,
+            null,
+        ),
+    );
+
+    var truncated_buf: [128]u8 = undefined;
+    const truncated = try encodeCertificateVerify(&truncated_buf, .ed25519, cv[8 .. cv.len - 1]);
+    try testing.expectError(
+        error.InvalidEncoding,
+        verifyCertificateVerify(.server, truncated, pub_key, &test_transcript_hash, null),
+    );
+    try testing.expectError(
+        error.InvalidEncoding,
+        verifyCertificateVerify(.server, truncated, pub_key[0..31], &test_transcript_hash, null),
+    );
 }
 
 test "verifyCertificateVerify: valid ECDSA P-256 signature" {
@@ -3290,12 +3402,19 @@ fn verifyFuzzSeed(input: []const u8) VerifyError!void {
 test "fuzz: CertificateVerify verification only with well-formed messages" {
     var cert_buf: [2048]u8 = undefined;
     var rsa_cert_buf: [2048]u8 = undefined;
+    var ed_cert_buf: [1024]u8 = undefined;
     const p256_pub = try parse(buildCertMsg(&cert_buf, fixtureCertDer()), testPolicy(.{
         .insecure_no_chain_anchor = true,
     }));
     const rsa_pub = try parse(buildCertMsg(&rsa_cert_buf, fixtureRsaPssCertDer()), testPolicy(.{
         .insecure_no_chain_anchor = true,
     }));
+    const ed_pub = try parse(buildCertMsg(&ed_cert_buf, ed25519CertDer()), testPolicy(.{
+        .insecure_no_chain_anchor = true,
+        .now_sec = 1_796_300_000,
+    }));
+    var ed_cv_buf: [128]u8 = undefined;
+    const ed_cv = buildEd25519CvMsg(&ed_cv_buf, .server, &test_transcript_hash);
 
     const cv_sig = fixtureCvSig();
     const rsa_sig = fixtureRsaPssCvSig();
@@ -3319,8 +3438,8 @@ test "fuzz: CertificateVerify verification only with well-formed messages" {
     var off_curve_key: [65]u8 = @splat(0);
     off_curve_key[0] = 0x04;
 
-    var seed_buf: [8][1200]u8 = undefined;
-    var corpus: [8][]const u8 = undefined;
+    var seed_buf: [9][1200]u8 = undefined;
+    var corpus: [9][]const u8 = undefined;
     const Seed = struct {
         scheme: SignatureScheme,
         pub_key: []const u8,
@@ -3339,6 +3458,7 @@ test "fuzz: CertificateVerify verification only with well-formed messages" {
         .{ .scheme = .rsa_pss_rsae_sha256, .pub_key = &exponent_one_key, .sig = rsa_sig },
         .{ .scheme = .rsa_pss_rsae_sha256, .pub_key = &short_emlen_key, .sig = &short_emlen_sig },
         .{ .scheme = .ecdsa_secp256r1_sha256, .pub_key = &off_curve_key, .sig = cv_sig },
+        .{ .scheme = .ed25519, .pub_key = ed_pub, .sig = ed_cv[8..] },
     };
     for (seeds, &seed_buf, &corpus) |seed, *buf, *corpus_entry| {
         corpus_entry.* = encodeFuzzVerifyInput(
@@ -3360,6 +3480,7 @@ test "fuzz: CertificateVerify verification only with well-formed messages" {
     try testing.expectError(error.InvalidEncoding, verifyFuzzSeed(corpus[5]));
     try testing.expectError(error.SignatureVerificationFailed, verifyFuzzSeed(corpus[6]));
     try testing.expectError(error.InvalidEncoding, verifyFuzzSeed(corpus[7]));
+    try verifyFuzzSeed(corpus[8]);
 
     try fuzz_compat.fuzzBytes(fuzzVerifyCertificateVerify, {}, .{ .corpus = &corpus });
 }

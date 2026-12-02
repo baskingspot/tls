@@ -78,9 +78,7 @@ const native_groups: []const NamedGroup = &.{
 const approved_groups: []const NamedGroup = &.{ .secp256r1, .secp384r1 };
 
 /// Certificate-chain signature schemes (RFC 8446 §4.4.2.2). Chain signatures
-/// verify in tree on every backend, so the list does not vary. Ed25519 is a
-/// chain-signature scheme only, because the engine has no Ed25519
-/// CertificateVerify path.
+/// verify in tree on every backend, so the list does not vary.
 const chain_signature_schemes: []const SignatureScheme = &.{
     .rsa_pkcs1_sha256,
     .rsa_pkcs1_sha384,
@@ -93,24 +91,44 @@ const chain_signature_schemes: []const SignatureScheme = &.{
     .ed25519,
 };
 
-/// CertificateVerify schemes the libcrypto backends negotiate (RFC 8446
-/// §4.4.3). RSA-PSS with SHA-512 is absent here and present in the native row;
-/// the two lists stay independent so neither grows by accident.
-const provider_verify_schemes: []const SignatureScheme = &.{
+/// Approved-only CertificateVerify keeps Ed25519 out: signing and verification
+/// run in tree, outside the linked FIPS module. This is an algorithm-policy
+/// choice, not a claim that FIPS 186-5 excludes EdDSA.
+const approved_verify_schemes: []const SignatureScheme = &.{
     .ecdsa_secp256r1_sha256,
     .ecdsa_secp384r1_sha384,
     .rsa_pss_rsae_sha256,
     .rsa_pss_rsae_sha384,
 };
 
-/// CertificateVerify schemes native signs and verifies in tree: ECDSA plus
-/// verification-only RSA-PSS at all three hashes.
+/// CertificateVerify schemes the libcrypto backends negotiate (RFC 8446
+/// §4.4.3). Ed25519 signs and verifies in tree, like ECDSA. RSA-PSS with
+/// SHA-512 is absent here and present in the native row; the two lists stay
+/// independent so neither grows by accident.
+///
+/// ecdsa_secp521r1_sha512 remains excluded on every backend. Zig 0.17
+/// std.crypto has no P-521 curve implementation (`Certificate.NamedCurve.Curve`
+/// marks secp521r1 unimplemented), and the pinned baskingspot/crypto revision
+/// exposes only P-256/P-384 ECDSA arithmetic. Libcrypto can load a P-521 key,
+/// but CertificateVerify signing is in tree; supporting P-521 would require a
+/// new curve implementation or a wider provider signing seam (#237).
+const provider_verify_schemes: []const SignatureScheme = &.{
+    .ecdsa_secp256r1_sha256,
+    .ecdsa_secp384r1_sha384,
+    .rsa_pss_rsae_sha256,
+    .rsa_pss_rsae_sha384,
+    .ed25519,
+};
+
+/// CertificateVerify schemes native signs and verifies in tree: ECDSA and
+/// Ed25519, plus verification-only RSA-PSS at all three hashes.
 const native_verify_schemes: []const SignatureScheme = &.{
     .ecdsa_secp256r1_sha256,
     .ecdsa_secp384r1_sha384,
     .rsa_pss_rsae_sha256,
     .rsa_pss_rsae_sha384,
     .rsa_pss_rsae_sha512,
+    .ed25519,
 };
 
 const native: Profile = .{
@@ -141,7 +159,7 @@ const openssl_approved: Profile = .{
     .cipher_suites = approved_cipher_suites,
     .client_groups = approved_groups,
     .server_groups = approved_groups,
-    .certificate_verify_schemes = provider_verify_schemes,
+    .certificate_verify_schemes = approved_verify_schemes,
     .certificate_signature_schemes = chain_signature_schemes,
 };
 
@@ -163,7 +181,7 @@ const aws_lc_approved: Profile = .{
     .cipher_suites = approved_cipher_suites,
     .client_groups = approved_groups,
     .server_groups = approved_groups,
-    .certificate_verify_schemes = provider_verify_schemes,
+    .certificate_verify_schemes = approved_verify_schemes,
     .certificate_signature_schemes = chain_signature_schemes,
 };
 
@@ -468,6 +486,16 @@ test "capability helpers recognize advertised algorithms" {
     for (cipher_suites) |suite| try testing.expect(supportsCipherSuite(suite));
     for (current.certificate_verify_schemes) |scheme| {
         try testing.expect(supportsCertificateVerifyScheme(scheme));
+    }
+}
+
+// RFC 8446 §4.2.3 — Ed25519 CertificateVerify is available in every full
+// profile and deliberately narrowed out of approved-only negotiation (#237).
+test "Ed25519 CertificateVerify follows the approval policy" {
+    if (approved_only) {
+        try testing.expect(!supportsCertificateVerifyScheme(.ed25519));
+    } else {
+        try testing.expect(supportsCertificateVerifyScheme(.ed25519));
     }
 }
 

@@ -7,6 +7,10 @@ All notable changes to tls are recorded here. The format follows
 
 ### Added
 
+- `signature.PrivateKey` loads Ed25519 PKCS#8 PEM/DER and RFC 8410 seeds with
+  `fromPemAuto`, `fromDerAuto`, and `fromEd25519Seed`. Ed25519 CertificateVerify
+  signing and verification work on native, OpenSSL, AWS-LC, and BoringSSL in
+  non-approved profiles (#237).
 - `ServerHandshake.TicketParams.max_early_data_size` advertises an optional
   RFC 8446 §4.2.10 early-data limit in NewSessionTicket; its default remains
   disabled (#243).

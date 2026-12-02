@@ -16,6 +16,10 @@ const fixtures = @import("fixtures");
 const entropy = @import("crypto").entropy;
 const tls = @import("../root.zig");
 
+test {
+    _ = @import("ed25519_handshake.zig");
+}
+
 const host = "127.0.0.1";
 const alpn_protocol = "http/1.1";
 const response = "HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nhello";
@@ -232,6 +236,48 @@ test "OpenSSL s_client interoperates with tls server" {
     const arena = arena_allocator.allocator();
 
     for (server_suites) |suite| try runServerSuite(arena, suite);
+}
+
+// RFC 8446 §4.2.3, §4.4.3 and RFC 8032 — OpenSSL verifies the tls client's
+// Ed25519 CertificateVerify while presenting the matching leaf certificate.
+test "OpenSSL s_server with Ed25519 interoperates with tls client" {
+    if (tls.capabilities.approved_only) return error.SkipZigTest;
+    var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmpDirPath(arena, &tmp);
+    const cert_path = try path.join(arena, &.{ dir, "ed25519-cert.pem" });
+    const key_path = try path.join(arena, &.{ dir, "ed25519-key.pem" });
+    try writeCertPem(arena, cert_path, &fixtures.ed25519_cert_der);
+    try writeKeyPem(key_path, fixtures.ed25519_key_pem);
+
+    const port = try freePort();
+    var server = try startServer(
+        arena,
+        cert_path,
+        key_path,
+        "TLS_AES_128_GCM_SHA256",
+        port,
+    );
+    defer killChild(&server);
+    const stream = try connectWithRetry(port);
+    defer stream.close(testing.io);
+    try clientInteropWithCertificatePolicy(stream, null, null, .{
+        .host_name = "ed25519.server.test",
+        .now_sec = 1_796_300_000,
+    });
+}
+
+// RFC 8446 §4.2.3, §4.4.3 and RFC 8032 — OpenSSL accepts the tls server's
+// Ed25519 leaf and deterministic PureEdDSA CertificateVerify signature.
+test "OpenSSL s_client interoperates with tls Ed25519 server" {
+    if (tls.capabilities.approved_only) return error.SkipZigTest;
+    var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+    try runServerCredentialSuiteAgainst(arena, server_suites[0], &.{"openssl"}, .ed25519);
 }
 
 // RFC 8446 §4.6.1, §4.2.11 — OpenSSL stores a tls-issued ticket on the first
@@ -812,6 +858,20 @@ fn clientInterop(
     group: ?tls.kex.NamedGroup,
     initial_share: ?tls.kex.NamedGroup,
 ) !void {
+    return clientInteropWithCertificatePolicy(stream, group, initial_share, .{});
+}
+
+const CertificatePolicy = struct {
+    host_name: []const u8 = "localhost",
+    now_sec: i64 = 0,
+};
+
+fn clientInteropWithCertificatePolicy(
+    stream: Stream,
+    group: ?tls.kex.NamedGroup,
+    initial_share: ?tls.kex.NamedGroup,
+    policy: CertificatePolicy,
+) !void {
     const kp: tls.x25519.KeyPair = .generate();
     var random: tls.Random = .empty;
     entropy.fill(&random.data);
@@ -826,8 +886,8 @@ fn clientInterop(
     const groups = [_]tls.kex.NamedGroup{hybrid_group orelse .x25519_mlkem768};
     var hs_config: tls.ClientHandshake.Config = .{
         .keypairs = keypairs,
-        .host_name = "localhost",
-        .now_sec = 0,
+        .host_name = policy.host_name,
+        .now_sec = policy.now_sec,
         .random = random,
         .insecure_no_chain_anchor = true,
         .alpn_protocols = &.{alpn_protocol},
@@ -1156,9 +1216,12 @@ fn clientEarlyDataInterop(
     return error.NoHttpResponse;
 }
 
+const ServerCredential = enum { ecdsa_p256, ed25519 };
+
 const ServerArgs = struct {
     suite: tls.CipherSuite,
     group: ?tls.kex.NamedGroup = null,
+    credential: ServerCredential = .ecdsa_p256,
     /// The server thread records its outcome here so a failure surfaces as
     /// itself rather than as a generic missing response. `error.ClientClosed`
     /// is how `serve` ends when the peer hangs up, so callers ignore it.
@@ -1199,10 +1262,19 @@ fn runServerSuite(arena: Allocator, suite: ServerSuite) !void {
 /// cancellation test runs a program that exits without dialing the server,
 /// which must fail the test instead of hanging it (#141).
 fn runServerSuiteAgainst(arena: Allocator, suite: ServerSuite, program: []const []const u8) !void {
+    return runServerCredentialSuiteAgainst(arena, suite, program, .ecdsa_p256);
+}
+
+fn runServerCredentialSuiteAgainst(
+    arena: Allocator,
+    suite: ServerSuite,
+    program: []const []const u8,
+    credential: ServerCredential,
+) !void {
     var listener: Listener = try .init();
     defer listener.deinit();
 
-    var args: ServerArgs = .{ .suite = suite.tls_suite };
+    var args: ServerArgs = .{ .suite = suite.tls_suite, .credential = credential };
     const thread = try std.Thread.spawn(.{}, serverThread, .{ &listener, &args });
 
     const peer = driveSinglePeer(arena, program, suite.openssl_name, listener.port);
@@ -1466,7 +1538,7 @@ fn serverThread(listener: *Listener, args: *ServerArgs) void {
 fn serveSuite(listener: *Listener, args: *const ServerArgs) !void {
     const stream = try listener.server.accept(testing.io);
     defer stream.close(testing.io);
-    try serve(stream, args.suite, args.group, null, .none);
+    try serve(stream, args.suite, args.group, args.credential, null, .none);
 }
 
 fn resumptionServerThread(listener: *Listener, args: *ServerResumptionArgs) void {
@@ -1479,12 +1551,12 @@ fn serveResumption(listener: *Listener, args: *ServerResumptionArgs) !void {
     {
         const stream = try listener.server.accept(testing.io);
         defer stream.close(testing.io);
-        try serve(stream, .aes_128_gcm_sha256, null, &args.ticket, .issue);
+        try serve(stream, .aes_128_gcm_sha256, null, .ecdsa_p256, &args.ticket, .issue);
     }
     {
         const stream = try listener.server.accept(testing.io);
         defer stream.close(testing.io);
-        try serve(stream, .aes_128_gcm_sha256, null, &args.ticket, .reuse);
+        try serve(stream, .aes_128_gcm_sha256, null, .ecdsa_p256, &args.ticket, .reuse);
     }
 }
 
@@ -1492,6 +1564,7 @@ fn serve(
     stream: Stream,
     suite: tls.CipherSuite,
     group: ?tls.kex.NamedGroup,
+    credential: ServerCredential,
     ticket_state: ?*ServerTicketState,
     ticket_phase: ServerTicketPhase,
 ) !void {
@@ -1508,13 +1581,20 @@ fn serve(
         null;
     const groups = [_]tls.kex.NamedGroup{hybrid_group orelse .x25519_mlkem768};
     const supported = [_]tls.CipherSuite{suite};
-    var signer = try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]);
+    var signer = switch (credential) {
+        .ecdsa_p256 => try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]),
+        .ed25519 => try tls.signature.PrivateKey.fromPemAuto(fixtures.ed25519_key_pem),
+    };
     defer signer.deinit();
+    const certificate_der = switch (credential) {
+        .ecdsa_p256 => server_cert_der,
+        .ed25519 => &fixtures.ed25519_cert_der,
+    };
     var server_config: tls.ServerHandshake.ServerConfig = .{
         .supported_suites = &supported,
         .alpn_protocols = &.{alpn_protocol},
         .credentials = .{ .single = .{
-            .chain = .init(&.{server_cert_der}),
+            .chain = .init(&.{certificate_der}),
             .signer = signer.signer(),
         } },
     };
@@ -1952,8 +2032,11 @@ fn clientInteropWithCreds(stream: Stream) !void {
 /// as a PEM file so `openssl s_server -Verify -CAfile` trusts the tls client's
 /// client certificate (the fixture is self-signed, so it is its own CA).
 fn writeFixtureCertPem(arena: Allocator, pem_path: []const u8) !void {
+    return writeCertPem(arena, pem_path, server_cert_der);
+}
+
+fn writeCertPem(arena: Allocator, pem_path: []const u8, der: []const u8) !void {
     // PEM is base64 of the DER wrapped in BEGIN/END CERTIFICATE lines.
-    const der = server_cert_der;
     const enc = std.base64.standard.Encoder;
     const b64_len = enc.calcSize(der.len);
     var b64_buf: [4096]u8 = undefined;
@@ -1964,6 +2047,10 @@ fn writeFixtureCertPem(arena: Allocator, pem_path: []const u8) !void {
         "-----BEGIN CERTIFICATE-----\n{s}\n-----END CERTIFICATE-----\n",
         .{encoded},
     );
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = pem_path, .data = pem });
+}
+
+fn writeKeyPem(pem_path: []const u8, pem: []const u8) !void {
     try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = pem_path, .data = pem });
 }
 

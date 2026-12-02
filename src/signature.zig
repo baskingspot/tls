@@ -2,6 +2,9 @@
 const std = @import("std");
 const testing = std.testing;
 const assert = std.debug.assert;
+const mem = std.mem;
+const secureZero = std.crypto.secureZero;
+const Ed25519 = std.crypto.sign.Ed25519;
 
 const backend = @import("crypto");
 const capabilities = @import("capabilities.zig");
@@ -113,6 +116,7 @@ const signable_certificate_verify_schemes = [_]SignatureScheme{
     .rsa_pss_rsae_sha256,
     .rsa_pss_rsae_sha384,
     .rsa_pss_rsae_sha512,
+    .ed25519,
 };
 
 /// TLS 1.3 CertificateVerify schemes from a peer's signature_algorithms.
@@ -166,11 +170,10 @@ pub const PrivateKey = struct {
     scheme: SignatureScheme,
     key: backend.sign.pkey,
     /// RFC 6979 nonce strategy (baskingspot/tls#82): `.deterministic`
-    /// makes identical key and message yield identical signature bytes for
-    /// byte-reproducible seeded transcripts on every backend. Non-ECDSA
-    /// schemes fail loudly with error.DeterministicNonceUnsupported rather
-    /// than silently signing with a random nonce. Production signing keeps
-    /// the default `.random`, which adds fresh OS entropy (RFC 6979 §3.6).
+    /// makes identical ECDSA key and message yield identical signature bytes
+    /// for byte-reproducible seeded transcripts on every backend. RSA-PSS
+    /// rejects that mode rather than silently signing with a random nonce.
+    /// Ed25519 is deterministic PureEdDSA under RFC 8032 in either mode.
     nonce_mode: NonceMode,
 
     pub fn fromDer(scheme: SignatureScheme, der: []const u8) ExplicitLoadError!PrivateKey {
@@ -195,9 +198,9 @@ pub const PrivateKey = struct {
     /// key (#112). The explicit `fromPem` stays caller-pins-scheme; this
     /// path derives the scheme from the key's exact type and curve, then
     /// gates it against the active backend's advertised CertificateVerify
-    /// schemes. A key the backend loads but cannot sign (Ed25519 or P-521
-    /// today) fails here with `error.UnsupportedKeyScheme`, at load time
-    /// instead of at the first handshake signature.
+    /// schemes. A key the backend loads but cannot sign (P-521 today) fails
+    /// here with `error.UnsupportedKeyScheme`, at load time instead of at the
+    /// first handshake signature.
     pub fn fromPemAuto(pem: []const u8) LoadError!PrivateKey {
         var key = backend.sign.privateKeyFromPem(pem) catch |err| {
             if (err == error.UnsupportedSignatureAlgorithm)
@@ -211,6 +214,33 @@ pub const PrivateKey = struct {
         if (!capabilities.supportsCertificateVerifyScheme(scheme))
             return error.UnsupportedKeyScheme;
         return .{ .scheme = scheme, .key = key, .nonce_mode = .random };
+    }
+
+    /// RFC 8446 §4.2.3 — DER counterpart to `fromPemAuto`. The backend owns
+    /// PKCS#8/SEC1 parsing; this layer owns scheme inference and policy.
+    pub fn fromDerAuto(der: []const u8) LoadError!PrivateKey {
+        var key = backend.sign.privateKeyFromDer(der) catch |err| {
+            if (err == error.UnsupportedSignatureAlgorithm)
+                return error.UnsupportedSignatureScheme;
+            return @errorCast(err);
+        };
+        errdefer backend.sign.freeKey(&key);
+        const scheme = fromProvider(try backend.sign.keyScheme(key));
+        if (!capabilities.supportsCertificateVerifyScheme(scheme))
+            return error.UnsupportedKeyScheme;
+        return .{ .scheme = scheme, .key = key, .nonce_mode = .random };
+    }
+
+    /// RFC 8410 §7 — wrap a 32-byte Ed25519 seed in its PKCS#8 PrivateKeyInfo
+    /// encoding so every backend uses the same validated key-loading path.
+    pub fn fromEd25519Seed(seed: *const [Ed25519.KeyPair.seed_length]u8) LoadError!PrivateKey {
+        const prefix = [_]u8{
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
+            0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+        };
+        var der: [prefix.len + Ed25519.KeyPair.seed_length]u8 = prefix ++ seed.*;
+        defer secureZero(u8, &der);
+        return fromDerAuto(&der);
     }
 
     pub fn fromP256Scalar(scalar: *const [32]u8) ScalarKeyError!PrivateKey {
@@ -227,6 +257,7 @@ pub const PrivateKey = struct {
     }
 
     pub fn deinit(self: *PrivateKey) void {
+        // Native wipes its inline key pair; libcrypto releases its provider key.
         backend.sign.freeKey(&self.key);
         self.* = undefined;
     }
@@ -241,6 +272,7 @@ pub const PrivateKey = struct {
     }
 
     pub fn sign(self: *const PrivateKey, msg: []const u8, out: []u8) SignError![]const u8 {
+        if (self.scheme == .ed25519) return signEd25519(self, msg, out);
         const scheme = try toProvider(self.scheme);
         return backend.sign.sign(
             self.key,
@@ -279,6 +311,59 @@ pub const PrivateKey = struct {
         if (!paired) return error.CertificateKeyMismatch;
     }
 };
+
+/// Raw seed export is the libcrypto-family equivalent of the EC scalar export
+/// used by the in-tree ECDSA signer. All three supported headers declare this
+/// exact EVP symbol; no libssl or provider signing operation is involved.
+extern fn EVP_PKEY_get_raw_private_key(
+    key: *const anyopaque,
+    out: [*]u8,
+    out_len: *usize,
+) c_int;
+extern fn ERR_set_mark() c_int;
+extern fn ERR_pop_to_mark() c_int;
+
+/// RFC 8032 §5.1.6 — PureEdDSA signs the complete CertificateVerify content
+/// directly. There is no pre-hash and no nonce-mode input: a null noise value
+/// gives the deterministic RFC 8032 signature on every backend.
+fn signEd25519(
+    self: *const PrivateKey,
+    msg: []const u8,
+    out: []u8,
+) SignError![]const u8 {
+    if (comptime backend.active == .native) {
+        return switch (self.key) {
+            .ed25519_private => |*key_pair| signEd25519KeyPair(key_pair, msg, out),
+            else => error.LibcryptoFailed,
+        };
+    } else {
+        // Match the backend's outermost-wrapper error-queue contract on both
+        // success and failure without nesting another guarded backend call.
+        _ = ERR_set_mark();
+        defer _ = ERR_pop_to_mark();
+        var seed: [Ed25519.KeyPair.seed_length]u8 = undefined;
+        defer secureZero(u8, &seed);
+        var seed_len: usize = seed.len;
+        if (EVP_PKEY_get_raw_private_key(self.key, &seed, &seed_len) != 1)
+            return error.LibcryptoFailed;
+        if (seed_len != seed.len) return error.LibcryptoFailed;
+        var key_pair = Ed25519.KeyPair.generateDeterministic(seed) catch
+            return error.LibcryptoFailed;
+        defer secureZero(u8, mem.asBytes(&key_pair));
+        return signEd25519KeyPair(&key_pair, msg, out);
+    }
+}
+
+fn signEd25519KeyPair(
+    key_pair: *const Ed25519.KeyPair,
+    msg: []const u8,
+    out: []u8,
+) SignError![]const u8 {
+    if (out.len < Ed25519.Signature.encoded_length) return error.BufferTooShort;
+    const signature = key_pair.sign(msg, null) catch return error.LibcryptoFailed;
+    out[0..Ed25519.Signature.encoded_length].* = signature.toBytes();
+    return out[0..Ed25519.Signature.encoded_length];
+}
 
 // RFC 8446 §4.2.3 — RSA-PSS CertificateVerify uses the scheme hash for both
 // the signature digest and MGF1, with salt length equal to the digest length.
@@ -480,20 +565,87 @@ test "PrivateKey.fromPemAuto: P-521 is rejected at load by the capability gate" 
     );
 }
 
-// RFC 8446 §4.2.3 — Ed25519 maps to the ed25519 scheme, but no backend
-// advertises it for CertificateVerify (it needs a one-shot EVP_DigestSign
-// flow the sign seam does not have), so the gate rejects at load (#112).
-test "PrivateKey.fromPemAuto: Ed25519 is rejected at load by the capability gate" {
-    const ed25519_key_pem = @import("fixtures").ed25519_key_pem;
-    var backend_key = try backend.sign.privateKeyFromPem(ed25519_key_pem);
-    defer backend.sign.freeKey(&backend_key);
-    try testing.expectEqual(
-        backend.SignatureAlgorithm.ed25519,
-        try backend.sign.keyScheme(backend_key),
+fn Ed25519TestFixtures() type {
+    // ziglint-ignore: Z028 — fixtures stay lazy for published library consumers.
+    return @import("fixtures");
+}
+
+// RFC 8446 §4.2.3, §4.4.3 and RFC 8032 §5.1.6 — automatic PEM loading infers
+// Ed25519, and signing is deterministic PureEdDSA over the exact content.
+test "PrivateKey.fromPemAuto: Ed25519 pairs and signs CertificateVerify content" {
+    if (capabilities.approved_only) return error.SkipZigTest;
+    const fixtures = Ed25519TestFixtures();
+    var key: PrivateKey = try .fromPemAuto(fixtures.ed25519_key_pem);
+    defer key.deinit();
+    try testing.expectEqual(SignatureScheme.ed25519, key.scheme);
+    try key.pairsWith(&fixtures.ed25519_cert_der);
+
+    const content = certificateVerifyContent();
+    var signature: [Ed25519.Signature.encoded_length]u8 = undefined;
+    const first = try key.sign(&content, &signature);
+    var second_buf: [Ed25519.Signature.encoded_length]u8 = undefined;
+    const second = try key.sign(&content, &second_buf);
+    try testing.expectEqualSlices(u8, first, second);
+    try testing.expectError(error.BufferTooShort, key.sign(&content, signature[0..63]));
+
+    const key_pair = try Ed25519.KeyPair.generateDeterministic(fixtures.ed25519_seed);
+    const parsed = Ed25519.Signature.fromBytes(first[0..Ed25519.Signature.encoded_length].*);
+    try parsed.verify(&content, key_pair.public_key);
+}
+
+// RFC 8410 §7 — DER automatic loading and raw-seed construction reach the same
+// Ed25519 key and CertificateVerify scheme as PEM automatic loading.
+test "PrivateKey: Ed25519 DER and seed loaders match the PEM credential" {
+    if (capabilities.approved_only) return error.SkipZigTest;
+    const fixtures = Ed25519TestFixtures();
+    var der_key: PrivateKey = try .fromDerAuto(&fixtures.native_ed25519_pkcs8_der);
+    defer der_key.deinit();
+    try testing.expectEqual(SignatureScheme.ed25519, der_key.scheme);
+    try der_key.pairsWith(&fixtures.ed25519_cert_der);
+
+    var seed_key: PrivateKey = try .fromEd25519Seed(&fixtures.ed25519_seed);
+    defer seed_key.deinit();
+    try testing.expectEqual(SignatureScheme.ed25519, seed_key.scheme);
+    try seed_key.pairsWith(&fixtures.ed25519_cert_der);
+}
+
+// RFC 8446 §4.4.3 — CertificateVerify requires the leaf's exact private key;
+// neither another Ed25519 key nor an ECDSA leaf pairs with this credential.
+test "PrivateKey.pairsWith: Ed25519 rejects wrong-key and cross-algorithm leaves" {
+    if (capabilities.approved_only) return error.SkipZigTest;
+    const fixtures = Ed25519TestFixtures();
+    var key: PrivateKey = try .fromPemAuto(fixtures.ed25519_key_pem);
+    defer key.deinit();
+    try testing.expectError(
+        error.CertificateKeyMismatch,
+        key.pairsWith(&fixtures.server_ecdsa_cert_der),
+    );
+
+    const other_seed: [Ed25519.KeyPair.seed_length]u8 = @splat(0x42);
+    var other: PrivateKey = try .fromEd25519Seed(&other_seed);
+    defer other.deinit();
+    try testing.expectError(
+        error.CertificateKeyMismatch,
+        other.pairsWith(&fixtures.ed25519_cert_der),
+    );
+}
+
+// RFC 8446 §4.2.3 — approved-only negotiation excludes Ed25519, so every
+// automatic loader rejects the credential before a handshake can select it.
+test "PrivateKey: approved-only rejects Ed25519 automatic loaders" {
+    if (!capabilities.approved_only) return error.SkipZigTest;
+    const fixtures = Ed25519TestFixtures();
+    try testing.expectError(
+        error.UnsupportedKeyScheme,
+        PrivateKey.fromPemAuto(fixtures.ed25519_key_pem),
     );
     try testing.expectError(
         error.UnsupportedKeyScheme,
-        PrivateKey.fromPemAuto(ed25519_key_pem),
+        PrivateKey.fromDerAuto(&fixtures.native_ed25519_pkcs8_der),
+    );
+    try testing.expectError(
+        error.UnsupportedKeyScheme,
+        PrivateKey.fromEd25519Seed(&fixtures.ed25519_seed),
     );
 }
 

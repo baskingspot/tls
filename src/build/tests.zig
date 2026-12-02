@@ -10,6 +10,7 @@ const crypto_libs = @import("crypto_libs.zig");
 pub fn addNativeSteps(b: *Build, opts: struct {
     test_mod: *Build.Module,
     core_test_mod: *Build.Module,
+    interop_test_mod: *Build.Module,
     fuzz: bool,
     testingx: ?*Build.Dependency,
 }) void {
@@ -40,6 +41,20 @@ pub fn addNativeSteps(b: *Build, opts: struct {
             "signature_algorithms_cert";
         run_core_tests.addArg(filter);
         test_step.dependOn(&run_core_tests.step);
+
+        // Native runs only the Ed25519 socket interop and in-memory handshake
+        // cases here; the other interop lanes remain libcrypto-only.
+        const interop_tests = b.addTest(.{
+            .root_module = opts.interop_test_mod,
+            .test_runner = .{
+                .path = opts.testingx.?.path("src/runner.zig"),
+                .mode = .simple,
+            },
+        });
+        const run_interop_tests = b.addRunArtifact(interop_tests);
+        run_interop_tests.has_side_effects = true;
+        run_interop_tests.addArg("--filter=Ed25519");
+        test_step.dependOn(&run_interop_tests.step);
     }
 
     const install_tests = b.addInstallArtifact(mod_tests, .{});
