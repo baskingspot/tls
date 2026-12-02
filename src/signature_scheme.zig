@@ -113,6 +113,10 @@ pub const OfferedCertificateSchemes = struct {
         return self.set.isSet(index);
     }
 
+    pub fn eql(self: OfferedCertificateSchemes, other: OfferedCertificateSchemes) bool {
+        return self.set.eql(other.set);
+    }
+
     pub fn containsAll(
         self: OfferedCertificateSchemes,
         required: OfferedCertificateSchemes,

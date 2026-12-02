@@ -1429,7 +1429,10 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                             s.hs.completeWrite();
                             // ServerHello went out in the clear; the rest of
                             // the flight is encrypted under handshake keys.
-                            const flight = s.hs.sendServerFlightBuffered(&s.out) catch |err|
+                            // Worst-case fragmentation storage is transient,
+                            // not part of every established connection slot.
+                            var flight_buffer: tls.ServerHandshake.FlightBuffer = .empty;
+                            const flight = s.hs.sendServerFlightBuffered(&flight_buffer) catch |err|
                                 return s.handshakeFailure(err);
                             if (flight) |bytes| {
                                 try transportWriteAll(io, handle, bytes);
@@ -1966,9 +1969,9 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // 135,184, so the compact session still saves about 514 MB across 10k.
     try testing.expect(@sizeOf(Server) <= 83_840);
     // Slot plus scratch must not exceed what one slot used to cost, or the
-    // buffer did not move out so much as get duplicated. Native measures
-    // 136,256 bytes on aarch64.
-    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 136_256);
+    // buffer did not move out so much as get duplicated. #236's bounded SNI
+    // ownership adds 128 bytes; native now measures 136,384 on aarch64.
+    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 136_384);
     // One scratch per worker, and it is the engine plus the reassembly.
     try testing.expect(@sizeOf(Server.Scratch) >= @sizeOf(tls.ServerHandshake));
     try testing.expect(@sizeOf(ServerEngine) < @sizeOf(tls.ServerHandshake) / 8);

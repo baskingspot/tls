@@ -299,6 +299,16 @@ fn serverEcdsaScalar() []const u8 {
     const f = @import("fixtures");
     return &f.server_ecdsa_scalar;
 }
+fn ed25519CertDer() []const u8 {
+    // ziglint-ignore: Z028, Z007
+    const f = @import("fixtures");
+    return &f.ed25519_cert_der;
+}
+fn ed25519Pkcs8Der() []const u8 {
+    // ziglint-ignore: Z028, Z007
+    const f = @import("fixtures");
+    return &f.native_ed25519_pkcs8_der;
+}
 fn serverRsaPssCertDer() []const u8 {
     // ziglint-ignore: Z028, Z007
     const f = @import("fixtures");
@@ -2901,8 +2911,10 @@ test "record_size_limit: negotiated inbound enforcement survives extraction" {
         try testing.expectEqual(@as(usize, 8164), event.application_data.len);
         try testing.expectEqual(@as(usize, 8164), pair.server.maxInboundPlaintext());
 
-        const oversized = try pair.client.sendApplicationData(&plaintext, &client_out);
-        pair.client.completeWrite();
+        var client_tx = try pair.client.tx.clone();
+        defer client_tx.deinit();
+        client_tx.inner_limit = frame.max_plaintext_len + 1;
+        const oversized = try client_tx.encrypt(.application_data, &plaintext, &client_out);
         if (mode == .handshake) {
             try testing.expectError(
                 error.RecordTooLarge,
@@ -2936,7 +2948,7 @@ test "record_size_limit: unoffered negotiation leaves inbound maximum unchanged"
 // RFC 8449 §4 — a server does not reject a larger client offer, but its own
 // TLS 1.3 writes remain capped at 2^14 application bytes.
 test "record_size_limit: larger client offer clamps outbound records" {
-    var pair = try connectedTestPairWithRecordLimit(65535, 8165);
+    var pair = try connectedTestPairWithRecordLimit(16385, 8165);
     defer pair.client.deinit();
     defer pair.server.deinit();
     try testing.expectEqual(
@@ -2976,9 +2988,109 @@ test "record_size_limit: KeyUpdate preserves both direction limits" {
         KeyUpdateRequest.update_not_requested,
         (try session.receive(@constCast(update))).key_update,
     );
-    const oversized = try pair.client.sendApplicationData(&plaintext, &out);
-    pair.client.completeWrite();
+    var client_tx = try pair.client.tx.clone();
+    defer client_tx.deinit();
+    client_tx.inner_limit = frame.max_plaintext_len + 1;
+    const oversized = try client_tx.encrypt(.application_data, &plaintext, &out);
     try testing.expectError(error.RecordTooLarge, session.receive(@constCast(oversized)));
+}
+
+// RFC 8449 §4 — a large certificate flight fits the worst-case fragmentation
+// buffer at both boundary limits, and short output leaves a clean retry epoch.
+test "record_size_limit: large flight fragmentation and short-output retry" {
+    try testing.expectEqual(@as(usize, 22126), ServerHandshake.max_fragmented_flight_out_len);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
+    defer signer.deinit();
+    var certificates: [12][]const u8 = undefined;
+    @memset(&certificates, serverEcdsaCertDer());
+    const credentials: Credentials = try .init(.init(&certificates), signer.signer());
+
+    for ([_]u16{ 64, 512 }) |limit| {
+        var client: ClientHandshake = .init(.{
+            .keypairs = try .init(.generate()),
+            .host_name = null,
+            .now_sec = 0,
+            .random = .zero,
+            .record_size_limit = limit,
+        });
+        defer client.deinit();
+        var client_out: [1024]u8 = undefined;
+        const hello = try client.start(&client_out);
+        client.completeWrite();
+        var server: ServerHandshake = .init(
+            .{ .credentials = .{ .single = credentials } },
+            try testConfig(.generate()),
+        );
+        defer server.deinit();
+        var hello_out: [256]u8 = undefined;
+        _ = try server.acceptClientHello(hello, &hello_out);
+
+        if (limit == 64) {
+            const short_len = server.core.flightBufferLen(credentials, null) + frame.header_len;
+            var short: [frame.max_plaintext_len]u8 = undefined;
+            const state_before = server.core.state();
+            const sequence_before = server.tx.seq;
+            try testing.expectError(
+                error.BufferTooShort,
+                server.sendServerFlight(short[0..short_len]),
+            );
+            try testing.expectEqual(state_before, server.core.state());
+            try testing.expectEqual(sequence_before, server.tx.seq);
+            try testing.expect(!server.hasPendingWrite());
+        }
+
+        var out: [ServerHandshake.max_fragmented_flight_out_len]u8 = undefined;
+        const flight = (try server.sendServerFlight(&out)).?;
+        try testing.expect(try expectProtectedRecordLimit(flight, limit) > 1);
+        server.completeWrite();
+    }
+}
+
+// RFC 8449 §4, RFC 8446 §4.6.3 — the client enforces both advertised limits,
+// rejects oversized plaintext before encryption, and preserves them on ratchet.
+test "record_size_limit: client enforces both directions across KeyUpdate" {
+    var pair = try connectedTestPairWithRecordLimit(1024, 1024);
+    defer pair.client.deinit();
+    defer pair.server.deinit();
+    var out: [frame.max_wire_record_len]u8 = undefined;
+    const plaintext: [1024]u8 = @splat(0x42);
+
+    try testing.expectEqual(@as(usize, 1023), pair.client.maxOutboundPlaintext());
+    try testing.expectEqual(@as(usize, 1023), pair.client.maxInboundPlaintext());
+    try testing.expectError(
+        error.PlaintextTooLarge,
+        pair.client.sendApplicationData(&plaintext, &out),
+    );
+
+    var server_tx = try pair.server.tx.clone();
+    defer server_tx.deinit();
+    server_tx.inner_limit = frame.max_plaintext_len + 1;
+    const oversized = try server_tx.encrypt(.application_data, &plaintext, &out);
+    try testing.expectError(
+        error.RecordTooLarge,
+        pair.client.receiveRecord(@constCast(oversized)),
+    );
+    try testing.expectEqual(.record_overflow, alert.alertForError(error.RecordTooLarge).?);
+
+    const server_update = try pair.server.sendKeyUpdate(&out, .update_not_requested);
+    pair.server.completeWrite();
+    try testing.expectEqual(
+        KeyUpdateRequest.update_not_requested,
+        (try pair.client.receiveRecord(@constCast(server_update))).key_update,
+    );
+    const client_update = try pair.client.sendKeyUpdate(&out, .update_not_requested);
+    pair.client.completeWrite();
+    try testing.expectEqual(
+        KeyUpdateRequest.update_not_requested,
+        (try pair.server.receiveRecord(@constCast(client_update))).key_update,
+    );
+    try testing.expectEqual(@as(usize, 1023), pair.client.maxOutboundPlaintext());
+    try testing.expectEqual(@as(usize, 1023), pair.client.maxInboundPlaintext());
+
+    const accepted = try pair.client.sendApplicationData(plaintext[0..1023], &out);
+    pair.client.completeWrite();
+    const received = try pair.server.receiveRecord(@constCast(accepted));
+    try testing.expectEqual(@as(usize, 1023), received.application_data.len);
 }
 
 // RFC 8449 §4 — a 512-byte offer fragments the authenticated server flight
@@ -4486,6 +4598,39 @@ test "Credentials: repeated accepts do not parse certificate DER" {
     }
 }
 
+// RFC 8446 §4.4.3 — an explicitly loaded key cannot bypass approved-only
+// CertificateVerify policy when the peer offers both Ed25519 and ECDSA.
+test "sendServerFlight: approved-only refuses an explicit Ed25519 credential" {
+    if (!capabilities.approved_only) return error.SkipZigTest;
+    var signer: signature.PrivateKey = try .fromDer(.ed25519, ed25519Pkcs8Der());
+    defer signer.deinit();
+    const credentials: Credentials = try .init(
+        .singleCert(ed25519CertDer()),
+        signer.signer(),
+    );
+    var server: ServerHandshake = .init(
+        .{ .credentials = .{ .single = credentials } },
+        try testConfig(.generate()),
+    );
+    defer server.deinit();
+    var hello_out: [256]u8 = undefined;
+    _ = try acceptWithSignatureOffersForTest(
+        &server,
+        &.{ .ecdsa_secp256r1_sha256, .ed25519 },
+        null,
+        &hello_out,
+    );
+    try testing.expectError(
+        error.NoCommonSignatureScheme,
+        server.core.selectCredentials(&.{credentials}),
+    );
+    var flight_out: [4096]u8 = undefined;
+    try testing.expectError(
+        error.NoCommonSignatureScheme,
+        server.sendServerFlight(&flight_out),
+    );
+}
+
 fn expectServerNameCredentialForTest(
     configured: ConfiguredCredentials,
     imperative: ?Credentials,
@@ -4506,10 +4651,12 @@ fn expectServerNameCredentialForTest(
     @memcpy(record[frame.header_len..][0..ch.len], ch);
     var hello_out: [256]u8 = undefined;
     _ = try server.acceptClientHello(record[0 .. frame.header_len + ch.len], &hello_out);
-    if (imperative) |credentials| {
-        try testing.expectEqualStrings(server_name.?, server.clientServerName().?);
+    // SNI must not borrow the caller's reusable ClientHello record storage.
+    @memset(record[0 .. frame.header_len + ch.len], 0xaa);
+    if (server_name) |name|
+        try testing.expectEqualStrings(name, server.clientServerName().?);
+    if (imperative) |credentials|
         try server.setServerCredentials(.{ .single = credentials });
-    }
     var flight_rx = try server.tx.clone();
     defer flight_rx.deinit();
     var flight_out: [4096]u8 = undefined;
@@ -4519,8 +4666,8 @@ fn expectServerNameCredentialForTest(
     try testing.expectEqualSlices(u8, expected_der, leaf);
 }
 
-// RFC 6066 §3 — exact HostName selection happens after ClientHello and before
-// the server flight; absent and unmatched names both use the fallback.
+// RFC 6066 §3 and RFC 1035 §2.3.3 — retained HostName selection ignores ASCII
+// case after ClientHello; absent and unmatched names both use the fallback.
 test "ConfiguredCredentials: SNI selects two credentials and a fallback" {
     var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
@@ -4535,6 +4682,7 @@ test "ConfiguredCredentials: SNI selects two credentials and a fallback" {
         .fallback = credential_a,
     } };
     try expectServerNameCredentialForTest(configured, null, "a.example", serverEcdsaCertDer());
+    try expectServerNameCredentialForTest(configured, null, "A.EXAMPLE", serverEcdsaCertDer());
     try expectServerNameCredentialForTest(configured, null, "b.example", testCertDer());
     try expectServerNameCredentialForTest(configured, null, "other.example", serverEcdsaCertDer());
     try expectServerNameCredentialForTest(configured, null, null, serverEcdsaCertDer());
@@ -4636,6 +4784,7 @@ test "sendServerFlight: mixed signature offer selects the credential scheme" {
 // the client offers it beside a backend-advertised ECDSA scheme.
 test "sendServerFlight: offered RSA-PSS-SHA512 matches its credential" {
     if (comptime backend.active == .native) return error.SkipZigTest;
+    if (capabilities.approved_only) return error.SkipZigTest;
     var signer: signature.PrivateKey = try .fromPem(
         .rsa_pss_rsae_sha512,
         serverRsaPssKeyPem(),
@@ -5644,15 +5793,16 @@ fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
 // stack-local to one derivation and never land in them. Ceilings are the
 // sizes measured at the #138 change on aarch64-linux: OpenSSL 3.6.4,
 // AWS-LC 5.9.0, BoringSSL 0.20260803.0. A deliberate growth updates them.
-// #161 added 16 bytes to ServerHandshake (PskEntry.alpn).
+// #161 added 16 bytes to ServerHandshake (PskEntry.alpn). #236 added bounded
+// SNI ownership while removing the phase-local borrowed slices (+128 bytes).
 // The suite gained the two handshake traffic secrets (+96 bytes) so the step
 // core can hand them out; the ceilings move with it deliberately.
 test "per-connection structs stay within their measured sizes" {
     const Ceiling = struct { server: usize, established: usize, suite: usize };
     const ceiling: Ceiling = switch (backend.active) {
-        .openssl, .@"openssl-approved" => .{ .server = 19528, .established = 808, .suite = 616 },
-        .@"aws-lc", .@"aws-lc-approved" => .{ .server = 21232, .established = 1944, .suite = 616 },
-        .boringssl => .{ .server = 21192, .established = 1920, .suite = 608 },
+        .openssl, .@"openssl-approved" => .{ .server = 19640, .established = 808, .suite = 616 },
+        .@"aws-lc", .@"aws-lc-approved" => .{ .server = 21360, .established = 1944, .suite = 616 },
+        .boringssl => .{ .server = 21320, .established = 1920, .suite = 608 },
         // No measured native layout belongs to this libcrypto table yet.
         .native => return error.SkipZigTest,
     };
@@ -7110,7 +7260,6 @@ test "PSK offer with only psk_ke disables resumption and ticket issuance" {
     server.core.phase = .{ .connected = .{
         .selected_psk = null,
         .selected_alpn = "",
-        .client_server_name = "",
         .ticket_compatibility = .unavailable,
         .client_certificate = &.{},
         .early_data_end = .pending,
@@ -7619,7 +7768,7 @@ test "PSK fast-path rejects bare Finished when server did NOT select PSK" {
 // with a PSK and sends 0-RTT data encrypted under the client_early_traffic_
 // secret; the server decrypts it with the early traffic key, then the handshake
 // completes normally. Exercises the early traffic key derivation + record flow.
-test "in-memory 0-RTT early data is decrypted by the server" {
+test "in-memory 0-RTT early data uses the resumption limit epoch" {
     const resumption_master: hkdf.HkdfSha256.Prk = .init(.{
         0x7d, 0xf2, 0x35, 0xf2, 0x03, 0x1d, 0x2a, 0x05,
         0x12, 0x87, 0xd0, 0x2b, 0x02, 0x41, 0xb0, 0xbf,
@@ -7634,6 +7783,7 @@ test "in-memory 0-RTT early data is decrypted by the server" {
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
+        .record_size_limit = 16385,
     });
     defer client.deinit();
     client.policy.insecure_no_chain_anchor = true;
@@ -7648,9 +7798,11 @@ test "in-memory 0-RTT early data is decrypted by the server" {
     } });
     client.completeWrite();
 
-    // Send 0-RTT data encrypted under the early traffic key.
-    var early_buf: [256]u8 = undefined;
-    const early_record = try client.sendEarlyData("hello 0-rtt", &early_buf);
+    // RFC 8449 §4 — the resumed handshake advertises 512 below, but early
+    // data belongs to the resumption epoch and may exceed that new limit.
+    const early_plaintext: [600]u8 = @splat(0x42);
+    var early_buf: [1024]u8 = undefined;
+    const early_record = try client.sendEarlyData(&early_plaintext, &early_buf);
     client.completeWrite();
 
     const Lookup = struct {
@@ -7674,6 +7826,7 @@ test "in-memory 0-RTT early data is decrypted by the server" {
     var server: ServerHandshake = .init(
         .{
             .psk_lookup = .{ .context = &lookup_ctx, .lookup = Lookup.l },
+            .record_size_limit = 512,
         },
         .{
             .keypairs = try .init(.generate()),
@@ -7687,10 +7840,10 @@ test "in-memory 0-RTT early data is decrypted by the server" {
     try testing.expect(server.early_rx != null);
 
     // The server decrypts the 0-RTT data with the early traffic key.
-    var early_rx_buf: [256]u8 = undefined;
+    var early_rx_buf: [1024]u8 = undefined;
     @memcpy(early_rx_buf[0..early_record.len], early_record);
     const early_ev = try server.handleRecord(early_rx_buf[0..early_record.len], &server_out);
-    try testing.expectEqualStrings("hello 0-rtt", early_ev.application_data);
+    try testing.expectEqualSlices(u8, &early_plaintext, early_ev.application_data);
 
     // The server sends its flight (EE + Finished for PSK resumption).
     // Process the ServerHello via handleRecord (plaintext handshake record).
@@ -7937,7 +8090,6 @@ test "0-RTT: max u32 early-data limit rejects bytes beyond remaining budget" {
     defer server.deinit();
     server.core.phase = .{ .wait_server_hello = .{
         .selected_alpn = "",
-        .client_server_name = "",
         .ticket_compatibility = .unavailable,
         .selected_group = null,
         .client_record_size_limit = null,

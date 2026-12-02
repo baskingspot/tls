@@ -134,12 +134,12 @@ pub fn receive(self: *EstablishedSession, record: []u8) ReceiveError!ReceiveEven
 
 /// RFC 8449 §4 — largest application fragment the current TX epoch accepts.
 pub fn maxOutboundPlaintext(self: *const EstablishedSession) usize {
-    return @min(frame.max_plaintext_len, @as(usize, self.tx.inner_limit - 1));
+    return @min(frame.max_plaintext_len, @as(usize, self.tx.inner_limit) - 1);
 }
 
 /// RFC 8449 §4 — largest application fragment the current RX epoch accepts.
 pub fn maxInboundPlaintext(self: *const EstablishedSession) usize {
-    return @min(frame.max_plaintext_len, @as(usize, self.rx.inner_limit - 1));
+    return @min(frame.max_plaintext_len, @as(usize, self.rx.inner_limit) - 1);
 }
 
 /// Serialize and encrypt one application-data record under the current TX

@@ -5,6 +5,7 @@
 //! No allocations and no I/O. RFC 8446 §4, §5, and Appendix A.
 const std = @import("std");
 const assert = std.debug.assert;
+const ascii = std.ascii;
 const crypto = std.crypto;
 const mem = std.mem;
 
@@ -46,9 +47,13 @@ const ServerHandshake = @This();
 
 pub const max_out_len = frame.max_wire_record_len;
 pub const OutBuffer = frame.OutBuffer;
+/// RFC 8449 §4 permits 63 content bytes per record, so a maximum-sized flight
+/// needs one record per 63 plaintext bytes in the worst case.
+pub const max_fragmented_flight_out_len: usize = frame.max_plaintext_len +
+    (std.math.divCeil(usize, frame.max_plaintext_len, 63) catch unreachable) * RecordLayer.overhead;
 /// Prepared flights stage handshake plaintext in the record payload and encrypt
 /// it in place, so the caller needs only one buffer.
-pub const FlightBuffer = OutBuffer;
+pub const FlightBuffer = buffer.Array(u8, max_fragmented_flight_out_len);
 pub const KeyUpdateRequest = handshake.KeyUpdateRequest;
 pub const KeyPairs = handshake_key_pairs.KeyPairs;
 pub const SignError = signature.SignError;
@@ -83,8 +88,8 @@ pub const ServerNameCredential = struct {
     credentials: Credentials,
 };
 
-/// Exact RFC 6066 HostName matches use server preference order. The fallback
-/// also serves clients that omit SNI; null leaves certificate authentication
+/// RFC 6066 HostName matches ignore ASCII case as DNS names do (RFC 1035 §2.3.3).
+/// The fallback also serves clients that omit SNI; null leaves certificate authentication
 /// unavailable unless the handshake selects a PSK.
 pub const ServerNameCredentials = struct {
     entries: []const ServerNameCredential,
@@ -649,7 +654,9 @@ fn encodeServerHello(
             self.early_rx = try makeRecordLayerLimited(
                 self.core.selectedSuite().?,
                 secret,
-                rx_limit,
+                // RFC 8449 §4 keeps early data in the resumption handshake's
+                // epoch; this handshake's EE advertisement cannot shrink it.
+                frame.max_plaintext_len + 1,
             );
         }
     }
@@ -741,7 +748,7 @@ fn credentialsForServerName(
 ) ?Credentials {
     const server_name = self.clientServerName() orelse return selection.fallback;
     for (selection.entries) |entry| {
-        if (mem.eql(u8, server_name, entry.server_name)) return entry.credentials;
+        if (ascii.eqlIgnoreCase(server_name, entry.server_name)) return entry.credentials;
     }
     return selection.fallback;
 }
@@ -777,7 +784,7 @@ fn encryptServerFlight(
     flight_len: u32,
     out: []u8,
 ) RecordLayer.EncryptError![]const u8 {
-    const content_limit: u32 = self.tx.inner_limit - 1;
+    const content_limit: u32 = @as(u32, self.tx.inner_limit) - 1;
     if (flight_len <= content_limit)
         return self.tx.encryptPrepared(.handshake, flight_len, out);
 
@@ -1226,13 +1233,13 @@ pub fn sendAlert(
 /// RFC 8449 §4 — largest application fragment the current TX epoch accepts.
 pub fn maxOutboundPlaintext(self: *const ServerHandshake) usize {
     assert(self.isConnected());
-    return @min(frame.max_plaintext_len, @as(usize, self.tx.inner_limit - 1));
+    return @min(frame.max_plaintext_len, @as(usize, self.tx.inner_limit) - 1);
 }
 
 /// RFC 8449 §4 — largest application fragment the current RX epoch accepts.
 pub fn maxInboundPlaintext(self: *const ServerHandshake) usize {
     assert(self.isConnected());
-    return @min(frame.max_plaintext_len, @as(usize, self.rx.inner_limit - 1));
+    return @min(frame.max_plaintext_len, @as(usize, self.rx.inner_limit) - 1);
 }
 
 pub fn sendApplicationData(

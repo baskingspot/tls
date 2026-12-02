@@ -274,7 +274,7 @@ pub const HybridPolicy = capabilities.HybridPolicy;
 // ast-grep-ignore: public-struct-field-default -- options bag: call sites override one knob
 pub const Config = struct {
     pub const ValidationError = HybridPolicyError ||
-        error{ MissingP384KeyPair, RecordSizeLimitTooSmall };
+        error{ MissingP384KeyPair, RecordSizeLimitTooSmall, RecordSizeLimitTooLarge };
 
     /// Fresh ephemeral shares for ClientHello and any hybrid retry.
     keypairs: KeyPairs,
@@ -305,6 +305,7 @@ pub const Config = struct {
     pub fn validate(self: *const Config) ValidationError!void {
         if (self.record_size_limit) |limit| {
             if (limit < 64) return error.RecordSizeLimitTooSmall;
+            if (limit > frame.max_plaintext_len + 1) return error.RecordSizeLimitTooLarge;
         }
         try validateHybridPolicy(self.hybrid, &self.keypairs);
     }
@@ -647,6 +648,7 @@ fn injectClientHello(self: *ClientHandshake, msg: []const u8) void {
 }
 
 const RecordLayers = struct { rx: RecordLayer, tx: RecordLayer };
+const default_inner_limit: u16 = frame.max_plaintext_len + 1;
 
 fn makeRecordLayer(suite: CipherSuite, bytes: []const u8) aead.Error!RecordLayer {
     switch (suite) {
@@ -665,13 +667,27 @@ fn makeRecordLayer(suite: CipherSuite, bytes: []const u8) aead.Error!RecordLayer
     }
 }
 
+fn makeRecordLayerLimited(
+    suite: CipherSuite,
+    bytes: []const u8,
+    inner_limit: u16,
+) aead.Error!RecordLayer {
+    assert(inner_limit >= 64);
+    assert(inner_limit <= default_inner_limit);
+    var layer = try makeRecordLayer(suite, bytes);
+    layer.inner_limit = inner_limit;
+    return layer;
+}
+
 fn makeRecordLayers(
     suite: CipherSuite,
     secrets: handshake_core.HandshakeSecrets,
+    rx_limit: u16,
+    tx_limit: u16,
 ) aead.Error!RecordLayers {
-    var tx = try makeRecordLayer(suite, secrets.client[0..secrets.len]);
+    var tx = try makeRecordLayerLimited(suite, secrets.client[0..secrets.len], tx_limit);
     errdefer tx.deinit();
-    const rx = try makeRecordLayer(suite, secrets.server[0..secrets.len]);
+    const rx = try makeRecordLayerLimited(suite, secrets.server[0..secrets.len], rx_limit);
     return .{ .rx = rx, .tx = tx };
 }
 
@@ -682,7 +698,12 @@ pub fn processServerHello(self: *ClientHandshake, msg: []const u8) ServerHelloEr
     staged.core.queue = .init(&slots);
     try staged.core.provide(.plaintext, msg);
     const secrets = staged.core.handshakeSecrets().?;
-    const layers = try makeRecordLayers(staged.core.selectedSuite().?, secrets);
+    const layers = try makeRecordLayers(
+        staged.core.selectedSuite().?,
+        secrets,
+        default_inner_limit,
+        default_inner_limit,
+    );
     staged.rx = layers.rx;
     staged.tx = layers.tx;
     staged.discardCoreOutputs();
@@ -831,7 +852,13 @@ pub const SendError = RecordLayer.EncryptError || error{
 /// RFC 8449 §4 — largest application fragment the current TX epoch accepts.
 pub fn maxOutboundPlaintext(self: *const ClientHandshake) usize {
     assert(self.isConnected());
-    return @min(frame.max_plaintext_len, @as(usize, self.tx.inner_limit - 1));
+    return @min(frame.max_plaintext_len, @as(usize, self.tx.inner_limit) - 1);
+}
+
+/// RFC 8449 §4 — largest application fragment the current RX epoch accepts.
+pub fn maxInboundPlaintext(self: *const ClientHandshake) usize {
+    assert(self.isConnected());
+    return @min(frame.max_plaintext_len, @as(usize, self.rx.inner_limit) - 1);
 }
 
 pub fn sendApplicationData(
@@ -1072,6 +1099,19 @@ fn processFlightMessage(self: *ClientHandshake, msg: HandshakeReader.Message) Fl
             self.selected_alpn.appendSliceAssumeCapacity(protocol);
         }
         if (self.peer_extensions) |sink| sink.* = self.core.extension_sink;
+        // RFC 8449 §4 requires the server's response before either direction
+        // changes. The response also activates the client's offered RX limit
+        // for the rest of this handshake epoch and every later epoch.
+        if (self.core.serverRecordSizeLimit() != null) {
+            self.rx.inner_limit = @min(
+                self.core.record_size_limit orelse default_inner_limit,
+                default_inner_limit,
+            );
+        }
+        self.tx.inner_limit = @min(
+            self.core.serverRecordSizeLimit() orelse default_inner_limit,
+            default_inner_limit,
+        );
         if (self.core.earlyDataStatus() == .accepted and self.early_tx == null)
             return error.UnexpectedMessage;
         if (self.core.earlyDataStatus() == .not_accepted) self.secureZeroEarlyTxMovedFrom();
@@ -1137,6 +1177,8 @@ fn clientFinishedTransactional(
     const layers = try makeRecordLayers(
         staged.core.selectedSuite().?,
         staged.core.applicationSecrets().?,
+        staged.rx.inner_limit,
+        staged.tx.inner_limit,
     );
     errdefer {
         var owned = layers;
@@ -1204,6 +1246,8 @@ pub fn clientFinishedMessage(
     const layers = try makeRecordLayers(
         staged.core.selectedSuite().?,
         staged.core.applicationSecrets().?,
+        staged.rx.inner_limit,
+        staged.tx.inner_limit,
     );
     staged.rx = layers.rx;
     staged.tx = layers.tx;
@@ -1297,9 +1341,10 @@ fn receiveHandshake(
             const request = try handshake.parseKeyUpdate(msg.raw);
             response = request == .update_requested;
             saw_key_update = true;
-            const next_rx = try makeRecordLayer(
+            const next_rx = try makeRecordLayerLimited(
                 self.core.selectedSuite().?,
                 self.core.applicationSecrets().?.server[0..self.core.applicationSecrets().?.len],
+                self.rx.inner_limit,
             );
             retired_rx.* = self.rx;
             self.rx = next_rx;
@@ -1374,9 +1419,10 @@ fn sendKeyUpdateDirect(
     self.discardCoreOutputs();
     const record = try self.tx.encrypt(.handshake, &msg, out);
     const secrets = self.core.applicationSecrets().?;
-    const next_tx = try makeRecordLayer(
+    const next_tx = try makeRecordLayerLimited(
         self.core.selectedSuite().?,
         secrets.client[0..secrets.len],
+        self.tx.inner_limit,
     );
     retired_tx.* = self.tx;
     self.tx = next_tx;
@@ -1408,9 +1454,10 @@ pub fn ratchetKtlsTx(
     };
     staged.discardCoreOutputs();
     const secrets = staged.core.applicationSecrets().?;
-    const next_tx = try makeRecordLayer(
+    const next_tx = try makeRecordLayerLimited(
         staged.core.selectedSuite().?,
         secrets.client[0..secrets.len],
+        staged.tx.inner_limit,
     );
     self.tx.deinit();
     staged.tx = next_tx;

@@ -249,6 +249,8 @@ pub const Client = struct {
     offered: extension_type.OfferedExtensions,
     /// RFC 8449 §4 — retained verbatim across HelloRetryRequest.
     record_size_limit: ?u16,
+    /// RFC 8449 §4 — the server's response limits every client TX epoch.
+    server_record_size_limit: ?u16,
     /// Extension types the caller allows in EncryptedExtensions, borrowed.
     allowed_extensions: []const extension_type.ExtraExtension,
     /// Caller-owned slots for allowed extensions. Their data borrows the input.
@@ -389,6 +391,7 @@ pub const Client = struct {
             .offered_cert_signature_schemes = .empty,
             .offered = .empty,
             .record_size_limit = null,
+            .server_record_size_limit = null,
             .allowed_extensions = &.{},
             .extension_sink = .init(&.{}),
             .psk_suite = null,
@@ -476,6 +479,10 @@ pub const Client = struct {
 
     pub fn peerExtensions(self: *const Client) []const extension_type.ExtraExtension {
         return self.extension_sink.slice();
+    }
+
+    pub fn serverRecordSizeLimit(self: *const Client) ?u16 {
+        return self.server_record_size_limit;
     }
 
     pub fn offerHybrid(self: *Client, policy: capabilities.HybridPolicy) void {
@@ -861,6 +868,7 @@ pub const Client = struct {
             .missing_out = &self.missing_extension,
         });
         next_flight.selected_alpn = parsed.alpn_protocol;
+        self.server_record_size_limit = parsed.record_size_limit;
         if (parsed.early_data_accepted)
             try self.validateEarlyDataAcceptance(next_flight, parsed.alpn_protocol);
         next_flight.early_data = if (parsed.early_data_accepted) .accepted else .not_accepted;
@@ -1913,6 +1921,8 @@ pub const Server = struct {
     send_extensions: []const extension_type.ExtraExtension,
     /// RFC 8449 §4 — emitted only in response to a client's offer.
     advertised_record_size_limit: ?u16,
+    /// RFC 6066 §3 — owned storage keeps SNI independent of record reuse.
+    client_server_name: buffer.Array(u8, client_hello.max_server_name_len),
     hybrid_groups: []const kex.NamedGroup,
     early_data_skip_limit: u32,
     psk_lookup: ?PskLookup,
@@ -2029,13 +2039,11 @@ pub const Server = struct {
         psk: RetryPskCapture,
         selected_group: kex.NamedGroup,
         selected_alpn: []const u8,
-        client_server_name: []const u8,
         early_data: EarlyDataState,
     };
 
     const Negotiation = struct {
         selected_alpn: []const u8,
-        client_server_name: []const u8,
         ticket_compatibility: TicketCompatibility,
         selected_group: ?kex.NamedGroup,
         client_record_size_limit: ?u16,
@@ -2054,7 +2062,6 @@ pub const Server = struct {
     /// so `wait_client_verify` does not bloat `Server.Phase`.
     const ClientFlight = struct {
         selected_alpn: []const u8,
-        client_server_name: []const u8,
         ticket_compatibility: TicketCompatibility,
         selected_group: ?kex.NamedGroup,
         selected_psk: ?PskSelection,
@@ -2063,7 +2070,6 @@ pub const Server = struct {
         fn fromNegotiation(negotiation: Negotiation) ClientFlight {
             return .{
                 .selected_alpn = negotiation.selected_alpn,
-                .client_server_name = negotiation.client_server_name,
                 .ticket_compatibility = negotiation.ticket_compatibility,
                 .selected_group = negotiation.selected_group,
                 .selected_psk = negotiation.selected_psk,
@@ -2085,7 +2091,6 @@ pub const Server = struct {
     const Connected = struct {
         selected_psk: ?PskSelection,
         selected_alpn: []const u8,
-        client_server_name: []const u8,
         ticket_compatibility: TicketCompatibility,
         client_certificate: []const u8,
         early_data_end: EndOfEarlyData,
@@ -2134,6 +2139,7 @@ pub const Server = struct {
             .extension_sink = null,
             .send_extensions = &.{},
             .advertised_record_size_limit = null,
+            .client_server_name = .empty,
             .hybrid_groups = &.{},
             .early_data_skip_limit = default_early_data_skip_limit,
             .psk_lookup = null,
@@ -2304,22 +2310,9 @@ pub const Server = struct {
     }
 
     pub fn clientServerName(self: *const Server) ?[]const u8 {
-        if (self.phase == .connected) {
-            const name = self.phase.connected.client_server_name;
-            return if (name.len == 0) null else name;
-        }
-        if (self.phase == .wait_client_hello2) {
-            const name = self.phase.wait_client_hello2.client_server_name;
-            return if (name.len == 0) null else name;
-        }
-        if (self.currentClientFlight()) |flight| {
-            return if (flight.client_server_name.len == 0) null else flight.client_server_name;
-        }
-        const negotiation = self.currentNegotiation() orelse return null;
-        return if (negotiation.client_server_name.len == 0)
-            null
-        else
-            negotiation.client_server_name;
+        if (self.phase == .wait_client_hello) return null;
+        const name = self.client_server_name.constSlice();
+        return if (name.len == 0) null else name;
     }
 
     pub fn ticketCompatibility(self: *const Server) TicketCompatibility {
@@ -2561,9 +2554,11 @@ pub const Server = struct {
             mem.findScalar(u8, modes, psk_dhe_ke) != null
         else
             false;
+        self.client_server_name.clear();
+        if (parsed.server_name) |name|
+            self.client_server_name.appendSliceAssumeCapacity(name);
         var negotiation: Negotiation = .{
             .selected_alpn = "",
-            .client_server_name = parsed.server_name orelse "",
             .ticket_compatibility = if (offers_psk_dhe_ke) .psk_dhe_ke else .unavailable,
             .selected_group = null,
             .client_record_size_limit = parsed.record_size_limit,
@@ -2909,7 +2904,6 @@ pub const Server = struct {
             .psk = negotiation.retry_psk,
             .selected_group = selected_group,
             .selected_alpn = negotiation.selected_alpn,
-            .client_server_name = negotiation.client_server_name,
             .early_data = early_data,
         } };
         return hrr;
@@ -3289,7 +3283,10 @@ pub const Server = struct {
         position: *u32,
     ) Error!void {
         const negotiation = self.phase.wait_flight;
-        if (!negotiation.offered_signature_schemes.contains(creds.signer.scheme) or
+        assert(!creds.required.eql(.empty));
+        if (capabilities.approved_only and
+            !capabilities.supportsCertificateVerifyScheme(creds.signer.scheme) or
+            !negotiation.offered_signature_schemes.contains(creds.signer.scheme) or
             !negotiation.offered_cert_signature_schemes.containsAll(creds.required))
             return error.NoCommonSignatureScheme;
         const cert = try creds.chain.encode(out[position.*..], &.{});
@@ -3485,7 +3482,6 @@ pub const Server = struct {
         self.phase = .{ .connected = .{
             .selected_psk = saved.selected_psk,
             .selected_alpn = saved.selected_alpn,
-            .client_server_name = saved.client_server_name,
             .ticket_compatibility = saved.ticket_compatibility,
             .client_certificate = self.client_auth.certificate_storage.constSlice(),
             .early_data_end = early_data_end,
@@ -3566,6 +3562,9 @@ pub const Server = struct {
         const negotiation = self.currentNegotiation() orelse return error.NoCommonSignatureScheme;
         if (candidates.len == 0) return error.EmptyCertificateChain;
         for (candidates) |candidate| {
+            assert(!candidate.required.eql(.empty));
+            if (capabilities.approved_only and
+                !capabilities.supportsCertificateVerifyScheme(candidate.signer.scheme)) continue;
             if (!negotiation.offered_signature_schemes.contains(candidate.signer.scheme)) continue;
             if (!negotiation.offered_cert_signature_schemes.containsAll(
                 candidate.required,

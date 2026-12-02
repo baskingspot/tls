@@ -790,6 +790,36 @@ test "overflow pool: 16 KiB application record releases and reuses one slot" {
     try testing.expectEqual(.free, slots[0].state);
 }
 
+// Teardown drops borrowed plaintext before releasing its overflow slot, and
+// repeated teardown cannot double-release the slot back into the pool.
+test "deinit: borrowed overflow plaintext releases once and permits reuse" {
+    var slots: [1]Server.OverflowSlot = undefined;
+    var pool: Server.OverflowPool = .init(&slots);
+    var first: Pair = undefined;
+    try first.initSmall(&pool, first.out[0..8192]);
+    defer first.deinit();
+    try first.handshake(7, null);
+    var second: Pair = undefined;
+    try second.initSmall(&pool, second.out[0..8192]);
+    defer second.deinit();
+    try second.handshake(7, null);
+
+    const plaintext: [frame.max_plaintext_len]u8 = @splat(0x6d);
+    const first_wire = try first.client.sendApplicationData(&plaintext, &first.client_out);
+    try receiveLargeApplication(&first, first_wire, &plaintext);
+    try testing.expectEqual(.in_use, slots[0].state);
+    first.server.deinit();
+    try testing.expectEqual(.free, slots[0].state);
+    first.server.deinit();
+    try testing.expectEqual(.free, slots[0].state);
+
+    const second_wire = try second.client.sendApplicationData(&plaintext, &second.client_out);
+    try receiveLargeApplication(&second, second_wire, &plaintext);
+    try testing.expectEqual(.in_use, slots[0].state);
+    second.server.consumeApplication(plaintext.len);
+    try testing.expectEqual(.free, slots[0].state);
+}
+
 // RFC 8446 §5.1 — pool exhaustion is backpressure, not loss or connection
 // failure; the waiting prefix resumes after the busy connection consumes data.
 test "overflow pool: exhausted slot preserves a second connection's prefix" {

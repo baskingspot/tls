@@ -28,9 +28,9 @@ pub const Options = struct {
 pub const HandshakeScratch = struct {
     hs: Handshake = undefined,
     reassembly: [Handshake.ch_reassembly_buffer_size]u8 = undefined,
-    /// Full-sized flight storage lives in the handshake pool, not in an
-    /// established connection's permanent TX allocation.
-    out: [frame.max_wire_record_len]u8 = undefined,
+    /// Worst-case fragmented flight storage lives in the handshake pool, not
+    /// in an established connection's permanent TX allocation.
+    out: [Handshake.max_fragmented_flight_out_len]u8 = undefined,
 
     pub const init: HandshakeScratch = .{};
 };

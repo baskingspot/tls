@@ -2370,11 +2370,15 @@ test "encode: record_size_limit is validated and retained" {
     try testing.expectEqual(@as(?u16, 8165), (try parse(encoded, .{})).record_size_limit);
 
     var retry_buf: [512]u8 = undefined;
+    const retry_p256 = try p256.KeyPair.generateDeterministic(.init(@splat(0x5a)));
     const retry: RetryParams = .{
         .random = .zero,
         .x25519_public_key = .zero,
-        .p256_public_key = .init(@splat(0)),
-        .selected_group = .x25519,
+        .p256_public_key = retry_p256.public_key,
+        .selected_group = if (capabilities.supportsGroup(.client, .x25519))
+            .x25519
+        else
+            .secp256r1,
         .record_size_limit = 63,
     };
     try testing.expectError(error.RecordSizeLimitTooSmall, encodeRetry(&retry_buf, retry));

@@ -7,11 +7,12 @@ All notable changes to tls are recorded here. The format follows
 
 ### Added
 
-- `ServerHandshake.ServerConfig.record_size_limit` negotiates and enforces
+- Client and server `record_size_limit` configuration negotiates and enforces
   RFC 8449 inbound and outbound record limits, including fragmented server
-  flights and KeyUpdate epochs. `ClientHandshake.Config.record_size_limit`
-  offers a client limit, and connected engines expose `maxOutboundPlaintext()`
-  for wrapper fragmentation (#238).
+  flights and KeyUpdate epochs. Connected engines expose
+  `maxOutboundPlaintext()` and `maxInboundPlaintext()` for wrapper fragmentation
+  and receive-side policy. `ServerHandshake.max_fragmented_flight_out_len`
+  bounds worst-case flight output at the minimum legal limit (#238).
 - `RecordBuffer.initLimited` detects legal records that exceed sub-16 KiB
   caller storage. `tls_nonblocking.Server` supports 8 KiB RX/TX buffers,
   per-write `writeWithScratch`, idle `detachBuffers`/`attachBuffers`, and a
@@ -33,7 +34,9 @@ All notable changes to tls are recorded here. The format follows
 ### Fixed
 
 - ClientHello2 preserves the configured SNI when the caller reuses the
-  ClientHello1 output buffer for a HelloRetryRequest response (#243).
+  ClientHello1 output buffer for a HelloRetryRequest response (#243). Servers
+  retain SNI independently of reused ClientHello record storage and match DNS
+  hostnames without ASCII case sensitivity (#236).
 - `handshake_core.Client` derives application secrets through the server
   Finished, excluding EndOfEarlyData, and wipes handshake-scoped secrets after
   application-key derivation. The record adapter's RFC and OpenSSL early-data
@@ -143,9 +146,9 @@ All notable changes to tls are recorded here. The format follows
   security review exists for native. Production builds must select
   `-Dcrypto=openssl` or `-Dcrypto=aws-lc`. `-Dcrypto=auto` remains available for
   libcrypto header detection. Native does not support RSA signing, encrypted
-  PEM, or ML-KEM-1024. A native server needs an ECDSA P-256 or P-384 credential.
-  Native loads Ed25519 keys and verifies Ed25519 chain signatures, but it does not support
-  Ed25519 CertificateVerify (#199).
+  PEM, or ML-KEM-1024. A native server needs an ECDSA P-256/P-384 or Ed25519
+  credential. Native loads Ed25519 keys, verifies Ed25519 chain signatures, and
+  signs and verifies Ed25519 CertificateVerify (#199, #237).
 - Certificates issued by an RSASSA-PSS SubjectPublicKeyInfo key now fail with
   `error.CertificateSignatureAlgorithmUnsupported`. The `rsa_pss_pss_*` schemes
   and RFC 4055 §3.3 parameter validation remain unsupported instead of using

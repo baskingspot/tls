@@ -46,6 +46,43 @@ test "HybridPolicy.validate rejects an initial share outside its group list" {
     try testing.expectError(error.InvalidHybridPolicy, policy.validate());
 }
 
+// RFC 8449 §4 — client policy accepts the complete TLS 1.3 range and rejects
+// values the record adapter cannot install safely.
+test "Config.validate checks record_size_limit bounds" {
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    for ([_]u16{ 0, 63 }) |limit| {
+        const config: Config = .{
+            .keypairs = keypairs,
+            .host_name = null,
+            .now_sec = 0,
+            .random = .zero,
+            .record_size_limit = limit,
+        };
+        try testing.expectError(error.RecordSizeLimitTooSmall, config.validate());
+    }
+    for ([_]u16{ 16386, 65535 }) |limit| {
+        const config: Config = .{
+            .keypairs = keypairs,
+            .host_name = null,
+            .now_sec = 0,
+            .random = .zero,
+            .record_size_limit = limit,
+        };
+        try testing.expectError(error.RecordSizeLimitTooLarge, config.validate());
+    }
+    for ([_]u16{ 64, 8165, 16385 }) |limit| {
+        const config: Config = .{
+            .keypairs = keypairs,
+            .host_name = null,
+            .now_sec = 0,
+            .random = .zero,
+            .record_size_limit = limit,
+        };
+        try config.validate();
+    }
+}
+
 test "Config.validate reports unavailable groups and missing P-384 material" {
     var keypairs: KeyPairs = try .init(.generate());
     defer keypairs.secureZero();
@@ -693,7 +730,13 @@ test "handleRecord: ServerHello legacy_version 0x0301 still completes the handsh
 
     var hello_buf: [256]u8 = undefined;
     const parsed_hello = try client_hello.parse(hello_msg, .{});
-    const key_share: server_hello.KeyShare = .{ .x25519 = peer_keypairs.x25519.public_key };
+    const key_share: server_hello.KeyShare = if (comptime capabilities.supportsGroup(
+        .client,
+        .x25519,
+    ))
+        .{ .x25519 = peer_keypairs.x25519.public_key }
+    else
+        .{ .secp256r1 = peer_keypairs.p256.public_key };
     const server_hello_msg = try server_hello.encodeWithKeyShare(
         &hello_buf,
         @splat(0x7d),
