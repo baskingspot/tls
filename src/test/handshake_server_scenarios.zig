@@ -169,6 +169,21 @@ test "ServerConfig.validate reports invalid lists and missing P-384 material" {
     }
 }
 
+// RFC 8449 §4 — server policy accepts the complete TLS 1.3 range and rejects
+// values the record adapter cannot install safely.
+test "ServerConfig.validate checks record_size_limit bounds" {
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    for ([_]u16{ 0, 63, 16386, 65535 }) |limit| {
+        const config: ServerConfig = .{ .record_size_limit = limit };
+        try testing.expectError(error.InvalidRecordSizeLimit, config.validate(&keypairs));
+    }
+    for ([_]u16{ 64, 8165, 16385 }) |limit| {
+        const config: ServerConfig = .{ .record_size_limit = limit };
+        try config.validate(&keypairs);
+    }
+}
+
 fn parsedShareBytes(sh: server_hello.ServerHello) []const u8 {
     return switch (sh.key_share) {
         .x25519 => |*k| &k.data,
@@ -2755,6 +2770,13 @@ test "required extension: a client that requires one rejects a server that omits
 }
 
 fn connectedTestPair() !ConnectedTestPair {
+    return connectedTestPairWithRecordLimit(null, null);
+}
+
+fn connectedTestPairWithRecordLimit(
+    client_limit: ?u16,
+    server_limit: ?u16,
+) !ConnectedTestPair {
     const client_keypair: x25519.KeyPair = .generate();
     const server_keypair: x25519.KeyPair = .generate();
 
@@ -2763,6 +2785,7 @@ fn connectedTestPair() !ConnectedTestPair {
         .host_name = "ztls.server.test",
         .now_sec = 0,
         .random = .zero,
+        .record_size_limit = client_limit,
     });
     errdefer client.deinit();
     client.policy.insecure_no_chain_anchor = true;
@@ -2770,7 +2793,10 @@ fn connectedTestPair() !ConnectedTestPair {
     const ch_record = try client.start(&client_out);
     client.completeWrite();
 
-    var server: ServerHandshake = .init(.{}, try testConfig(server_keypair));
+    var server: ServerHandshake = .init(
+        .{ .record_size_limit = server_limit },
+        try testConfig(server_keypair),
+    );
     errdefer server.deinit();
     var server_out: [4096]u8 = undefined;
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
@@ -2778,25 +2804,232 @@ fn connectedTestPair() !ConnectedTestPair {
 
     var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
-    const signer_api = signer.signer();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
         &server,
         &.{serverEcdsaCertDer()},
-        signer_api,
+        signer.signer(),
         &plaintext,
         &server_out,
     );
-    const client_event = try client.handleRecord(server_out[0..flight_record.len], &client_out);
-    const client_finished_record = switch (client_event) {
-        .write => |w| w,
-        else => return error.UnexpectedEvent,
-    };
+    try expectFlightRecordSizeLimit(&client, flight_record, client_limit, server_limit);
+    const client_finished = try clientAcceptServerFlight(
+        &client,
+        flight_record,
+        &client_out,
+        client_limit,
+    );
     client.completeWrite();
-    try server.processClientFinished(client_out[0..client_finished_record.len]);
+    try server.processClientFinished(client_out[0..client_finished.len]);
     try expectHandshakeSecretsZero(&server);
-
     return .{ .client = client, .server = server };
+}
+
+fn expectFlightRecordSizeLimit(
+    client: *ClientHandshake,
+    flight: []const u8,
+    client_limit: ?u16,
+    server_limit: ?u16,
+) !void {
+    var peer = try client.rx.clone();
+    defer peer.deinit();
+    var wire: [4096]u8 = undefined;
+    @memcpy(wire[0..flight.len], flight);
+    const decrypted = try peer.decrypt(wire[0..flight.len]);
+    var reader: HandshakeReader = .init(decrypted.content);
+    const ee = (try reader.next()) orelse return error.MissingEncryptedExtensions;
+    const parsed = try encrypted_extensions.parse(ee.raw, &.{}, .{
+        .offered_extensions = client.core.offered,
+    });
+    const expected = if (client_limit != null) server_limit else null;
+    try testing.expectEqual(expected, parsed.record_size_limit);
+}
+
+fn expectProtectedRecordLimit(records: []const u8, limit: u16) !u32 {
+    var rest = records;
+    var count: u32 = 0;
+    while (rest.len != 0) {
+        const header = try frame.parseHeader(rest);
+        const record_len = frame.header_len + @as(usize, header.length());
+        if (rest.len < record_len) return error.IncompleteRecord;
+        if (header.content_type == .application_data) {
+            try testing.expect(header.length() > aead.tag_len);
+            try testing.expect(header.length() - aead.tag_len <= limit);
+        }
+        count += 1;
+        rest = rest[record_len..];
+    }
+    return count;
+}
+
+fn clientAcceptServerFlight(
+    client: *ClientHandshake,
+    flight: []const u8,
+    out: []u8,
+    record_limit: ?u16,
+) ![]const u8 {
+    if (record_limit) |limit| _ = try expectProtectedRecordLimit(flight, limit);
+    var rest = flight;
+    while (rest.len != 0) {
+        const header = try frame.parseHeader(rest);
+        const record_len = frame.header_len + @as(usize, header.length());
+        const event = try client.handleRecord(@constCast(rest[0..record_len]), out);
+        if (event == .write) {
+            if (record_len != rest.len) return error.UnexpectedMessage;
+            return event.write;
+        }
+        rest = rest[record_len..];
+    }
+    return error.MissingClientFinished;
+}
+
+// RFC 8449 §4 — a mutually configured limit appears in EncryptedExtensions;
+// the largest legal application fragment is one byte below the inner limit.
+// Oversize input fails identically before and after EstablishedSession moves.
+test "record_size_limit: negotiated inbound enforcement survives extraction" {
+    const Extraction = enum { handshake, established };
+    inline for (.{ Extraction.handshake, Extraction.established }) |mode| {
+        var pair = try connectedTestPairWithRecordLimit(16385, 8165);
+        defer pair.client.deinit();
+        defer pair.server.deinit();
+        var plaintext: [8165]u8 = @splat(0x42);
+        var client_out: [frame.max_wire_record_len]u8 = undefined;
+
+        const accepted = try pair.client.sendApplicationData(plaintext[0..8164], &client_out);
+        pair.client.completeWrite();
+        const event = try pair.server.receiveRecord(@constCast(accepted));
+        try testing.expectEqual(@as(usize, 8164), event.application_data.len);
+        try testing.expectEqual(@as(usize, 8164), pair.server.maxInboundPlaintext());
+
+        const oversized = try pair.client.sendApplicationData(&plaintext, &client_out);
+        pair.client.completeWrite();
+        if (mode == .handshake) {
+            try testing.expectError(
+                error.RecordTooLarge,
+                pair.server.receiveRecord(@constCast(oversized)),
+            );
+        } else {
+            var session = pair.server.extractEstablished();
+            defer session.deinit();
+            try testing.expectEqual(@as(usize, 8164), session.maxInboundPlaintext());
+            try testing.expectError(error.RecordTooLarge, session.receive(@constCast(oversized)));
+        }
+        try testing.expectEqual(.record_overflow, alert.alertForError(error.RecordTooLarge).?);
+    }
+}
+
+// RFC 8449 §4 — without a client offer the server sends no response extension
+// and retains the ordinary RFC 8446 §5.2 inbound maximum.
+test "record_size_limit: unoffered negotiation leaves inbound maximum unchanged" {
+    var pair = try connectedTestPairWithRecordLimit(null, 8165);
+    defer pair.client.deinit();
+    defer pair.server.deinit();
+    var plaintext: [frame.max_plaintext_len]u8 = @splat(0x24);
+    var client_out: [frame.max_wire_record_len]u8 = undefined;
+    const record = try pair.client.sendApplicationData(&plaintext, &client_out);
+    pair.client.completeWrite();
+    const event = try pair.server.receiveRecord(@constCast(record));
+    try testing.expectEqual(@as(usize, frame.max_plaintext_len), event.application_data.len);
+    try testing.expectEqual(@as(usize, frame.max_plaintext_len), pair.server.maxInboundPlaintext());
+}
+
+// RFC 8449 §4 — a server does not reject a larger client offer, but its own
+// TLS 1.3 writes remain capped at 2^14 application bytes.
+test "record_size_limit: larger client offer clamps outbound records" {
+    var pair = try connectedTestPairWithRecordLimit(65535, 8165);
+    defer pair.client.deinit();
+    defer pair.server.deinit();
+    try testing.expectEqual(
+        @as(usize, frame.max_plaintext_len),
+        pair.server.maxOutboundPlaintext(),
+    );
+    var plaintext: [frame.max_plaintext_len + 1]u8 = @splat(0x42);
+    var out: [frame.max_wire_record_len]u8 = undefined;
+    try testing.expectError(
+        error.PlaintextTooLarge,
+        pair.server.sendApplicationData(&plaintext, &out),
+    );
+}
+
+// RFC 8449 §4, RFC 8446 §4.6.3 — KeyUpdate changes traffic secrets without
+// changing either direction's negotiated TLSInnerPlaintext limit.
+test "record_size_limit: KeyUpdate preserves both direction limits" {
+    var pair = try connectedTestPairWithRecordLimit(1024, 1024);
+    defer pair.client.deinit();
+    defer pair.server.deinit();
+    var session = pair.server.extractEstablished();
+    defer session.deinit();
+    var out: [2048]u8 = undefined;
+    var plaintext: [1024]u8 = @splat(0x42);
+
+    _ = try session.sendKeyUpdate(&out, .update_not_requested);
+    session.completeWrite();
+    try testing.expectEqual(@as(usize, 1023), session.maxOutboundPlaintext());
+    try testing.expectError(
+        error.PlaintextTooLarge,
+        session.sendApplicationData(&plaintext, &out),
+    );
+
+    const update = try pair.client.sendKeyUpdate(&out, .update_not_requested);
+    pair.client.completeWrite();
+    try testing.expectEqual(
+        KeyUpdateRequest.update_not_requested,
+        (try session.receive(@constCast(update))).key_update,
+    );
+    const oversized = try pair.client.sendApplicationData(&plaintext, &out);
+    pair.client.completeWrite();
+    try testing.expectError(error.RecordTooLarge, session.receive(@constCast(oversized)));
+}
+
+// RFC 8449 §4 — a 512-byte offer fragments the authenticated server flight
+// into concatenated protected records, which the client reassembles before
+// application data flows in both directions.
+test "record_size_limit: fragmented server flight completes and exchanges data" {
+    var reassembly: [ClientHandshake.recommended_handshake_storage]u8 = undefined;
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = "ztls.server.test",
+        .now_sec = 0,
+        .random = .zero,
+        .insecure_no_chain_anchor = true,
+        .record_size_limit = 512,
+        .reassembly = &reassembly,
+    });
+    defer client.deinit();
+    var server: ServerHandshake = .init(
+        .{ .record_size_limit = 512 },
+        try testConfig(.generate()),
+    );
+    defer server.deinit();
+    var client_out: [4096]u8 = undefined;
+    var server_out: [4096]u8 = undefined;
+
+    const hello = try client.start(&client_out);
+    client.completeWrite();
+    const sh = try server.acceptClientHello(hello, &server_out);
+    try client.processServerHello(sh[frame.header_len..]);
+    const flight = try sendTestFlight(&server, &server_out);
+    try testing.expect(try expectProtectedRecordLimit(flight, 512) > 1);
+    const client_finished = try clientAcceptServerFlight(&client, flight, &client_out, 512);
+    client.completeWrite();
+    try server.processClientFinished(client_out[0..client_finished.len]);
+    try testing.expect(client.isConnected());
+    try testing.expect(server.isConnected());
+    try testing.expectEqual(@as(usize, 511), server.maxOutboundPlaintext());
+    var oversized_plaintext: [512]u8 = @splat(0x42);
+    try testing.expectError(
+        error.PlaintextTooLarge,
+        server.sendApplicationData(&oversized_plaintext, &server_out),
+    );
+
+    const outbound = try server.sendApplicationData("limited", &server_out);
+    server.completeWrite();
+    const inbound = try client.handleRecord(@constCast(outbound), &client_out);
+    try testing.expectEqualStrings("limited", inbound.application_data);
+    const reply = try client.sendApplicationData("reply", &client_out);
+    client.completeWrite();
+    const received = try server.receiveRecord(@constCast(reply));
+    try testing.expectEqualStrings("reply", received.application_data);
 }
 
 // RFC 8446 §4.2.10, §4.6.1, §7.1 — the server derives the ticket PSK from the
@@ -7707,6 +7940,7 @@ test "0-RTT: max u32 early-data limit rejects bytes beyond remaining budget" {
         .client_server_name = "",
         .ticket_compatibility = .unavailable,
         .selected_group = null,
+        .client_record_size_limit = null,
         .offered_groups = .empty,
         .offered_signature_schemes = .empty,
         .offered_cert_signature_schemes = .empty,
@@ -9467,7 +9701,7 @@ test "0-RTT: client rejects server-sent EndOfEarlyData" {
     // rejects any handshake type other than certificate/certificate_request/
     // finished (RFC 8446 §4.5: servers MUST NOT send EndOfEarlyData).
     var ee_buf: [256]u8 = undefined;
-    const ee_msg = try encrypted_extensions.encode(&ee_buf, null, false);
+    const ee_msg = try encrypted_extensions.encode(&ee_buf, null, false, null);
 
     var flight_buf: [512]u8 = undefined;
     @memcpy(flight_buf[0..ee_msg.len], ee_msg);

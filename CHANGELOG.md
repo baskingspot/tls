@@ -7,6 +7,11 @@ All notable changes to tls are recorded here. The format follows
 
 ### Added
 
+- `ServerHandshake.ServerConfig.record_size_limit` negotiates and enforces
+  RFC 8449 inbound and outbound record limits, including fragmented server
+  flights and KeyUpdate epochs. `ClientHandshake.Config.record_size_limit`
+  offers a client limit, and connected engines expose `maxOutboundPlaintext()`
+  for wrapper fragmentation (#238).
 - `signature.PrivateKey` loads Ed25519 PKCS#8 PEM/DER and RFC 8410 seeds with
   `fromPemAuto`, `fromDerAuto`, and `fromEd25519Seed`. Ed25519 CertificateVerify
   signing and verification work on native, OpenSSL, AWS-LC, and BoringSSL in

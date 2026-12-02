@@ -247,6 +247,8 @@ pub const Client = struct {
     server_name: ?[]const u8,
     /// The extensions offered in ClientHello, used to validate the response.
     offered: extension_type.OfferedExtensions,
+    /// RFC 8449 §4 — retained verbatim across HelloRetryRequest.
+    record_size_limit: ?u16,
     /// Extension types the caller allows in EncryptedExtensions, borrowed.
     allowed_extensions: []const extension_type.ExtraExtension,
     /// Caller-owned slots for allowed extensions. Their data borrows the input.
@@ -386,6 +388,7 @@ pub const Client = struct {
             .offered_client_signature_schemes = .empty,
             .offered_cert_signature_schemes = .empty,
             .offered = .empty,
+            .record_size_limit = null,
             .allowed_extensions = &.{},
             .extension_sink = .init(&.{}),
             .psk_suite = null,
@@ -622,6 +625,7 @@ pub const Client = struct {
             return offer;
         };
         self.offered = parsed.offered_extensions;
+        self.record_size_limit = parsed.record_size_limit;
         // Encoders retain the caller's configured hostname. The parsed name
         // borrows the ClientHello buffer, which may be reused for ClientHello2.
         if (self.server_name == null) self.server_name = parsed.server_name;
@@ -969,6 +973,7 @@ pub const Client = struct {
             .alpn_protocols = alpn,
             .hybrid_groups = self.hybrid.supported_groups,
             .hybrid_share = share,
+            .record_size_limit = self.record_size_limit,
             .extra_extensions = extras,
         });
         try self.start(encoded);
@@ -1104,6 +1109,7 @@ pub const Client = struct {
             .alpn_protocols = alpn,
             .hybrid_groups = self.hybrid.supported_groups,
             .hybrid_share = share,
+            .record_size_limit = self.record_size_limit,
         }, .{
             .mode = .psk_dhe_ke,
             .identity = identity,
@@ -1255,6 +1261,7 @@ pub const Client = struct {
             .alpn_protocols = self.alpn,
             .hybrid_groups = self.hybrid.supported_groups,
             .hybrid_share = share,
+            .record_size_limit = self.record_size_limit,
             .psk = retry_psk,
         });
         if (retry.psk) |offer| self.patchRetryPskBinder(offer, result);
@@ -1904,6 +1911,8 @@ pub const Server = struct {
     allowed_extensions: []const extension_type.ExtraExtension,
     extension_sink: ?*extension_type.ExtensionSink,
     send_extensions: []const extension_type.ExtraExtension,
+    /// RFC 8449 §4 — emitted only in response to a client's offer.
+    advertised_record_size_limit: ?u16,
     hybrid_groups: []const kex.NamedGroup,
     early_data_skip_limit: u32,
     psk_lookup: ?PskLookup,
@@ -2029,6 +2038,7 @@ pub const Server = struct {
         client_server_name: []const u8,
         ticket_compatibility: TicketCompatibility,
         selected_group: ?kex.NamedGroup,
+        client_record_size_limit: ?u16,
         offered_groups: client_hello.SupportedGroups,
         offered_signature_schemes: signature.OfferedSchemes,
         offered_cert_signature_schemes: signature.OfferedCertificateSchemes,
@@ -2123,6 +2133,7 @@ pub const Server = struct {
             .allowed_extensions = &.{},
             .extension_sink = null,
             .send_extensions = &.{},
+            .advertised_record_size_limit = null,
             .hybrid_groups = &.{},
             .early_data_skip_limit = default_early_data_skip_limit,
             .psk_lookup = null,
@@ -2494,6 +2505,7 @@ pub const Server = struct {
         }) catch |err| switch (err) {
             error.ExtensionSinkFull => return error.ExtensionSinkFull,
             error.NoCommonSignatureScheme => return error.NoCommonSignatureScheme,
+            error.RecordSizeLimitTooSmall => return error.RecordSizeLimitTooSmall,
             else => return error.UnexpectedMessage,
         };
         if (!parsed.offersSuite(cipher_suite)) return error.UnsupportedCipherSuite;
@@ -2554,6 +2566,7 @@ pub const Server = struct {
             .client_server_name = parsed.server_name orelse "",
             .ticket_compatibility = if (offers_psk_dhe_ke) .psk_dhe_ke else .unavailable,
             .selected_group = null,
+            .client_record_size_limit = parsed.record_size_limit,
             .offered_groups = parsed.groups,
             .offered_signature_schemes = .empty,
             .offered_cert_signature_schemes = .empty,
@@ -3226,6 +3239,15 @@ pub const Server = struct {
         self.captureApplicationSecrets();
     }
 
+    fn negotiatedRecordSizeLimit(
+        self: *const Server,
+        negotiation: Negotiation,
+    ) ?u16 {
+        // RFC 8446 §4.2 and RFC 8449 §4 — a server response requires an offer.
+        if (negotiation.client_record_size_limit == null) return null;
+        return self.advertised_record_size_limit;
+    }
+
     fn encodeEncryptedExtensions(
         self: *Server,
         negotiation: Negotiation,
@@ -3241,6 +3263,7 @@ pub const Server = struct {
             else
                 negotiation.selected_alpn,
             negotiation.early_data == .accepted,
+            negotiatedRecordSizeLimit(self, negotiation),
             self.send_extensions,
         );
         try self.queue.push(.{ .message = .{ .level = .handshake, .bytes = msg } });
@@ -3562,7 +3585,11 @@ pub const Server = struct {
             alpn orelse if (value.selected_alpn.len == 0) null else value.selected_alpn
         else
             alpn;
-        var len = encrypted_extensions.encodedLen(selected_alpn, false);
+        const record_limit = if (negotiation) |value|
+            negotiatedRecordSizeLimit(self, value.*)
+        else
+            null;
+        var len = encrypted_extensions.encodedLen(selected_alpn, false, record_limit);
         for (self.send_extensions) |extra| len += 4 + extra.data.len;
         if (negotiation != null and negotiation.?.selected_psk != null) return len + 52;
         if (self.client_auth.policy != .none)
@@ -3674,6 +3701,7 @@ pub const Server = struct {
         retryDigestUpdate(&hash, parsed.signature_schemes);
         retryDigestUpdateOptional(&hash, parsed.signature_schemes_cert);
         retryDigestUpdateOptional(&hash, parsed.psk_key_exchange_modes);
+        retryDigestUpdateOptionalInt(&hash, parsed.record_size_limit);
         const group_info = @typeInfo(kex.NamedGroup).@"enum";
         var groups: [group_info.field_names.len]u8 = undefined;
         inline for (group_info.field_values, 0..) |raw, index| {
@@ -3698,6 +3726,12 @@ pub const Server = struct {
     fn retryDigestUpdateOptional(hash: *backend.sha2.Sha256, bytes: ?[]const u8) void {
         hash.update(&.{@intFromBool(bytes != null)});
         retryDigestUpdate(hash, bytes orelse &.{});
+    }
+
+    fn retryDigestUpdateOptionalInt(hash: *backend.sha2.Sha256, value: ?u16) void {
+        var bytes: [2]u8 = undefined;
+        if (value) |limit| memx.writeInt(u16, &bytes, limit);
+        retryDigestUpdateOptional(hash, if (value != null) &bytes else null);
     }
 
     fn retryPskFingerprint(identity: []const u8) RetryPskFingerprint {
@@ -4032,7 +4066,7 @@ test "core client: an allowed EncryptedExtensions extension is read, any other r
         .{ .extension_type = 0x0039, .data = &.{ 0x01, 0x02, 0x03 } },
     };
     var ee_buf: [64]u8 = undefined;
-    const ee = try encrypted_extensions.encodeWithExtensions(&ee_buf, null, false, &sent);
+    const ee = try encrypted_extensions.encodeWithExtensions(&ee_buf, null, false, null, &sent);
 
     var slots: [16]level.Output = undefined;
     var client = try clientAwaitingEncryptedExtensions(&slots);
@@ -6305,7 +6339,7 @@ test "prepared flight: flightBufferLen bounds what sendFlight writes" {
     // The flight composes into the bound; a real signature is not needed to
     // prove the sizes, so this only checks the encoders agree with the sum.
     var ee_buf: [256]u8 = @splat(0);
-    const ee = try encrypted_extensions.encode(&ee_buf, null, false);
+    const ee = try encrypted_extensions.encode(&ee_buf, null, false, null);
     var cert_buf: [1024]u8 = @splat(0);
     const cert = try creds.chain.encode(&cert_buf, &.{});
     try testing.expect(ee.len + cert.len + 36 < bound);
@@ -6402,7 +6436,7 @@ test "core client: required EncryptedExtensions are enforced transactionally" {
     while (client.next()) |_| {}
 
     var empty_buf: [16]u8 = undefined;
-    const empty = try encrypted_extensions.encode(&empty_buf, null, false);
+    const empty = try encrypted_extensions.encode(&empty_buf, null, false, null);
     try testing.expectError(
         error.MissingRequiredExtension,
         client.provideHandshake(.handshake, empty),
@@ -6414,7 +6448,7 @@ test "core client: required EncryptedExtensions are enforced transactionally" {
         .{ .extension_type = 0x0039, .data = &.{ 1, 2, 3 } },
     };
     var ee_buf: [64]u8 = undefined;
-    const ee = try encrypted_extensions.encodeWithExtensions(&ee_buf, null, false, &extra);
+    const ee = try encrypted_extensions.encodeWithExtensions(&ee_buf, null, false, null, &extra);
     var received: [1]extension_type.ExtraExtension = undefined;
     client.receiveExtensions(&extra, &received);
     try client.provideHandshake(.handshake, ee);
@@ -6494,7 +6528,10 @@ test "core client: external PSK binder and PSK-only server flight" {
     try client.provideWithSecret(.plaintext, sh, &dhe_rfc8448);
     while (client.next()) |_| {}
     var ee_buf: [16]u8 = undefined;
-    try client.provideHandshake(.handshake, try encrypted_extensions.encode(&ee_buf, null, false));
+    try client.provideHandshake(
+        .handshake,
+        try encrypted_extensions.encode(&ee_buf, null, false, null),
+    );
     var fin_buf: [64]u8 = undefined;
     try client.provideHandshake(.handshake, try coreEncodeServerFinished(&client, &fin_buf));
     try testing.expectEqual(Client.State.server_finished_verified, client.state());
@@ -6663,7 +6700,10 @@ test "core client: accepted early data requires EndOfEarlyData before Finished" 
     try client.provideWithSecret(.plaintext, sh, &dhe_rfc8448);
     while (client.next()) |_| {}
     var ee_buf: [16]u8 = undefined;
-    try client.provideHandshake(.handshake, try encrypted_extensions.encode(&ee_buf, null, true));
+    try client.provideHandshake(
+        .handshake,
+        try encrypted_extensions.encode(&ee_buf, null, true, null),
+    );
     var fin_buf: [64]u8 = undefined;
     try client.provideHandshake(.handshake, try coreEncodeServerFinished(&client, &fin_buf));
     var out: [128]u8 = undefined;

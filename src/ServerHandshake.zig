@@ -114,7 +114,7 @@ pub const ConfiguredCredentials = union(enum) {
 // ast-grep-ignore: public-struct-field-default -- options bag: call sites override one knob
 pub const ServerConfig = struct {
     pub const ValidationError = capabilities.HybridPolicyError ||
-        error{MissingP384KeyPair} || CredentialError;
+        error{ MissingP384KeyPair, InvalidRecordSizeLimit } || CredentialError;
 
     supported_suites: []const CipherSuite = default_supported_suites,
     alpn_protocols: root.AlpnProtocols = &.{},
@@ -126,8 +126,14 @@ pub const ServerConfig = struct {
     psk_lookup: ?PskLookup = null,
     hybrid_groups: []const NamedGroup = &.{},
     early_data_skip_limit: u32 = default_early_data_skip_limit,
+    /// RFC 8449 §4 — the TLSInnerPlaintext limit advertised to offering clients.
+    record_size_limit: ?u16 = null,
 
     pub fn validate(self: *const ServerConfig, keypairs: *const KeyPairs) ValidationError!void {
+        if (self.record_size_limit) |limit| {
+            if (limit < 64) return error.InvalidRecordSizeLimit;
+            if (limit > frame.max_plaintext_len + 1) return error.InvalidRecordSizeLimit;
+        }
         try validateHybridPolicy(self.hybrid_groups, keypairs);
         try self.credentials.validate();
     }
@@ -215,6 +221,7 @@ pub fn init(server_config: ServerConfig, config: Config) ServerHandshake {
         .certificate_storage = if (config.client_cert_buffer) |buf| .init(buf) else .empty,
     };
     core.send_extensions = config.extra_extensions;
+    core.advertised_record_size_limit = server_config.record_size_limit;
     core.required_extensions = config.required_extensions;
     core.extension_sink = config.peer_extensions;
     if (config.traffic_secrets) |storage| {
@@ -507,13 +514,27 @@ fn makeRecordLayer(suite: CipherSuite, bytes: []const u8) aead.Error!RecordLayer
 
 const RecordLayers = struct { rx: RecordLayer, tx: RecordLayer };
 
+fn makeRecordLayerLimited(
+    suite: CipherSuite,
+    bytes: []const u8,
+    inner_limit: u16,
+) aead.Error!RecordLayer {
+    assert(inner_limit >= 64);
+    assert(inner_limit <= frame.max_plaintext_len + 1);
+    var layer = try makeRecordLayer(suite, bytes);
+    layer.inner_limit = inner_limit;
+    return layer;
+}
+
 fn makeHandshakeLayersForSuite(
     suite: CipherSuite,
     secrets: handshake_core.HandshakeSecrets,
+    rx_limit: u16,
+    tx_limit: u16,
 ) aead.Error!RecordLayers {
-    var rx = try makeRecordLayer(suite, secrets.client[0..secrets.len]);
+    var rx = try makeRecordLayerLimited(suite, secrets.client[0..secrets.len], rx_limit);
     errdefer rx.deinit();
-    const tx = try makeRecordLayer(suite, secrets.server[0..secrets.len]);
+    const tx = try makeRecordLayerLimited(suite, secrets.server[0..secrets.len], tx_limit);
     return .{ .rx = rx, .tx = tx };
 }
 
@@ -539,7 +560,10 @@ fn chooseSuite(self: *const ServerHandshake, ch: client_hello.Parsed) ?CipherSui
     return null;
 }
 
-fn validateHybridPolicy(groups: []const NamedGroup, keypairs: *const KeyPairs) ConfigError!void {
+fn validateHybridPolicy(
+    groups: []const NamedGroup,
+    keypairs: *const KeyPairs,
+) (capabilities.HybridPolicyError || error{MissingP384KeyPair})!void {
     try capabilities.validateHybridGroups(.server, groups);
     if (capabilities.requiresP384(groups) and keypairs.p384 == null)
         return error.MissingP384KeyPair;
@@ -613,14 +637,27 @@ fn encodeServerHello(
     var out_len: u32 = @intCast(frame.header_len + msg.len);
     if (parsed.legacy_session_id.len != 0 and !was_retry)
         out_len += try appendCompatibilityChangeCipherSpec(out[out_len..]);
+    const default_limit: u16 = frame.max_plaintext_len + 1;
+    const client_limit = parsed.record_size_limit;
+    const rx_limit = if (client_limit != null)
+        self.core.advertised_record_size_limit orelse default_limit
+    else
+        default_limit;
+    const tx_limit = @min(client_limit orelse default_limit, default_limit);
     if (self.early_rx == null) {
         if (self.core.earlySecret()) |secret| {
-            self.early_rx = try makeRecordLayer(self.core.selectedSuite().?, secret);
+            self.early_rx = try makeRecordLayerLimited(
+                self.core.selectedSuite().?,
+                secret,
+                rx_limit,
+            );
         }
     }
     const layers = try makeHandshakeLayersForSuite(
         self.core.selectedSuite().?,
         self.core.handshakeSecrets().?,
+        rx_limit,
+        tx_limit,
     );
     self.rx = layers.rx;
     self.tx = layers.tx;
@@ -721,17 +758,61 @@ pub fn sendServerFlight(self: *ServerHandshake, out: []u8) FlightError!?[]const 
     try staged.core.sendFlight(credentials, null, out[frame.header_len..]);
     const flight_len = staged.drainCoreMessageBytes();
     const secrets = staged.core.applicationSecrets().?;
-    var next_tx = try makeRecordLayer(
+    var next_tx = try makeRecordLayerLimited(
         staged.core.selectedSuite().?,
         secrets.server[0..secrets.len],
+        staged.tx.inner_limit,
     );
     errdefer next_tx.deinit();
-    const record = try staged.tx.encryptPrepared(.handshake, flight_len, out);
+    const record = try staged.encryptServerFlight(flight_len, out);
     staged.tx = next_tx;
     self.tx.deinit();
     self.* = staged;
     self.pending_write.mark();
     return record;
+}
+
+fn encryptServerFlight(
+    self: *ServerHandshake,
+    flight_len: u32,
+    out: []u8,
+) RecordLayer.EncryptError![]const u8 {
+    const content_limit: u32 = self.tx.inner_limit - 1;
+    if (flight_len <= content_limit)
+        return self.tx.encryptPrepared(.handshake, flight_len, out);
+
+    const record_count = @divFloor(flight_len - 1, content_limit) + 1;
+    const total_len = flight_len + record_count * RecordLayer.overhead;
+    if (out.len < total_len) return error.BufferTooShort;
+
+    // Move later fragments from the end toward their final record payloads.
+    // This bounded pass touches each plaintext byte at most once and never
+    // overwrites a fragment that still awaits encryption.
+    var index = record_count;
+    while (index > 1) {
+        index -= 1;
+        const source_offset = index * content_limit;
+        const fragment_len = @min(content_limit, flight_len - source_offset);
+        const target_offset = source_offset + index * RecordLayer.overhead + frame.header_len;
+        @memmove(
+            out[target_offset..][0..fragment_len],
+            out[frame.header_len + source_offset ..][0..fragment_len],
+        );
+    }
+
+    index = 0;
+    while (index < record_count) : (index += 1) {
+        const source_offset = index * content_limit;
+        const fragment_len = @min(content_limit, flight_len - source_offset);
+        const record_offset = source_offset + index * RecordLayer.overhead;
+        const record = try self.tx.encryptPrepared(
+            .handshake,
+            fragment_len,
+            out[record_offset..],
+        );
+        assert(record.len == fragment_len + RecordLayer.overhead);
+    }
+    return out[0..total_len];
 }
 
 pub fn sendServerFlightBuffered(
@@ -1035,9 +1116,10 @@ fn provideClientFlight(
 
 fn installApplicationReadLayer(self: *ServerHandshake, retired: *RetiredLayers) !void {
     const secrets = self.core.applicationSecrets().?;
-    const next_rx = try makeRecordLayer(
+    const next_rx = try makeRecordLayerLimited(
         self.core.selectedSuite().?,
         secrets.client[0..secrets.len],
+        self.rx.inner_limit,
     );
     retired.rx = self.rx;
     self.rx = next_rx;
@@ -1139,6 +1221,18 @@ pub fn sendAlert(
     };
     self.pending_write.mark();
     return record;
+}
+
+/// RFC 8449 §4 — largest application fragment the current TX epoch accepts.
+pub fn maxOutboundPlaintext(self: *const ServerHandshake) usize {
+    assert(self.isConnected());
+    return @min(frame.max_plaintext_len, @as(usize, self.tx.inner_limit - 1));
+}
+
+/// RFC 8449 §4 — largest application fragment the current RX epoch accepts.
+pub fn maxInboundPlaintext(self: *const ServerHandshake) usize {
+    assert(self.isConnected());
+    return @min(frame.max_plaintext_len, @as(usize, self.rx.inner_limit - 1));
 }
 
 pub fn sendApplicationData(

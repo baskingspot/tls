@@ -207,8 +207,9 @@ off. `early_data` is distinct from authenticated `application_data` and precedes
 
 ## Application output and shutdown
 
-`write(plaintext)` accepts at most `tls.frame.max_plaintext_len` bytes per call.
-It copies the accepted fragment into the output record for encryption. It retains
+`write(plaintext)` accepts at most `tls.frame.max_plaintext_len` bytes per call,
+or fewer when RFC 8449 negotiates a smaller outbound limit. It copies the
+accepted fragment into the output record for encryption. It retains
 no reference to the plaintext. The caller retains any unaccepted suffix.
 
 `WouldBlock` accepts zero bytes. Drain output and call `next()` before a retry.

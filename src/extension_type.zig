@@ -50,6 +50,7 @@ const reserved_types = [_]u16{
     0x000a, // supported_groups
     0x000d, // signature_algorithms
     0x0010, // alpn
+    0x001c, // record_size_limit
     0x0029, // pre_shared_key
     0x002b, // supported_versions
     0x002d, // psk_key_exchange_modes

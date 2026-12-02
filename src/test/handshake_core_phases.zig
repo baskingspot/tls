@@ -177,7 +177,7 @@ test "handshake core phases: rejected EncryptedExtensions is retry-safe" {
         try expectFinishedRefused(&client);
     }
     var ee_buf: [16]u8 = undefined;
-    const valid = try encrypted_extensions.encode(&ee_buf, null, false);
+    const valid = try encrypted_extensions.encode(&ee_buf, null, false, null);
     try client.provideHandshake(.handshake, valid);
     try testing.expectEqual(Client.State.wait_certificate, client.state());
 }

@@ -49,6 +49,8 @@ const legacy_version: ProtocolVersion = .tls_1_2;
 
 const handshake_header_len = 4;
 const ext_header_len = 2 + 2; // extension type + data length field
+const record_size_limit_ext_len: usize = ext_header_len + 2;
+const min_record_size_limit = 64;
 const x25519_key_share_len: usize = 2 + 2 + x25519.public_length;
 const p256_key_share_len: usize = 2 + 2 + p256.public_length;
 const p384_key_share_len: usize = 2 + 2 + p384.public_length;
@@ -268,6 +270,8 @@ pub const EncodeParams = struct {
     /// how a HelloRetryRequest is provoked.
     hybrid_groups: []const NamedGroup = &.{},
     hybrid_share: ?KemShare = null,
+    /// RFC 8449 §4 — the largest TLSInnerPlaintext this client can receive.
+    record_size_limit: ?u16 = null,
     /// Extensions the engine frames verbatim after its own. `pre_shared_key`
     /// stays reserved so a PSK handshake can still append it last
     /// (RFC 8446 §4.2.11).
@@ -293,6 +297,8 @@ pub const EncodeError = error{
     /// RFC 10024 hybrid policy, or a group this backend identity prohibits.
     InvalidHybridPolicy,
     HybridGroupUnavailable,
+    /// RFC 8449 §4 — RecordSizeLimit is at least 64.
+    RecordSizeLimitTooSmall,
 };
 
 /// Reject the caller's configuration before any size arithmetic runs, so
@@ -300,6 +306,9 @@ pub const EncodeError = error{
 fn validateEncodeParams(params: EncodeParams) EncodeError!void {
     try extension_type.validateExtraExtensions(params.extra_extensions);
     try validateHybridGroups(params.hybrid_groups, params.hybrid_share);
+    if (params.record_size_limit) |limit| {
+        if (limit < min_record_size_limit) return error.RecordSizeLimitTooSmall;
+    }
 }
 
 /// Extensions block length for `params`, including the caller's extras.
@@ -312,7 +321,8 @@ fn encodeExtLen(params: EncodeParams) EncodeError!u16 {
         params.public_key_p384 != null,
         params.hybrid_groups,
         params.hybrid_share,
-    ) + try extension_type.extraExtensionsLen(params.extra_extensions);
+    ) + (if (params.record_size_limit != null) record_size_limit_ext_len else 0) +
+        try extension_type.extraExtensionsLen(params.extra_extensions);
     if (total > std.math.maxInt(u16)) return error.ExtensionTooLong;
     return @intCast(total);
 }
@@ -459,6 +469,14 @@ fn writeKeyShares(
     }
 }
 
+/// RFC 8449 §4 — a two-byte RecordSizeLimit in extension_data.
+fn writeRecordSizeLimit(w: *wire.Writer, limit: ?u16) void {
+    const value = limit orelse return;
+    w.appendAssumeCapacity(ExtensionType, .record_size_limit);
+    w.appendAssumeCapacity(u16, 2);
+    w.appendAssumeCapacity(u16, value);
+}
+
 /// Caller-supplied extensions, verbatim and last. `pre_shared_key` is reserved
 /// by `validateExtraExtensions`, so appending here keeps it free to be patched
 /// in afterwards (RFC 8446 §4.2.11).
@@ -501,6 +519,7 @@ pub fn encode(out: []u8, params: EncodeParams) EncodeError![]u8 {
         params.public_key_p384,
         params.hybrid_share,
     );
+    writeRecordSizeLimit(&w, params.record_size_limit);
     writeExtras(&w, params.extra_extensions);
     return w.buffered();
 }
@@ -521,6 +540,7 @@ pub const RetryEncodeError = error{
     AlpnProtocolTooLong,
     InvalidHybridPolicy,
     HybridGroupUnavailable,
+    RecordSizeLimitTooSmall,
 };
 
 /// PSK fields retained when constructing ClientHello2 after HRR. The binder is
@@ -575,6 +595,8 @@ pub const RetryParams = struct {
     /// Must still list the selected group, per RFC 8446 §4.1.2 continuity.
     hybrid_groups: []const NamedGroup = &.{},
     hybrid_share: ?KemShare = null,
+    /// RFC 8446 §4.1.2 requires the RFC 8449 offer to survive a retry.
+    record_size_limit: ?u16 = null,
     /// A compatible PSK stays in ClientHello2 with a recomputed binder.
     /// RFC 8446 §4.2.11.2.
     psk: ?RetryPsk = null,
@@ -603,6 +625,7 @@ fn retryExtensionsLen(params: RetryParams) RetryEncodeError!u16 {
         ext_sig_algs_cert_len +
         ext_header_len + 2 + ks +
         ext_psk_kem_len +
+        (if (params.record_size_limit != null) record_size_limit_ext_len else 0) +
         cookie_len +
         psk_len;
     if (total > std.math.maxInt(u16)) return error.ExtensionTooLong;
@@ -611,6 +634,9 @@ fn retryExtensionsLen(params: RetryParams) RetryEncodeError!u16 {
 
 /// Reject what the wire format cannot express, before any size arithmetic.
 fn validateRetryParams(params: RetryParams) RetryEncodeError!void {
+    if (params.record_size_limit) |limit| {
+        if (limit < min_record_size_limit) return error.RecordSizeLimitTooSmall;
+    }
     if (params.cookie) |c| {
         // A zero-length cookie carries no data, so it is a caller bug rather
         // than something the peer asked for.
@@ -731,6 +757,7 @@ pub fn encodeRetry(out: []u8, params: RetryParams) RetryEncodeError!PskEncodeRes
     writeSignatureAlgorithms(&w);
     try writeSelectedKeyShare(&w, params);
     writePskKeyExchangeModes(&w, if (params.psk) |offer| offer.mode else .psk_dhe_ke);
+    writeRecordSizeLimit(&w, params.record_size_limit);
     writeCookie(&w, params.cookie);
     return writeRetryPsk(&w, params.psk);
 }
@@ -972,6 +999,7 @@ pub const PskEncodeError = error{
     AlpnProtocolTooLong,
     InvalidHybridPolicy,
     HybridGroupUnavailable,
+    RecordSizeLimitTooSmall,
 };
 
 fn validatePskParams(psk: PskParams) PskEncodeError!void {
@@ -994,6 +1022,7 @@ fn pskExtLen(params: EncodeParams, psk: PskParams) PskEncodeError!u16 {
     const early: usize = if (psk.early_data == .offer) ext_header_len else 0;
     const offer: usize = ext_header_len + 2 + 2 + psk.identity.len + 4 + 2 + 1 + psk.binder_len;
     const total = base + early + offer +
+        (if (params.record_size_limit != null) record_size_limit_ext_len else 0) +
         try extension_type.extraExtensionsLen(params.extra_extensions);
     if (total > std.math.maxInt(u16)) return error.ExtensionTooLong;
     return @intCast(total);
@@ -1071,6 +1100,7 @@ pub fn encodeWithPsk(
     );
     writePskKeyExchangeModes(&w, psk.mode);
     writeEarlyData(&w, psk.early_data);
+    writeRecordSizeLimit(&w, params.record_size_limit);
     writeExtras(&w, params.extra_extensions);
     return writePskOffer(&w, psk);
 }
@@ -1094,6 +1124,8 @@ pub const ParseError = error{
     /// §4.2.3 negotiation failure, distinct from a forbidden peer selection.
     NoCommonSignatureScheme,
     IllegalParameter,
+    /// RFC 8449 §4 — RecordSizeLimit is at least 64.
+    RecordSizeLimitTooSmall,
     /// `ParseOptions.received` had no slot left.
     ExtensionSinkFull,
 };
@@ -1125,6 +1157,8 @@ pub const Parsed = struct {
     public_key_p384: ?p384.PublicKey,
     /// RFC 10024 hybrid key_share values borrowed from the ClientHello.
     hybrid_key_shares: buffer.Array(ParsedKemKeyShare, 3),
+    /// RFC 8449 §4 — the offered TLSInnerPlaintext receive limit.
+    record_size_limit: ?u16,
     /// Offered ClientHello extensions tracked for validating server responses.
     offered_extensions: OfferedExtensions,
     /// pre_shared_key extension (RFC 8446 §4.2.11), if present. `psk_ext`
@@ -1159,6 +1193,7 @@ pub const Parsed = struct {
             .public_key_p256 = null,
             .public_key_p384 = null,
             .hybrid_key_shares = .empty,
+            .record_size_limit = null,
             .offered_extensions = .empty,
             .psk_ext = null,
             .binders_offset = 0,
@@ -1393,10 +1428,14 @@ fn parseTrailingExtension(
 ) ParseError!void {
     switch (ext_type) {
         .record_size_limit => {
-            // RFC 8449 §4 — a valid ClientHello extension. Track its presence
-            // so EE validation can accept an acknowledged record_size_limit in
-            // EncryptedExtensions.
+            // RFC 8449 §4 — retain the value for negotiation and reject the
+            // reserved 0..63 range with illegal_parameter. Values above the
+            // TLS 1.3 maximum remain legal here because a server cannot know
+            // which future extension or version enabled them.
             if (ext.len != 2) return error.InvalidExtensionLength;
+            const limit = memx.readInt(u16, ext[0..2]);
+            if (limit < min_record_size_limit) return error.RecordSizeLimitTooSmall;
+            parsed.record_size_limit = limit;
             parsed.offered_extensions.insert(.record_size_limit);
         },
         .early_data => {
@@ -2258,16 +2297,91 @@ test "parse: tracks offered SNI extension presence" {
     try testing.expect(parsed.offered_extensions.contains(.server_name));
 }
 
-// RFC 8449 §4 — record_size_limit ClientHello presence is tracked for later
-// EncryptedExtensions validation.
-test "parse: tracks offered record_size_limit extension presence" {
+// RFC 8449 §4 — ClientHello retains RecordSizeLimit, accepts the TLS 1.3
+// maximum and reserved larger offers, and rejects only the forbidden low range.
+test "parse: record_size_limit value boundaries" {
+    const accepted = [_]u16{ 64, 8165, 16385, 65535 };
+    for (accepted) |limit| {
+        var buf: [512]u8 = undefined;
+        const encoded = try encodeForTest(&buf, .zero, .zero, null, &.{});
+        const ext = [_]u8{ 0x00, 0x1c, 0x00, 0x02, @truncate(limit >> 8), @truncate(limit) };
+        const message_len = appendExtension(&buf, encoded.len, &ext);
+        const parsed = try parse(buf[0..message_len], .{});
+        try testing.expectEqual(@as(?u16, limit), parsed.record_size_limit);
+        try testing.expect(parsed.offered_extensions.contains(.record_size_limit));
+    }
+
+    for ([_]u16{ 0, 63 }) |limit| {
+        var buf: [512]u8 = undefined;
+        const encoded = try encodeForTest(&buf, .zero, .zero, null, &.{});
+        const ext = [_]u8{ 0x00, 0x1c, 0x00, 0x02, @truncate(limit >> 8), @truncate(limit) };
+        const message_len = appendExtension(&buf, encoded.len, &ext);
+        try testing.expectError(
+            error.RecordSizeLimitTooSmall,
+            parse(buf[0..message_len], .{}),
+        );
+    }
+}
+
+// RFC 8449 §4 — RecordSizeLimit extension_data is exactly two bytes.
+test "parse: record_size_limit rejects malformed lengths" {
+    const malformed = [_][]const u8{
+        &.{ 0x00, 0x1c, 0x00, 0x01, 0x40 },
+        &.{ 0x00, 0x1c, 0x00, 0x03, 0x00, 0x40, 0x00 },
+    };
+    for (malformed) |ext| {
+        var buf: [512]u8 = undefined;
+        const encoded = try encodeForTest(&buf, .zero, .zero, null, &.{});
+        const message_len = appendExtension(&buf, encoded.len, ext);
+        try testing.expectError(
+            error.InvalidExtensionLength,
+            parse(buf[0..message_len], .{}),
+        );
+    }
+}
+
+// RFC 8449 §5 — a server supporting record_size_limit ignores a simultaneous
+// max_fragment_length offer instead of letting its legacy value take over.
+test "parse: record_size_limit supersedes max_fragment_length" {
     var buf: [512]u8 = undefined;
     const encoded = try encodeForTest(&buf, .zero, .zero, null, &.{});
-    const rsl = [_]u8{ 0x00, 0x1c, 0x00, 0x02, 0x04, 0x00 };
-    const with_rsl = appendExtension(&buf, encoded.len, &rsl);
+    const with_mfl = appendExtension(&buf, encoded.len, &.{ 0x00, 0x01, 0x00, 0x01, 0x01 });
+    const message_len = appendExtension(
+        &buf,
+        with_mfl,
+        &.{ 0x00, 0x1c, 0x00, 0x02, 0x20, 0x00 },
+    );
+    const parsed = try parse(buf[0..message_len], .{});
+    try testing.expectEqual(@as(?u16, 8192), parsed.record_size_limit);
+}
 
-    const parsed = try parse(buf[0..with_rsl], .{});
-    try testing.expect(parsed.offered_extensions.contains(.record_size_limit));
+// RFC 8449 §4 — both first-flight encoders validate and encode the optional
+// offer, and encodedLen accounts for its six wire bytes.
+test "encode: record_size_limit is validated and retained" {
+    var buf: [512]u8 = undefined;
+    var params = try paramsForTest(.zero, .zero, null, &.{});
+    const base_len = try encodedLen(params);
+    params.record_size_limit = 63;
+    try testing.expectError(error.RecordSizeLimitTooSmall, encodedLen(params));
+    try testing.expectError(error.RecordSizeLimitTooSmall, encode(&buf, params));
+    params.record_size_limit = 8165;
+    const encoded = try encode(&buf, params);
+    try testing.expectEqual(base_len + record_size_limit_ext_len, encoded.len);
+    try testing.expectEqual(@as(?u16, 8165), (try parse(encoded, .{})).record_size_limit);
+
+    var retry_buf: [512]u8 = undefined;
+    const retry: RetryParams = .{
+        .random = .zero,
+        .x25519_public_key = .zero,
+        .p256_public_key = .init(@splat(0)),
+        .selected_group = .x25519,
+        .record_size_limit = 63,
+    };
+    try testing.expectError(error.RecordSizeLimitTooSmall, encodeRetry(&retry_buf, retry));
+    var valid_retry = retry;
+    valid_retry.record_size_limit = 8165;
+    const retry_msg = (try encodeRetry(&retry_buf, valid_retry)).msg;
+    try testing.expectEqual(@as(?u16, 8165), (try parse(retry_msg, .{})).record_size_limit);
 }
 
 // RFC 8446 §4.1.2 — legacy_session_id is bounded to 0..32 bytes.

@@ -130,6 +130,35 @@ test "OpenSSL s_server interoperates with tls client" {
     for (client_suites) |suite| try runClientSuite(arena, cert_path, key_path, suite);
 }
 
+// RFC 8449 §4 — OpenSSL honors the tls client's 512-byte offer by fragmenting
+// every protected flight record to a TLSInnerPlaintext of at most 512 bytes.
+test "OpenSSL s_server honors tls client record_size_limit" {
+    var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmpDirPath(arena, &tmp);
+    const cert_path = try path.join(arena, &.{ dir, "cert.pem" });
+    const key_path = try path.join(arena, &.{ dir, "key.pem" });
+    try genCert(cert_path, key_path);
+
+    const port = try freePort();
+    var server = try startServer(
+        arena,
+        cert_path,
+        key_path,
+        "TLS_AES_128_GCM_SHA256",
+        port,
+    );
+    defer killChild(&server);
+    const stream = try connectWithRetry(port);
+    defer stream.close(testing.io);
+    try clientInteropWithCertificatePolicy(stream, null, null, .{
+        .record_size_limit = 512,
+    });
+}
+
 // RFC 8446 §4.2.8.2, §7.4 — OpenSSL independently validates the tls
 // secp384r1 ClientHello share and derives matching handshake/traffic keys.
 test "OpenSSL s_server interoperates with tls P-384 client" {
@@ -864,6 +893,7 @@ fn clientInterop(
 const CertificatePolicy = struct {
     host_name: []const u8 = "localhost",
     now_sec: i64 = 0,
+    record_size_limit: ?u16 = null,
 };
 
 fn clientInteropWithCertificatePolicy(
@@ -891,6 +921,7 @@ fn clientInteropWithCertificatePolicy(
         .random = random,
         .insecure_no_chain_anchor = true,
         .alpn_protocols = &.{alpn_protocol},
+        .record_size_limit = policy.record_size_limit,
     };
     hs_config.hybrid = if (hybrid_group != null) .{
         .supported_groups = &groups,
@@ -906,7 +937,7 @@ fn clientInteropWithCertificatePolicy(
     try tls.io.writeAll(testing.io, stream, try hs.start(&out));
     hs.completeWrite();
 
-    try clientDriveHandshake(&hs, stream, &rb, &out);
+    try clientDriveHandshake(&hs, stream, &rb, &out, policy.record_size_limit);
     try testing.expectEqualStrings(alpn_protocol, hs.selectedAlpnProtocol().?);
 
     const request = try hs.sendApplicationData("GET / HTTP/1.0\r\n\r\n", &out);
@@ -920,28 +951,41 @@ fn clientDriveHandshake(
     stream: Stream,
     rb: *tls.RecordBuffer,
     out: []u8,
+    record_limit: ?u16,
 ) !void {
+    var protected_records: u32 = 0;
     while (!hs.isConnected()) {
         const n = try tls.io.fill(testing.io, stream, rb);
         if (n == 0) return error.ServerClosed;
-        while (try rb.next()) |record| switch (try hs.handleRecord(record, out)) {
-            .write => |w| {
-                try tls.io.writeAll(testing.io, stream, w);
-                hs.completeWrite();
-            },
-            .key_update => |update| {
-                if (update.response) |w| {
+        while (try rb.next()) |record| {
+            if (record_limit) |limit| {
+                const header = try tls.frame.parseHeader(record);
+                if (header.content_type == .application_data) {
+                    try testing.expect(header.length() > tls.aead.tag_len);
+                    try testing.expect(header.length() - tls.aead.tag_len <= limit);
+                    protected_records += 1;
+                }
+            }
+            switch (try hs.handleRecord(record, out)) {
+                .write => |w| {
                     try tls.io.writeAll(testing.io, stream, w);
                     hs.completeWrite();
-                }
-            },
-            .application_data,
-            .closed,
-            .new_session_ticket,
-            => return error.UnexpectedDuringHandshake,
-            .none => {},
-        };
+                },
+                .key_update => |update| {
+                    if (update.response) |w| {
+                        try tls.io.writeAll(testing.io, stream, w);
+                        hs.completeWrite();
+                    }
+                },
+                .application_data,
+                .closed,
+                .new_session_ticket,
+                => return error.UnexpectedDuringHandshake,
+                .none => {},
+            }
+        }
     }
+    if (record_limit != null) try testing.expect(protected_records > 1);
 }
 
 fn clientAwaitResponse(

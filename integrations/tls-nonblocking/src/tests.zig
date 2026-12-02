@@ -48,6 +48,22 @@ const Pair = struct {
         });
     }
 
+    fn initRecordLimit(self: *Pair, limit: u16) !void {
+        self.key = try .fromP256Scalar(scalar);
+        errdefer if (self.key) |*key| key.deinit();
+        @memcpy(&self.certificate, cert);
+        try self.initClientWithRecordLimit(limit);
+        errdefer self.client.deinit();
+        try self.initServer(.{
+            .supported_suites = &.{.aes_128_gcm_sha256},
+            .alpn_protocols = &.{"h2"},
+            .record_size_limit = limit,
+        }, .{
+            .keypairs = try .init(.generate()),
+            .random = .init(@splat(0x72)),
+        });
+    }
+
     fn initWithOptions(
         self: *Pair,
         options: *const Server.Options,
@@ -76,6 +92,21 @@ const Pair = struct {
             .random = .init(@splat(0x31)),
             .insecure_no_chain_anchor = true,
             .alpn_protocols = alpn,
+            .reassembly = &self.client_reassembly,
+        });
+        self.client_rb = .init(&self.client_record);
+        self.client_pending = &.{};
+    }
+
+    fn initClientWithRecordLimit(self: *Pair, limit: u16) !void {
+        self.client = .init(.{
+            .keypairs = try .init(.generate()),
+            .host_name = "ztls.server.test",
+            .now_sec = 1_790_000_000,
+            .random = .init(@splat(0x31)),
+            .insecure_no_chain_anchor = true,
+            .alpn_protocols = &.{ "http/1.1", "h2" },
+            .record_size_limit = limit,
             .reassembly = &self.client_reassembly,
         });
         self.client_rb = .init(&self.client_record);
@@ -596,6 +627,21 @@ test "write: one record is the output budget" {
     try pair.applicationOutput(large[0..frame.max_plaintext_len]);
     try testing.expectEqual(@as(usize, 1), try pair.server.write(large[frame.max_plaintext_len..]));
     try pair.applicationOutput(large[frame.max_plaintext_len..]);
+}
+
+// RFC 8449 §4 — the wrapper accepts only the negotiated application fragment,
+// including after the handshake engine moves into EstablishedSession.
+test "record_size_limit: write clamps to the negotiated outbound fragment" {
+    var pair: Pair = undefined;
+    try pair.initRecordLimit(512);
+    defer pair.deinit();
+    try pair.handshake(7, null);
+
+    const plaintext: [512]u8 = @splat(0x42);
+    try testing.expectEqual(@as(usize, 511), try pair.server.write(&plaintext));
+    try pair.applicationOutput(plaintext[0..511]);
+    try testing.expectEqual(@as(usize, 1), try pair.server.write(plaintext[511..]));
+    try pair.applicationOutput(plaintext[511..]);
 }
 
 // RFC 8446 §4.6.3, §7.2. A required response precedes the next application record.

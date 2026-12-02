@@ -70,6 +70,13 @@ pub const Engine = union(enum) {
         };
     }
 
+    fn maxOutboundPlaintext(self: *const Engine) usize {
+        return switch (self.*) {
+            .handshaking => |scratch| scratch.hs.maxOutboundPlaintext(),
+            .established => |established| established.session.maxOutboundPlaintext(),
+        };
+    }
+
     fn sendApplicationData(
         self: *Engine,
         plaintext: []const u8,
@@ -312,13 +319,13 @@ pub fn next(self: *Server) Error!Event {
         self.connectedRecord(record);
 }
 
-/// Encrypt one fragment, up to max_plaintext_len. Returns the accepted byte count.
+/// Encrypt one fragment, up to the negotiated RFC 8449 outbound limit.
 /// WouldBlock accepts nothing: drain output and call next() for any owed KeyUpdate.
 /// Input is copied once into the record payload for encryption, never retained.
 pub fn write(self: *Server, plaintext: []const u8) Error!usize {
     try self.checkWrite();
     if (plaintext.len == 0) return 0;
-    const n = @min(plaintext.len, frame.max_plaintext_len);
+    const n = @min(plaintext.len, self.engine.maxOutboundPlaintext());
     self.pending_send = self.engine.sendApplicationData(plaintext[0..n], self.out) catch |err|
         return self.fail(err);
     return n;

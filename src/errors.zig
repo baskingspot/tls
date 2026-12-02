@@ -148,6 +148,8 @@ pub fn classify(err: HandshakeError) Class {
         error.NoCommonSignatureScheme,
         error.NotHelloRetryRequest,
         error.RecordTooShort,
+        error.RecordSizeLimitTooSmall,
+        error.RecordSizeLimitTooLarge,
         error.SignatureSchemeNotOffered,
         error.TooManyKeyUpdates,
         error.TooManyNewSessionTickets,

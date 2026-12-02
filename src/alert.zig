@@ -212,6 +212,10 @@ pub fn alertForHandshakeError(err: HandshakeError) ?Description {
         error.IllegalParameter,
         error.IdentityElement,
         error.MalformedKeyShare,
+        // RFC 8449 §4 — values below 64 are always illegal; a TLS 1.3 client
+        // may also reject a server value above 2^14+1.
+        error.RecordSizeLimitTooSmall,
+        error.RecordSizeLimitTooLarge,
         error.UnofferedAlpnProtocol,
         error.UnsupportedGroup,
         error.GroupNotOffered,
@@ -472,6 +476,8 @@ test "alertForError: parser and semantic failures map to protocol alerts" {
         .{ .err = error.IllegalParameter, .description = .illegal_parameter },
         .{ .err = error.IdentityElement, .description = .illegal_parameter },
         .{ .err = error.MalformedKeyShare, .description = .illegal_parameter },
+        .{ .err = error.RecordSizeLimitTooSmall, .description = .illegal_parameter },
+        .{ .err = error.RecordSizeLimitTooLarge, .description = .illegal_parameter },
         .{ .err = error.UnofferedAlpnProtocol, .description = .illegal_parameter },
         .{ .err = error.UnsupportedKeyShareGroup, .description = .illegal_parameter },
         .{ .err = error.UnsupportedSignatureScheme, .description = .illegal_parameter },

@@ -234,10 +234,12 @@ pub fn ratchetKtlsTx(
         &self.suite_state
     else
         &self.suite;
-    const next_tx = switch (sender) {
+    var next_tx = switch (sender) {
         .client => try suite.ratchetClientKey(),
         .server => try suite.ratchetServerKey(),
     };
+    // RFC 8449 §4 fixes the negotiated limit for every later traffic epoch.
+    next_tx.inner_limit = self.tx.inner_limit;
     self.tx.deinit();
     self.tx = next_tx;
     if (request == .update_not_requested) self.key_update_obligation = .none;
@@ -298,10 +300,12 @@ fn reassembleServerKeyUpdate(self: anytype, content: []u8) ReceiveError!?KeyUpda
             &self.suite_state
         else
             &self.suite;
-        const next_rx = suite.ratchetClientKey() catch |err| {
+        var next_rx = suite.ratchetClientKey() catch |err| {
             self.ku_frag.clear();
             return err;
         };
+        // RFC 8449 §4 fixes the negotiated limit for every later traffic epoch.
+        next_rx.inner_limit = self.rx.inner_limit;
         self.rx.deinit();
         self.rx = next_rx;
         self.ku_frag.clear();

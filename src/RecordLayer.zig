@@ -3,6 +3,7 @@
 //! Composes record framing, nonce construction, and AEAD to implement
 //! TLSCiphertext encrypt/decrypt. RFC 8446 §5.2
 const std = @import("std");
+const assert = std.debug.assert;
 const stdx = @import("stdx");
 const mem = std.mem;
 const testing = std.testing;
@@ -91,14 +92,23 @@ aead: Aead,
 iv: Iv,
 seq: u64,
 key_limit: u64,
+/// RFC 8449 §4 — the TLSInnerPlaintext cap, including its content-type byte.
+inner_limit: u16,
 ctx: AeadContext,
 
 pub fn init(aead_: Aead, iv_: Iv) AeadError!RecordLayer {
+    return .initLimited(aead_, iv_, frame.max_plaintext_len + 1);
+}
+
+pub fn initLimited(aead_: Aead, iv_: Iv, inner_limit: u16) AeadError!RecordLayer {
+    assert(inner_limit >= 64);
+    assert(inner_limit <= frame.max_plaintext_len + 1);
     return .{
         .aead = aead_,
         .iv = iv_,
         .seq = 0,
         .key_limit = aead_.keyUsageLimit(),
+        .inner_limit = inner_limit,
         .ctx = try .init(aead_),
     };
 }
@@ -122,7 +132,7 @@ pub fn secureZeroMovedFrom(self: *RecordLayer) void {
 }
 
 pub fn clone(self: *const RecordLayer) AeadError!RecordLayer {
-    var copy: RecordLayer = try .init(self.aead, self.iv);
+    var copy: RecordLayer = try .initLimited(self.aead, self.iv, self.inner_limit);
     copy.seq = self.seq;
     return copy;
 }
@@ -226,18 +236,13 @@ pub fn decrypt(self: *RecordLayer, buf: []u8) DecryptError!DecryptedRecord {
     }
 
     const ct_len = payload_len - tag_len;
-    // RFC 8446 §5.2 — the TLSCiphertext length cap covers AEAD expansion, but
-    // the decrypted TLSInnerPlaintext (content || type || padding) MUST NOT
-    // exceed 2^14 + 1 octets. The length is public, so reject before the AEAD
-    // call: a connected peer otherwise delivers oversized application data.
-    if (ct_len > frame.max_plaintext_len + 1) {
+    // RFC 8446 §5.2 and RFC 8449 §4 — the public ciphertext length bounds the
+    // TLSInnerPlaintext before authentication, so an oversized peer record gets
+    // record_overflow without spending an AEAD operation on it.
+    if (ct_len > self.inner_limit) {
         @branchHint(.cold);
         return error.RecordTooLarge;
     }
-    // RFC 8446 §5.2 — the TLSCiphertext length cap covers AEAD expansion, but
-    // the decrypted TLSInnerPlaintext (content || type || padding) MUST NOT
-    // exceed 2^14 + 1 octets. The length is public, so reject before the AEAD
-    // call: a connected peer otherwise delivers oversized application data.
     const payload = buf[frame.header_len..][0..payload_len];
     const inner = payload[0..ct_len];
     const tag: Tag = .init(payload[ct_len..][0..tag_len].*);
@@ -272,7 +277,7 @@ pub fn encrypt(
     out: []u8,
 ) EncryptError![]u8 {
     try self.checkSequenceLimit();
-    if (content.len > frame.max_plaintext_len) return error.PlaintextTooLarge;
+    if (content.len > @as(usize, self.inner_limit) - 1) return error.PlaintextTooLarge;
 
     const inner_len = content.len + 1; // content + type byte
     const total = frame.header_len + inner_len + tag_len;
@@ -295,7 +300,7 @@ pub fn encryptPrepared(
     out: []u8,
 ) EncryptError![]u8 {
     try self.checkSequenceLimit();
-    if (content_len > frame.max_plaintext_len) return error.PlaintextTooLarge;
+    if (content_len > @as(usize, self.inner_limit) - 1) return error.PlaintextTooLarge;
 
     const inner_len = content_len + 1;
     const total = frame.header_len + inner_len + tag_len;
@@ -362,6 +367,7 @@ test "deinit: clears caller-visible traffic key material" {
     try testing.expectEqualSlices(u8, &Iv.zero.data, &rl.iv.data);
     try testing.expectEqual(@as(u64, 0), rl.seq);
     try testing.expectEqual(@as(u64, 0), rl.key_limit);
+    try testing.expectEqual(@as(u16, 0), rl.inner_limit);
 }
 
 // RFC 8446 §5.3 — Linux kTLS AES-GCM salt/IV split reconstructs the TLS 1.3 nonce.
@@ -611,6 +617,48 @@ test "decrypt: rejects all-zero inner plaintext" {
     buf[frame.header_len + inner_len ..][0..tag_len].* = tag.data;
 
     try testing.expectError(error.InvalidInnerPlaintext, rx.decrypt(&buf));
+}
+
+// RFC 8449 §4 — the negotiated limit counts the complete TLSInnerPlaintext,
+// including its content-type byte, in both directions.
+test "record_size_limit: inbound and outbound limits include the content type" {
+    const key: Aes128GcmKey = .init(@splat(0xab));
+    const iv: Iv = .init(@splat(0xcd));
+    var limited_tx: RecordLayer = try .initLimited(.{ .aes_128_gcm_sha256 = key }, iv, 64);
+    defer limited_tx.deinit();
+    var limited_rx: RecordLayer = try .initLimited(.{ .aes_128_gcm_sha256 = key }, iv, 64);
+    defer limited_rx.deinit();
+    var peer_tx: RecordLayer = try .init(.{ .aes_128_gcm_sha256 = key }, iv);
+    defer peer_tx.deinit();
+
+    var out: [128]u8 = undefined;
+    try testing.expectError(
+        error.PlaintextTooLarge,
+        limited_tx.encrypt(.application_data, &@as([64]u8, @splat(0x42)), &out),
+    );
+    const accepted = try limited_tx.encrypt(
+        .application_data,
+        &@as([63]u8, @splat(0x42)),
+        &out,
+    );
+    const decoded = try limited_rx.decrypt(accepted);
+    try testing.expectEqual(@as(usize, 63), decoded.content.len);
+
+    const oversized = try peer_tx.encrypt(
+        .application_data,
+        &@as([64]u8, @splat(0x42)),
+        &out,
+    );
+    try testing.expectError(error.RecordTooLarge, limited_rx.decrypt(oversized));
+}
+
+// RFC 8449 §4 — cloning a live epoch preserves its negotiated record limit.
+test "record_size_limit: clone preserves the inner plaintext limit" {
+    var layer: RecordLayer = try .initLimited(.{ .aes_128_gcm_sha256 = .zero }, .zero, 512);
+    defer layer.deinit();
+    var copy = try layer.clone();
+    defer copy.deinit();
+    try testing.expectEqual(@as(u16, 512), copy.inner_limit);
 }
 
 // RFC 8446 §5.2 — TLSInnerPlaintext length is the application fragment plus

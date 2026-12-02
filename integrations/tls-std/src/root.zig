@@ -674,6 +674,13 @@ pub const ServerEngine = union(enum) {
         }
     }
 
+    pub fn maxOutboundPlaintext(self: *const ServerEngine) usize {
+        return switch (self.*) {
+            .handshaking => |hs| hs.maxOutboundPlaintext(),
+            .established => |c| c.session.maxOutboundPlaintext(),
+        };
+    }
+
     pub fn sendApplicationData(
         self: *ServerEngine,
         plaintext: []const u8,
@@ -1474,10 +1481,9 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             return io_w.consume(total);
         }
 
-        /// Send one plaintext chunk (must be <= max_plaintext_len) as one
-        /// TLS record. RFC 8446 §5.2.
+        /// Send one plaintext chunk within the negotiated RFC 8449 TX limit.
         fn sendPlaintext(s: *Self, plaintext: []const u8) WriterError!void {
-            assert(plaintext.len <= frame.max_plaintext_len);
+            assert(plaintext.len <= s.hs.maxOutboundPlaintext());
             s.flushRequestedKeyUpdateLocked() catch |err| return s.failWrite(err);
             const record = s.hs.sendApplicationData(
                 plaintext,
@@ -1490,7 +1496,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         fn sendPlaintextChunked(s: *Self, plaintext: []const u8) WriterError!void {
             var rest = plaintext;
             while (rest.len > 0) {
-                const chunk_len = @min(rest.len, frame.max_plaintext_len);
+                const chunk_len = @min(rest.len, s.hs.maxOutboundPlaintext());
                 try sendPlaintext(s, rest[0..chunk_len]);
                 rest = rest[chunk_len..];
             }

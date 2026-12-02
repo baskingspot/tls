@@ -273,7 +273,8 @@ pub const HybridPolicy = capabilities.HybridPolicy;
 
 // ast-grep-ignore: public-struct-field-default -- options bag: call sites override one knob
 pub const Config = struct {
-    pub const ValidationError = HybridPolicyError || error{MissingP384KeyPair};
+    pub const ValidationError = HybridPolicyError ||
+        error{ MissingP384KeyPair, RecordSizeLimitTooSmall };
 
     /// Fresh ephemeral shares for ClientHello and any hybrid retry.
     keypairs: KeyPairs,
@@ -287,6 +288,8 @@ pub const Config = struct {
     insecure_no_chain_anchor: bool = false,
     /// Caller-owned ALPN names, retained through a possible retry.
     alpn_protocols: AlpnProtocols = &.{},
+    /// RFC 8449 §4 — offer the largest TLSInnerPlaintext this client can receive.
+    record_size_limit: ?u16 = null,
     hybrid: HybridPolicy = .empty,
     /// Caller-owned storage for handshake messages spanning records.
     reassembly: ?[]u8 = null,
@@ -300,6 +303,9 @@ pub const Config = struct {
     traffic_secrets: ?*traffic_secrets.TrafficSecrets = null,
 
     pub fn validate(self: *const Config) ValidationError!void {
+        if (self.record_size_limit) |limit| {
+            if (limit < 64) return error.RecordSizeLimitTooSmall;
+        }
         try validateHybridPolicy(self.hybrid, &self.keypairs);
     }
 };
@@ -376,6 +382,7 @@ pub fn init(config: Config) ClientHandshake {
     var core: Core = .init(&.{}, policy);
     core.keypairs = config.keypairs;
     core.alpn = config.alpn_protocols;
+    core.record_size_limit = config.record_size_limit;
     core.hybrid = config.hybrid;
     core.credentials = config.credentials;
     core.allowed_extensions = config.extra_extensions;
@@ -820,6 +827,12 @@ pub const SendError = RecordLayer.EncryptError || error{
     PendingKeyUpdateResponse,
     UnexpectedMessage,
 };
+
+/// RFC 8449 §4 — largest application fragment the current TX epoch accepts.
+pub fn maxOutboundPlaintext(self: *const ClientHandshake) usize {
+    assert(self.isConnected());
+    return @min(frame.max_plaintext_len, @as(usize, self.tx.inner_limit - 1));
+}
 
 pub fn sendApplicationData(
     self: *ClientHandshake,

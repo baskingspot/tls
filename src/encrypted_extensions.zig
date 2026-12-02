@@ -6,10 +6,12 @@ const mem = std.mem;
 const testing = std.testing;
 
 const extension_type = @import("extension_type.zig");
+const frame = @import("frame.zig");
 const fuzz_compat = @import("fuzz_compat.zig");
 const ExtensionType = extension_type.ExtensionType;
 const OfferedExtensions = extension_type.OfferedExtensions;
 const handshake = @import("handshake.zig");
+const memx = @import("memx.zig");
 const wire = @import("wire.zig");
 
 /// Caller-offered extensions used by `parse` to validate EncryptedExtensions
@@ -50,11 +52,16 @@ pub const ParseError = error{
     MissingRequiredExtension,
     /// `Options.received` had no slot left.
     ExtensionSinkFull,
+    /// RFC 8449 §4 — TLS 1.3 accepts RecordSizeLimit in 64..2^14+1.
+    RecordSizeLimitTooSmall,
+    RecordSizeLimitTooLarge,
 };
 
 pub const Parsed = struct {
     /// These ALPN bytes borrow storage from the input message.
     alpn_protocol: ?[]const u8,
+    /// RFC 8449 §4 — the server's advertised TLSInnerPlaintext receive limit.
+    record_size_limit: ?u16,
     /// RFC 8446 §4.2.10 — true when the server included early_data in EE,
     /// signaling 0-RTT acceptance. The client uses this to decide whether
     /// to send EndOfEarlyData (§4.5).
@@ -68,20 +75,38 @@ pub const Parsed = struct {
     pub fn empty() Parsed {
         return .{
             .alpn_protocol = null,
+            .record_size_limit = null,
             .early_data_accepted = false,
             .extensions = &.{},
         };
     }
 };
 
-pub const EncodeError = error{ BufferTooShort, EmptyAlpnProtocol, AlpnProtocolTooLong };
+pub const EncodeError = error{
+    BufferTooShort,
+    EmptyAlpnProtocol,
+    AlpnProtocolTooLong,
+    RecordSizeLimitTooSmall,
+    RecordSizeLimitTooLarge,
+};
+
+fn validateRecordSizeLimit(limit: ?u16) EncodeError!void {
+    const value = limit orelse return;
+    if (value < 64) return error.RecordSizeLimitTooSmall;
+    if (value > frame.max_plaintext_len + 1) return error.RecordSizeLimitTooLarge;
+}
 
 /// RFC 8446 §4.3.1, §4.2.10 — `early_data_accepted` emits the empty
 /// early_data extension when the server accepted 0-RTT.
-pub fn encodedLen(alpn_protocol: ?[]const u8, early_data_accepted: bool) usize {
+pub fn encodedLen(
+    alpn_protocol: ?[]const u8,
+    early_data_accepted: bool,
+    record_size_limit: ?u16,
+) usize {
     const alpn_len: usize = if (alpn_protocol) |p| 4 + 2 + 1 + p.len else 0;
     const early_len: usize = if (early_data_accepted) 4 else 0;
-    return 4 + 2 + alpn_len + early_len;
+    const limit_len: usize = if (record_size_limit != null) 6 else 0;
+    return 4 + 2 + alpn_len + early_len + limit_len;
 }
 
 /// Encode EncryptedExtensions. The engine emits ALPN and early_data itself;
@@ -91,12 +116,14 @@ pub fn encode(
     out: []u8,
     alpn_protocol: ?[]const u8,
     early_data_accepted: bool,
+    record_size_limit: ?u16,
 ) EncodeError![]const u8 {
     if (alpn_protocol) |p| {
         if (p.len == 0) return error.EmptyAlpnProtocol;
         if (p.len > 255) return error.AlpnProtocolTooLong;
     }
-    const len = encodedLen(alpn_protocol, early_data_accepted);
+    try validateRecordSizeLimit(record_size_limit);
+    const len = encodedLen(alpn_protocol, early_data_accepted, record_size_limit);
     if (out.len < len) return error.BufferTooShort;
 
     var w: wire.Writer = .init(out);
@@ -115,7 +142,15 @@ pub fn encode(
         w.appendAssumeCapacity(ExtensionType, .early_data);
         w.appendAssumeCapacity(u16, 0);
     }
+    writeRecordSizeLimit(&w, record_size_limit);
     return w.buffered();
+}
+
+fn writeRecordSizeLimit(w: *wire.Writer, record_size_limit: ?u16) void {
+    const limit = record_size_limit orelse return;
+    w.appendAssumeCapacity(ExtensionType, .record_size_limit);
+    w.appendAssumeCapacity(u16, 2);
+    w.appendAssumeCapacity(u16, limit);
 }
 
 /// Encode EncryptedExtensions with caller-supplied extensions appended after
@@ -125,20 +160,23 @@ pub fn encodeWithExtensions(
     out: []u8,
     alpn_protocol: ?[]const u8,
     early_data_accepted: bool,
+    record_size_limit: ?u16,
     extras: []const extension_type.ExtraExtension,
 ) (EncodeError || extension_type.ExtraExtensionError)![]const u8 {
     if (alpn_protocol) |p| {
         if (p.len == 0) return error.EmptyAlpnProtocol;
         if (p.len > 255) return error.AlpnProtocolTooLong;
     }
+    try validateRecordSizeLimit(record_size_limit);
     for (extras) |extra| {
         if (extra.data.len > std.math.maxInt(u16)) return error.ExtensionTooLong;
-        // alpn and early_data are the two the engine writes in this message.
+        // The engine owns every built-in type, whether this message emits it.
         if (extra.extension_type == @backingInt(ExtensionType.alpn) or
-            extra.extension_type == @backingInt(ExtensionType.early_data))
+            extra.extension_type == @backingInt(ExtensionType.early_data) or
+            extra.extension_type == @backingInt(ExtensionType.record_size_limit))
             return error.ReservedExtension;
     }
-    const base = encodedLen(alpn_protocol, early_data_accepted);
+    const base = encodedLen(alpn_protocol, early_data_accepted, record_size_limit);
     const extra_len = try extension_type.extraExtensionsLen(extras);
     const len = base + extra_len;
     if (out.len < len) return error.BufferTooShort;
@@ -158,6 +196,7 @@ pub fn encodeWithExtensions(
         w.appendAssumeCapacity(ExtensionType, .early_data);
         w.appendAssumeCapacity(u16, 0);
     }
+    writeRecordSizeLimit(&w, record_size_limit);
     for (extras) |extra| {
         w.appendAssumeCapacity(u16, extra.extension_type);
         w.appendAssumeCapacity(u16, @intCast(extra.data.len));
@@ -229,6 +268,11 @@ pub fn parse(msg: []const u8, offered_alpn: []const []const u8, opts: Options) P
                 if (!opts.offered_extensions.contains(.record_size_limit))
                     return error.UnsupportedExtension;
                 if (ext.len != 2) return error.InvalidExtensionLength;
+                const limit = memx.readInt(u16, ext[0..2]);
+                if (limit < 64) return error.RecordSizeLimitTooSmall;
+                if (limit > frame.max_plaintext_len + 1)
+                    return error.RecordSizeLimitTooLarge;
+                result.record_size_limit = limit;
             },
             // RFC 8446 §4.2.10 — early_data in EncryptedExtensions signals the
             // server accepts 0-RTT. Empty ext_data. Only valid when the client
@@ -311,14 +355,14 @@ fn parseAlpn(ext: []const u8, offered: []const []const u8) ParseError![]const u8
 
 test "encode: empty EncryptedExtensions" {
     var out: [32]u8 = undefined;
-    const msg = try encode(&out, null, false);
+    const msg = try encode(&out, null, false, null);
     try testing.expectEqualSlices(u8, &.{ 0x08, 0x00, 0x00, 0x02, 0x00, 0x00 }, msg);
     _ = try parse(msg, &.{}, .{});
 }
 
 test "encode: ALPN EncryptedExtensions" {
     var out: [32]u8 = undefined;
-    const msg = try encode(&out, "h2", false);
+    const msg = try encode(&out, "h2", false, null);
     const result = try parse(msg, &.{ "h2", "http/1.1" }, .{});
     try testing.expectEqualStrings("h2", result.alpn_protocol.?);
 }
@@ -327,7 +371,7 @@ test "encode: ALPN EncryptedExtensions" {
 // accepting 0-RTT; the client reads early_data_accepted from the parsed EE.
 test "encode: early_data accepted in EncryptedExtensions" {
     var out: [32]u8 = undefined;
-    const msg = try encode(&out, null, true);
+    const msg = try encode(&out, null, true, null);
     // type(1) + length(3) + extensions_len(2) + early_data ext(4) = 10
     try testing.expectEqualSlices(u8, &.{
         0x08, 0x00, 0x00, 0x06, 0x00, 0x04, 0x00, 0x2a, 0x00, 0x00,
@@ -339,7 +383,7 @@ test "encode: early_data accepted in EncryptedExtensions" {
 // RFC 8446 §4.2.10 — early_data NOT included when the server declines 0-RTT.
 test "encode: early_data omitted when not accepted" {
     var out: [32]u8 = undefined;
-    const msg = try encode(&out, null, false);
+    const msg = try encode(&out, null, false, null);
     const result = try parse(msg, &.{}, .{ .offered_extensions = .initOne(.early_data) });
     try testing.expect(!result.early_data_accepted);
 }
@@ -518,7 +562,47 @@ test "parse: accepts offered record_size_limit in EncryptedExtensions" {
         0x00, 0x06, 0x00, 0x1c,
         0x00, 0x02, 0x04, 0x00,
     };
-    _ = try parse(&msg, &.{}, .{ .offered_extensions = .initOne(.record_size_limit) });
+    const parsed = try parse(&msg, &.{}, .{
+        .offered_extensions = .initOne(.record_size_limit),
+    });
+    try testing.expectEqual(@as(?u16, 1024), parsed.record_size_limit);
+}
+
+// RFC 8449 §4 — EncryptedExtensions encoding carries the server's exact limit
+// and parse enforces the TLS 1.3 range at both boundaries.
+test "record_size_limit: encode and TLS 1.3 value boundaries" {
+    var out: [32]u8 = undefined;
+    const msg = try encode(&out, null, false, 8165);
+    try testing.expectEqualSlices(u8, &.{
+        0x08, 0x00, 0x00, 0x08,
+        0x00, 0x06, 0x00, 0x1c,
+        0x00, 0x02, 0x1f, 0xe5,
+    }, msg);
+    const parsed = try parse(msg, &.{}, .{
+        .offered_extensions = .initOne(.record_size_limit),
+    });
+    try testing.expectEqual(@as(?u16, 8165), parsed.record_size_limit);
+    try testing.expectError(error.RecordSizeLimitTooSmall, encode(&out, null, false, 63));
+    try testing.expectError(error.RecordSizeLimitTooLarge, encode(&out, null, false, 16386));
+
+    for ([_]u16{ 0, 63 }) |limit| {
+        const invalid = [_]u8{
+            0x08, 0x00, 0x00,                  0x08,
+            0x00, 0x06, 0x00,                  0x1c,
+            0x00, 0x02, @truncate(limit >> 8), @truncate(limit),
+        };
+        try testing.expectError(error.RecordSizeLimitTooSmall, parse(&invalid, &.{}, .{
+            .offered_extensions = .initOne(.record_size_limit),
+        }));
+    }
+    const too_large = [_]u8{
+        0x08, 0x00, 0x00, 0x08,
+        0x00, 0x06, 0x00, 0x1c,
+        0x00, 0x02, 0x40, 0x02,
+    };
+    try testing.expectError(error.RecordSizeLimitTooLarge, parse(&too_large, &.{}, .{
+        .offered_extensions = .initOne(.record_size_limit),
+    }));
 }
 
 // RFC 8449 §4 — record_size_limit extension_data is exactly two bytes.
@@ -629,7 +713,7 @@ test "extras: round-trip through encode and parse" {
     const extras = [_]extension_type.ExtraExtension{
         .{ .extension_type = 0x0039, .data = &.{ 0x01, 0x02, 0x03 } },
     };
-    const msg = try encodeWithExtensions(&buf, "h2", false, extras[0..]);
+    const msg = try encodeWithExtensions(&buf, "h2", false, null, extras[0..]);
 
     var slots: [4]extension_type.ExtraExtension = undefined;
     var sink: ExtensionSink = .init(&slots);
@@ -648,7 +732,7 @@ test "extras: round-trip through encode and parse" {
 
 test "extras: a required extension that is absent names itself" {
     var buf: [64]u8 = undefined;
-    const msg = try encode(&buf, null, false);
+    const msg = try encode(&buf, null, false, null);
     var missing: u16 = 0;
     try testing.expectError(error.MissingRequiredExtension, parse(msg, &.{}, .{
         .required_extensions = &.{0x0039},
@@ -662,17 +746,23 @@ test "extras: an unlisted unknown type is still unsupported" {
     const extras = [_]extension_type.ExtraExtension{
         .{ .extension_type = 0x1234, .data = &.{} },
     };
-    const msg = try encodeWithExtensions(&buf, null, false, extras[0..]);
+    const msg = try encodeWithExtensions(&buf, null, false, null, extras[0..]);
     try testing.expectError(error.UnsupportedExtension, parse(msg, &.{}, .{}));
 }
 
 test "extras: the encoder refuses a type it writes itself" {
     var buf: [64]u8 = undefined;
-    const extras = [_]extension_type.ExtraExtension{
-        .{ .extension_type = @backingInt(ExtensionType.alpn), .data = &.{} },
+    const reserved = [_]u16{
+        @backingInt(ExtensionType.alpn),
+        @backingInt(ExtensionType.record_size_limit),
     };
-    try testing.expectError(
-        error.ReservedExtension,
-        encodeWithExtensions(&buf, null, false, extras[0..]),
-    );
+    for (reserved) |extension| {
+        const extras = [_]extension_type.ExtraExtension{
+            .{ .extension_type = extension, .data = &.{} },
+        };
+        try testing.expectError(
+            error.ReservedExtension,
+            encodeWithExtensions(&buf, null, false, null, extras[0..]),
+        );
+    }
 }

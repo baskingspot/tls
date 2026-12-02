@@ -26,6 +26,7 @@ const stdx = @import("stdx");
 const buffer = stdx.buffer;
 const PendingWrite = @import("pending_write.zig").PendingWrite;
 const RecordLayer = @import("RecordLayer.zig");
+const frame = @import("frame.zig");
 const Suite = @import("suite_state.zig").Suite;
 
 // Private on purpose: a pub self-alias is a self-referential declaration, and
@@ -129,6 +130,16 @@ pub fn handle(self: *EstablishedSession, record: []u8, out: []u8) HandleError!Ev
 /// response — the caller serializes it against its own TX.
 pub fn receive(self: *EstablishedSession, record: []u8) ReceiveError!ReceiveEvent {
     return handshake.serverReceiveRecord(self, record);
+}
+
+/// RFC 8449 §4 — largest application fragment the current TX epoch accepts.
+pub fn maxOutboundPlaintext(self: *const EstablishedSession) usize {
+    return @min(frame.max_plaintext_len, @as(usize, self.tx.inner_limit - 1));
+}
+
+/// RFC 8449 §4 — largest application fragment the current RX epoch accepts.
+pub fn maxInboundPlaintext(self: *const EstablishedSession) usize {
+    return @min(frame.max_plaintext_len, @as(usize, self.rx.inner_limit - 1));
 }
 
 /// Serialize and encrypt one application-data record under the current TX
