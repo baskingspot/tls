@@ -78,21 +78,33 @@ pub const Storage = buffer.Array(u8, ch_reassembly_buffer_size);
 const FinishedFragmentBuffer = buffer.Array(u8, frame.max_plaintext_len);
 const KeyUpdateFragmentBuffer = buffer.Array(u8, handshake.key_update_total_len);
 
+pub const ServerNameCredential = struct {
+    server_name: []const u8,
+    credentials: Credentials,
+};
+
+/// Exact RFC 6066 HostName matches use server preference order. The fallback
+/// also serves clients that omit SNI; null leaves certificate authentication
+/// unavailable unless the handshake selects a PSK.
+pub const ServerNameCredentials = struct {
+    entries: []const ServerNameCredential,
+    fallback: ?Credentials = null,
+};
+
 /// Server credentials are configuration, not mutable handshake state. Candidate
-/// order is server preference; the core intersects each chain with the offer.
+/// order is server preference; the core intersects each retained scheme bitset
+/// with the offer without parsing certificate DER.
 pub const ConfiguredCredentials = union(enum) {
     none,
     single: Credentials,
     candidates: []const Credentials,
+    by_server_name: ServerNameCredentials,
 
     pub fn validate(self: *const ConfiguredCredentials) CredentialError!void {
         switch (self.*) {
-            .none => {},
-            .single => |credentials| _ = try credentials.chain.requiredSignatureSchemes(),
+            .none, .single, .by_server_name => {},
             .candidates => |candidates| {
                 if (candidates.len == 0) return error.EmptyCertificateChain;
-                for (candidates) |credentials|
-                    _ = try credentials.chain.requiredSignatureSchemes();
             },
         }
     }
@@ -300,6 +312,18 @@ pub fn hasPendingKeyUpdateResponse(self: *const ServerHandshake) bool {
 
 pub fn needsServerFlight(self: *const ServerHandshake) bool {
     return self.lifecycle == .active and self.core.state() == .wait_flight;
+}
+
+/// Select a pre-validated generation after inspecting clientServerName(). The
+/// handshake stays pinned; only its borrowed credential configuration changes.
+pub fn setServerCredentials(
+    self: *ServerHandshake,
+    credentials: ConfiguredCredentials,
+) CredentialError!void {
+    assert(self.needsServerFlight());
+    assert(!self.pending_write.isPending());
+    try credentials.validate();
+    self.server_credentials = credentials;
 }
 
 pub fn lastPeerAlert(self: *const ServerHandshake) ?alert.Alert {
@@ -670,7 +694,19 @@ fn configuredCredentials(
         .none => null,
         .single => |credentials| credentials,
         .candidates => |candidates| try self.core.selectCredentials(candidates),
+        .by_server_name => |selection| self.credentialsForServerName(selection),
     };
+}
+
+fn credentialsForServerName(
+    self: *const ServerHandshake,
+    selection: ServerNameCredentials,
+) ?Credentials {
+    const server_name = self.clientServerName() orelse return selection.fallback;
+    for (selection.entries) |entry| {
+        if (mem.eql(u8, server_name, entry.server_name)) return entry.credentials;
+    }
+    return selection.fallback;
 }
 
 pub fn sendServerFlight(self: *ServerHandshake, out: []u8) FlightError!?[]const u8 {

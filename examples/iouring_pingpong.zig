@@ -79,10 +79,7 @@ fn serverRun(ctx: *ServerCtx) !void {
     var hs: tls.ServerHandshake = .init(
         .{
             .alpn_protocols = &.{alpn},
-            .credentials = .{ .single = .{
-                .chain = .init(&.{cert_der}),
-                .signer = signer.signer(),
-            } },
+            .credentials = .{ .single = try .init(.init(&.{cert_der}), signer.signer()) },
         },
         .{
             .keypairs = try .init(ctx.keypair),

@@ -33,10 +33,10 @@ fn expectEd25519Handshake(loader: Loader) !void {
     defer signer.deinit();
     try signer.pairsWith(&fixtures.ed25519_cert_der);
     var server: tls.ServerHandshake = .init(.{
-        .credentials = .{ .single = .{
-            .chain = .init(&.{&fixtures.ed25519_cert_der}),
-            .signer = signer.signer(),
-        } },
+        .credentials = .{ .single = try .init(
+            .init(&.{&fixtures.ed25519_cert_der}),
+            signer.signer(),
+        ) },
     }, .{
         .keypairs = try .init(server_keypair),
         .random = .zero,

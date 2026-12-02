@@ -469,10 +469,7 @@ test "capi: full client handshake through the C ABI" {
 
     // Server setup (native Zig)
     var server: ServerHandshake = .init(
-        .{ .credentials = .{ .single = .{
-            .chain = .init(&.{cert_der}),
-            .signer = signer_api,
-        } } },
+        .{ .credentials = .{ .single = try .init(.init(&.{cert_der}), signer_api) } },
         .{
             .keypairs = try .init(server_keypair),
             .random = server_random,
@@ -678,10 +675,10 @@ fn connectClientAndServerForTest(
             .random = .{ .data = @splat(0x37) },
         },
     );
-    server.server_credentials = .{ .single = .{
-        .chain = .init(&.{&fixtures.server_ecdsa_cert_der}),
-        .signer = signer.signer(),
-    } };
+    server.server_credentials = .{ .single = try .init(
+        .init(&.{&fixtures.server_ecdsa_cert_der}),
+        signer.signer(),
+    ) };
 
     var client_out: [frame.max_wire_record_len]u8 = undefined;
     var client_written: usize = 0;
@@ -909,10 +906,7 @@ fn expectCapiClientConnects(client_storage: anytype) !void {
         },
     );
     defer server.deinit();
-    server.server_credentials = .{ .single = .{
-        .chain = .init(&.{cert_der}),
-        .signer = signer.signer(),
-    } };
+    server.server_credentials = .{ .single = try .init(.init(&.{cert_der}), signer.signer()) };
 
     var server_out: ServerHandshake.OutBuffer = .empty;
     var flight: ServerHandshake.FlightBuffer = .empty;

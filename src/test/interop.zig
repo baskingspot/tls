@@ -458,10 +458,10 @@ test "tls-to-tls TCP KeyUpdate round trip with ChaCha20-Poly1305" {
             var hs: tls.ServerHandshake = .init(
                 .{
                     .supported_suites = &suites,
-                    .credentials = .{ .single = .{
-                        .chain = .init(&.{server_cert_der}),
-                        .signer = signer.signer(),
-                    } },
+                    .credentials = .{ .single = try .init(
+                        .init(&.{server_cert_der}),
+                        signer.signer(),
+                    ) },
                 },
                 .{
                     .keypairs = try .init(c.server_keypair),
@@ -1593,10 +1593,7 @@ fn serve(
     var server_config: tls.ServerHandshake.ServerConfig = .{
         .supported_suites = &supported,
         .alpn_protocols = &.{alpn_protocol},
-        .credentials = .{ .single = .{
-            .chain = .init(&.{certificate_der}),
-            .signer = signer.signer(),
-        } },
+        .credentials = .{ .single = try .init(.init(&.{certificate_der}), signer.signer()) },
     };
     server_config.psk_lookup = if (ticket_phase == .reuse) .{
         .context = ticket_state.?,
@@ -1788,10 +1785,7 @@ fn serveClientAuth(stream: Stream) !void {
             .alpn_protocols = &.{alpn_protocol},
             .client_auth = .required,
             .insecure_no_client_chain_anchor = true,
-            .credentials = .{ .single = .{
-                .chain = .init(&.{server_cert_der}),
-                .signer = signer.signer(),
-            } },
+            .credentials = .{ .single = try .init(.init(&.{server_cert_der}), signer.signer()) },
         },
         .{
             .keypairs = try .init(server_keypair),
@@ -1964,10 +1958,7 @@ fn clientInteropWithCreds(stream: Stream) !void {
         .random = random,
         .insecure_no_chain_anchor = true,
         .alpn_protocols = &.{alpn_protocol},
-        .credentials = .{
-            .chain = .init(&.{server_cert_der}),
-            .signer = client_signer.signer(),
-        },
+        .credentials = try .init(.init(&.{server_cert_der}), client_signer.signer()),
     });
     defer hs.deinit();
 

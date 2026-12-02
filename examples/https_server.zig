@@ -66,10 +66,7 @@ pub fn main(init: std.process.Init) !void {
     var hs: tls.ServerHandshake = .init(
         .{
             .alpn_protocols = &.{"http/1.1"},
-            .credentials = .{ .single = .{
-                .chain = .init(&.{cert_der}),
-                .signer = signer.signer(),
-            } },
+            .credentials = .{ .single = try .init(.init(&.{cert_der}), signer.signer()) },
         },
         .{
             .keypairs = try .init(server_keypair),

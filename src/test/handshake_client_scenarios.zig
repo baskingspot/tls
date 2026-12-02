@@ -582,10 +582,10 @@ test "handleRecord: client Finished failure rolls back the whole server flight" 
     var signer: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer signer.deinit();
     var server: tls.ServerHandshake = .init(.{
-        .credentials = .{ .single = .{
-            .chain = .init(&.{&fixtures.server_ecdsa_cert_der}),
-            .signer = signer.signer(),
-        } },
+        .credentials = .{ .single = try .init(
+            .init(&.{&fixtures.server_ecdsa_cert_der}),
+            signer.signer(),
+        ) },
     }, .{
         .keypairs = try .init(.generate()),
         .random = .zero,

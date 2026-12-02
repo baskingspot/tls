@@ -80,6 +80,12 @@ pub const ClientCredentials = struct {
     signer: tls.signature.Signer,
 };
 
+fn coreClientCredentials(
+    credentials: ClientCredentials,
+) tls.ClientHandshake.ClientCredentials.InitError!tls.ClientHandshake.ClientCredentials {
+    return .init(.init(credentials.cert_chain), credentials.signer);
+}
+
 /// Trust anchors for verifying a client certificate chain. A server
 /// authenticating clients must decide where its anchors come from — there is
 /// deliberately no system-bundle mode here, because pinning your own CA is
@@ -1492,14 +1498,14 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
 
         // ── Init helpers ──────────────
 
-        fn serverConfig(options: Options, io: Io) tls.ServerHandshake.ServerConfig {
+        fn serverConfig(
+            options: Options,
+            io: Io,
+        ) tls.ServerHandshake.CredentialError!tls.ServerHandshake.ServerConfig {
             var server_policy: tls.ServerHandshake.ServerConfig = .{
                 .alpn_protocols = options.alpn,
                 .hybrid_groups = options.hybrid_groups,
-                .credentials = .{ .single = .{
-                    .chain = .init(options.cert_chain),
-                    .signer = options.signer,
-                } },
+                .credentials = .{ .single = try .init(.init(options.cert_chain), options.signer) },
             };
             switch (options.client_auth) {
                 .none => {},
@@ -1610,6 +1616,14 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                         };
                     }
 
+                    const client_credentials: ?tls.ClientHandshake.ClientCredentials =
+                        if (options.client_credentials) |creds|
+                            coreClientCredentials(creds) catch {
+                                s.abortBeforeInit(io, sock);
+                                return error.InvalidOptions;
+                            }
+                        else
+                            null;
                     const hs: tls.ClientHandshake = .init(.{
                         .keypairs = keypairs,
                         .host_name = options.host,
@@ -1617,10 +1631,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                         .random = random,
                         .alpn_protocols = options.alpn,
                         .hybrid = options.hybrid,
-                        .credentials = if (options.client_credentials) |creds| .{
-                            .chain = .init(creds.cert_chain),
-                            .signer = creds.signer,
-                        } else null,
+                        .credentials = client_credentials,
                     });
 
                     // In-place init before the next fallible step, so no
@@ -1706,8 +1717,12 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                         };
                     }
 
+                    const server_config = serverConfig(options, io) catch {
+                        s.abortBeforeInit(io, sock);
+                        return error.MissingCredentials;
+                    };
                     scratch.hs = .init(
-                        serverConfig(options, io),
+                        server_config,
                         .{
                             .keypairs = keypairs,
                             .random = random,

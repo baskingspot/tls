@@ -168,10 +168,7 @@ fn sendBenchServerFlight(
     out: []u8,
     signer: tls.signature.Signer,
 ) tls.ServerHandshake.FlightError![]const u8 {
-    server.server_credentials = .{ .single = .{
-        .chain = .init(&.{server_cert_der}),
-        .signer = signer,
-    } };
+    server.server_credentials = .{ .single = try .init(.init(&.{server_cert_der}), signer) };
     return (try server.sendServerFlight(out)).?;
 }
 

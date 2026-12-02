@@ -1,5 +1,6 @@
 //! Public API tests over a byte stream with deterministic fragmentation.
 const std = @import("std");
+const assert = std.debug.assert;
 const testing = std.testing;
 const Io = std.Io;
 const tls = @import("tls");
@@ -24,7 +25,8 @@ const Pair = struct {
     key: ?PrivateKey,
     record: [tls.RecordBuffer.min_storage]u8,
     out: [frame.max_wire_record_len]u8,
-    reassembly: [tls.ServerHandshake.ch_reassembly_buffer_size]u8,
+    scratch: Server.HandshakeScratch,
+    certificate: [cert.len]u8,
     client_record: [tls.RecordBuffer.min_storage]u8,
     client_out: [frame.max_wire_record_len]u8,
     client_reassembly: [tls.ClientHandshake.recommended_handshake_storage]u8,
@@ -34,6 +36,7 @@ const Pair = struct {
     fn init(self: *Pair, supported_suites: []const tls.CipherSuite) !void {
         self.key = try .fromP256Scalar(scalar);
         errdefer if (self.key) |*key| key.deinit();
+        @memcpy(&self.certificate, cert);
         try self.initClient();
         errdefer self.client.deinit();
         try self.initServer(.{
@@ -42,7 +45,6 @@ const Pair = struct {
         }, .{
             .keypairs = try .init(.generate()),
             .random = .init(@splat(0x72)),
-            .reassembly = &self.reassembly,
         });
     }
 
@@ -56,6 +58,7 @@ const Pair = struct {
         errdefer self.client.deinit();
         try self.server.init(
             options,
+            &self.scratch,
             config,
             .{ .record = &self.record, .out = &self.out },
         );
@@ -84,11 +87,17 @@ const Pair = struct {
         server_config: tls.ServerHandshake.ServerConfig,
         config: tls.ServerHandshake.Config,
     ) !void {
-        try self.server.init(&.{
-            .handshake = server_config,
-            .cert_chain = &.{cert},
-            .signer = self.key.?.signer(),
-        }, config, .{ .record = &self.record, .out = &self.out });
+        var listener_config = server_config;
+        listener_config.credentials = .{ .single = try .init(
+            .singleCert(&self.certificate),
+            self.key.?.signer(),
+        ) };
+        try self.server.init(
+            &.{ .handshake = listener_config },
+            &self.scratch,
+            config,
+            .{ .record = &self.record, .out = &self.out },
+        );
     }
 
     fn deinit(self: *Pair) void {
@@ -97,7 +106,8 @@ const Pair = struct {
         if (self.key) |*key| key.deinit();
         std.crypto.secureZero(u8, &self.record);
         std.crypto.secureZero(u8, &self.out);
-        std.crypto.secureZero(u8, &self.reassembly);
+        std.crypto.secureZero(u8, &self.scratch.reassembly);
+        std.crypto.secureZero(u8, &self.certificate);
         std.crypto.secureZero(u8, &self.client_record);
         std.crypto.secureZero(u8, &self.client_out);
         std.crypto.secureZero(u8, &self.client_reassembly);
@@ -193,6 +203,14 @@ const suites = [_]tls.CipherSuite{
     .chacha20_poly1305_sha256,
 };
 
+// A live connection owns only its compact session; handshake-sized storage is
+// pooled independently by concurrent handshakes rather than by live slots.
+test "server storage: established slots exclude handshake scratch" {
+    try testing.expect(@sizeOf(Server) < 4 * 1024);
+    try testing.expect(@sizeOf(Server) * 4 < @sizeOf(tls.ServerHandshake));
+    try testing.expect(@sizeOf(Server.HandshakeScratch) > @sizeOf(tls.ServerHandshake));
+}
+
 // RFC 8446 §4.1, §4.4.4, §5.1. ALPN follows RFC 7301 §3.2.
 test "handshake: one-byte reads and writes, each cipher suite, and coalesced application data" {
     for (suites) |suite| {
@@ -215,23 +233,20 @@ test "handshake: one-byte reads and writes, each cipher suite, and coalesced app
     }
 }
 
-// RFC 8446 §4.1, §4.4.4. Static listener policy never carries connection state.
-test "fixed slots: one listener config and disjoint connection state" {
+// RFC 8446 §4.1, §4.4.4. Static listener policy never carries connection state,
+// and two in-flight ClientHellos own independent engines and reassembly buffers.
+test "fixed slots: concurrent handshakes use independent scratches" {
     var key: PrivateKey = try .fromP256Scalar(scalar);
     defer key.deinit();
-    const options: Server.Options = .{
-        .handshake = .{
-            .supported_suites = &suites,
-            .alpn_protocols = &.{"h2"},
-        },
-        .cert_chain = &.{cert},
-        .signer = key.signer(),
-    };
+    const options: Server.Options = .{ .handshake = .{
+        .supported_suites = &suites,
+        .alpn_protocols = &.{"h2"},
+        .credentials = .{ .single = try .init(.singleCert(cert), key.signer()) },
+    } };
     var slow: Pair = undefined;
     try slow.initWithOptions(&options, .{
         .keypairs = try .init(.generate()),
         .random = .init(@splat(0x72)),
-        .reassembly = &slow.reassembly,
     });
     defer slow.deinit();
     slow.client_pending = try slow.client.start(&slow.client_out);
@@ -243,7 +258,6 @@ test "fixed slots: one listener config and disjoint connection state" {
     try ready.initWithOptions(&options, .{
         .keypairs = try .init(.generate()),
         .random = .init(@splat(0x73)),
-        .reassembly = &ready.reassembly,
     });
     defer ready.deinit();
     try ready.handshake(7, null);
@@ -251,6 +265,72 @@ test "fixed slots: one listener config and disjoint connection state" {
     try testing.expect(!slow.server.isConnected());
     try slow.finishHandshake(1, null);
     try testing.expect(slow.server.isConnected());
+}
+
+fn retireServerGeneration(pair: *Pair) void {
+    assert(pair.server.isConnected());
+    assert(pair.server.engine == .established);
+    pair.key.?.deinit();
+    pair.key = null;
+    std.crypto.secureZero(u8, &pair.certificate);
+}
+
+// RFC 8446 §4.4.3, §4.6.3, §7.2 — CertificateVerify and its DER are handshake-
+// only borrows. A retired generation cannot affect established traffic keys or
+// KeyUpdate, even while a replacement generation is still handshaking.
+test "credential rotation: retired generation survives traffic and KeyUpdate" {
+    var generation_a: Pair = undefined;
+    try generation_a.init(&suites);
+    defer generation_a.deinit();
+    try generation_a.handshake(7, null);
+
+    var generation_b: Pair = undefined;
+    try generation_b.init(&suites);
+    defer generation_b.deinit();
+    generation_b.client_pending = try generation_b.client.start(&generation_b.client_out);
+    try generation_b.input(generation_b.client_pending[0..1]);
+    generation_b.client_pending = generation_b.client_pending[1..];
+    try testing.expectEqual(.need_input, try generation_b.server.next());
+
+    retireServerGeneration(&generation_a);
+    for (generation_a.certificate) |byte| try testing.expectEqual(@as(u8, 0), byte);
+    try generation_a.clientRecord(try generation_a.client.sendApplicationData(
+        "retired inbound",
+        &generation_a.client_out,
+    ));
+    try testing.expectEqualStrings(
+        "retired inbound",
+        (try generation_a.server.next()).application_data,
+    );
+    generation_a.server.consumeApplication("retired inbound".len);
+    _ = try generation_a.server.write("retired outbound");
+    try generation_a.applicationOutput("retired outbound");
+
+    const request = try generation_a.client.sendKeyUpdate(
+        &generation_a.client_out,
+        .update_requested,
+    );
+    try generation_a.clientRecord(request);
+    try testing.expectEqual(.update_requested, (try generation_a.server.next()).key_update);
+    try testing.expectEqual(.need_output, try generation_a.server.next());
+    try generation_a.output(1);
+    const response = try generation_a.client.receiveRecord((try generation_a.client_rb.next()).?);
+    try testing.expectEqual(.update_not_requested, response.key_update);
+    _ = try generation_a.server.write("new TX epoch");
+    try generation_a.applicationOutput("new TX epoch");
+    try generation_a.clientRecord(try generation_a.client.sendApplicationData(
+        "new RX epoch",
+        &generation_a.client_out,
+    ));
+    try testing.expectEqualStrings(
+        "new RX epoch",
+        (try generation_a.server.next()).application_data,
+    );
+    generation_a.server.consumeApplication("new RX epoch".len);
+
+    try testing.expect(!generation_b.server.isConnected());
+    try generation_b.finishHandshake(1, null);
+    try testing.expect(generation_b.server.isConnected());
 }
 
 // RFC 8446 §4.2.10, §4.5. Early data remains distinct from authenticated data.
@@ -277,7 +357,6 @@ test "0-RTT: separate borrowed event and input backpressure before client Finish
     }, .{
         .keypairs = try .init(.generate()),
         .random = .zero,
-        .reassembly = &pair.reassembly,
     });
     var ticket: tls.ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, 1024);
     ticket.identity.appendSliceAssumeCapacity("early-ticket");
@@ -681,27 +760,30 @@ test "init: reject short buffers and absent credentials without resources" {
     var server: Server = undefined;
     var keys: tls.ServerHandshake.KeyPairs = try .init(.generate());
     defer keys.secureZero();
-    var options: Server.Options = .{
-        .cert_chain = &.{cert},
-        .signer = pair.key.?.signer(),
-    };
+    var options: Server.Options = .{ .handshake = .{
+        .credentials = .{ .single = try .init(.singleCert(cert), pair.key.?.signer()) },
+    } };
+    var scratch: Server.HandshakeScratch = .init;
     const config: tls.ServerHandshake.Config = .{
         .keypairs = keys,
         .random = .init(@splat(0x19)),
     };
     try testing.expectError(error.BufferTooSmall, server.init(
         &options,
+        &scratch,
         config,
         .{ .record = &.{}, .out = &pair.out },
     ));
     try testing.expectError(error.BufferTooSmall, server.init(
         &options,
+        &scratch,
         config,
         .{ .record = &pair.record, .out = &.{} },
     ));
-    options.cert_chain = &.{};
+    options.handshake.credentials = .none;
     try testing.expectError(error.MissingCredentials, server.init(
         &options,
+        &scratch,
         config,
         .{ .record = &pair.record, .out = &pair.out },
     ));
@@ -768,10 +850,10 @@ fn anchoredBundle(pem: []const u8, now_sec: i64) !Certificate.Bundle {
 }
 
 fn derSequence(out: []u8, parts: []const []const u8) ![]const u8 {
-    std.debug.assert(parts.len <= 3);
+    assert(parts.len <= 3);
     var length: usize = 0;
     for (parts) |part| length += part.len;
-    std.debug.assert(length <= std.math.maxInt(u16));
+    assert(length <= std.math.maxInt(u16));
     var writer: Io.Writer = .fixed(out);
     try writer.writeByte(0x30);
     if (length < 0x80) {
@@ -1031,7 +1113,7 @@ const Wire = struct {
     key: PrivateKey,
     record: [tls.RecordBuffer.min_storage]u8,
     out: [frame.max_wire_record_len]u8,
-    reassembly: [tls.ServerHandshake.ch_reassembly_buffer_size]u8,
+    scratch: Server.HandshakeScratch,
     client_record: [tls.RecordBuffer.min_storage]u8,
     client_out: [frame.max_wire_record_len]u8,
     client_reassembly: [tls.ClientHandshake.recommended_handshake_storage]u8,
@@ -1053,17 +1135,13 @@ const Wire = struct {
             .reassembly = &self.client_reassembly,
         }, .{ .record = &self.client_record, .out = &self.client_out });
         errdefer self.client.deinit();
-        try self.server.init(&.{
-            .handshake = .{
-                .supported_suites = &.{.aes_128_gcm_sha256},
-                .alpn_protocols = &.{"h2"},
-            },
-            .cert_chain = &.{cert},
-            .signer = self.key.signer(),
-        }, .{
+        try self.server.init(&.{ .handshake = .{
+            .supported_suites = &.{.aes_128_gcm_sha256},
+            .alpn_protocols = &.{"h2"},
+            .credentials = .{ .single = try .init(.singleCert(cert), self.key.signer()) },
+        } }, &self.scratch, .{
             .keypairs = try .init(.generate()),
             .random = .init(@splat(0x72)),
-            .reassembly = &self.reassembly,
         }, .{ .record = &self.record, .out = &self.out });
     }
 

@@ -205,10 +205,7 @@ fn runServer(context: *ServerContext) !void {
         .{
             .supported_suites = &supported_suites,
             .alpn_protocols = &.{"h2"},
-            .credentials = .{ .single = .{
-                .chain = .init(&.{cert_der}),
-                .signer = signer.signer(),
-            } },
+            .credentials = .{ .single = try .init(.init(&.{cert_der}), signer.signer()) },
         },
         .{
             .keypairs = try .init(context.keypair),

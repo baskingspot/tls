@@ -458,10 +458,7 @@ fn serverRun(
     var hs: tls.ServerHandshake = .init(
         .{
             .alpn_protocols = &.{alpn},
-            .credentials = .{ .single = .{
-                .chain = .init(certs),
-                .signer = private_key.signer(),
-            } },
+            .credentials = .{ .single = try .init(.init(certs), private_key.signer()) },
         },
         .{
             .keypairs = try .init(.generate()),

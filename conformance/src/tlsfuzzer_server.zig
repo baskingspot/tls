@@ -212,10 +212,7 @@ fn handleConnection(
                 .lookup = TicketState.lookup,
             },
             .early_data_skip_limit = ticket_state.skip_limit,
-            .credentials = .{ .single = .{
-                .chain = .init(&.{cert_der}),
-                .signer = signer.signer(),
-            } },
+            .credentials = .{ .single = try .init(.init(&.{cert_der}), signer.signer()) },
         },
         .{
             .keypairs = .initWithP256P384(.generate(), try .generate(), try .generate()),

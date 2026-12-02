@@ -33,17 +33,18 @@ const Context = struct {
         defer std.crypto.secureZero(u8, &record);
         var out: [tls.frame.max_wire_record_len]u8 = undefined;
         defer std.crypto.secureZero(u8, &out);
-        var reassembly: [tls.ServerHandshake.ch_reassembly_buffer_size]u8 = undefined;
-        defer std.crypto.secureZero(u8, &reassembly);
+        var scratch: Server.HandshakeScratch = .init;
+        defer std.crypto.secureZero(u8, &scratch.reassembly);
         var server: Server = undefined;
-        try server.init(&.{
-            .handshake = .{ .alpn_protocols = &.{"h2"} },
-            .cert_chain = &.{&fixtures.server_ecdsa_cert_der},
-            .signer = key.signer(),
-        }, .{
+        try server.init(&.{ .handshake = .{
+            .alpn_protocols = &.{"h2"},
+            .credentials = .{ .single = try .init(
+                .singleCert(&fixtures.server_ecdsa_cert_der),
+                key.signer(),
+            ) },
+        } }, &scratch, .{
             .keypairs = try .init(.generate()),
             .random = .init(@splat(0x87)),
-            .reassembly = &reassembly,
         }, .{ .record = &record, .out = &out });
         defer server.deinit();
         try echo(&server, socket.socket.handle, self.early, self.stop_after_handshake);

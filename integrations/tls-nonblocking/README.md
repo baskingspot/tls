@@ -98,7 +98,7 @@ The caller supplies these disjoint buffers:
 
 - `Buffers.record`: at least `tls.RecordBuffer.min_storage` bytes for input records and in-place decryption.
 - `Buffers.out`: at least `tls.frame.max_wire_record_len` bytes for one outbound record.
-- `ServerHandshake.Config.reassembly`: storage for fragmented ClientHello messages. The core's default capacity is `tls.ServerHandshake.ch_reassembly_buffer_size`.
+- `Server.HandshakeScratch`: one server handshake engine and its fragmented-ClientHello storage. Pool these by concurrent handshakes, not by live connections.
 - `ServerHandshake.Config.client_cert_buffer`: storage for an optional client certificate chain, when the client-auth policy requires it.
 - `ClientHandshake.Config.reassembly`: storage for fragmented server handshake messages. The core's default capacity is `tls.ClientHandshake.recommended_handshake_storage`.
 
@@ -109,26 +109,37 @@ const Slot = struct {
     server: transport.Server,
     record: [tls.RecordBuffer.min_storage]u8,
     out: [tls.frame.max_wire_record_len]u8,
-    reassembly: [tls.ServerHandshake.ch_reassembly_buffer_size]u8,
 };
+
+var scratch: transport.Server.HandshakeScratch = .init;
 ```
 
-A client slot replaces `Server` with `Client` and uses the client handshake
-reassembly capacity. `SocketClient` owns its record, output, and reassembly
-buffers. Its size therefore includes those buffers.
+The scratch is separate because `Server` extracts an `EstablishedSession` at
+`handshake_complete` and releases the handshake engine. A client slot replaces
+`Server` with `Client` and uses the client handshake reassembly capacity.
+`SocketClient` owns its record, output, and reassembly buffers. Its size therefore
+includes those buffers.
 
 Initialize `Server` in its final slot. Do not move or copy a live connection.
-Keep the credentials and all referenced configuration storage alive until `deinit()`.
 Supply fresh ephemeral keys and random bytes for each connection.
 
 Build `Options` once for the listener. Reuse it for every accepted connection.
 `Options` contains no keypairs, random values, or connection buffers.
 
-`Server.init()` accepts `Options`, `ServerHandshake.Config`, and `Buffers`.
-`Options.handshake` is the core's `ServerHandshake.ServerConfig`. It contains
-listener policy. `Options.cert_chain` and `Options.signer` supply the server
-credentials. `ServerHandshake.Config` supplies one connection's keypairs, random,
-and optional buffers. Initialization performs no handshake or transport I/O.
+`Server.init()` accepts `Options`, a `HandshakeScratch`,
+`ServerHandshake.Config`, and `Buffers`. `Options.handshake` is the core's
+`ServerHandshake.ServerConfig`. Construct its credentials once per rotation
+with `ServerHandshake.Credentials.init`, which validates the DER chain and
+retains its required-signature bitset. `ConfiguredCredentials.by_server_name`
+selects among those credentials by exact SNI HostName and has an optional
+fallback for absent or unmatched names.
+
+Credential DER and `PrivateKey` storage must remain alive until every handshake
+using that generation completes; established connections no longer reference
+them. Retained listener configuration such as ALPN remains alive until
+`deinit()`. `ServerHandshake.Config` supplies one connection's keypairs, random,
+and optional client-certificate storage. Initialization performs no handshake
+or transport I/O.
 
 `Server.deinit()` releases backend handles and erases inline secrets. Repeated calls
 are harmless. It does not erase borrowed buffers. Erase those buffers before reuse

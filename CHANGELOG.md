@@ -14,6 +14,11 @@ All notable changes to tls are recorded here. The format follows
 - `ServerHandshake.TicketParams.max_early_data_size` advertises an optional
   RFC 8446 §4.2.10 early-data limit in NewSessionTicket; its default remains
   disabled (#243).
+- `ServerHandshake.Credentials.init` validates a certificate chain once and
+  retains its required-signature bitset. `ConfiguredCredentials.by_server_name`
+  selects pre-validated credentials by SNI with a fallback, and
+  `setServerCredentials` supports imperative selection before the server flight
+  (#236).
 
 ### Fixed
 
@@ -39,6 +44,12 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `tls_nonblocking.Server.init` now takes a caller-owned
+  `Server.HandshakeScratch` and pre-validated `options.handshake.credentials`
+  instead of `Options.cert_chain` and `Options.signer`. At `handshake_complete`
+  the server releases the scratch and continues with `EstablishedSession`, so
+  retired credential DER and private keys can be destroyed while application
+  traffic and KeyUpdates continue (#236).
 - **Breaking:** `ServerHandshake.ServerConfig` now carries `credentials`,
   including single and candidate-chain configurations, and `Config` plus one
   post-placement `bindStorage` call replace the suite, ALPN, credential, and

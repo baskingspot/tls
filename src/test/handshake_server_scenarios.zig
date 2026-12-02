@@ -91,10 +91,7 @@ fn setScenarioCredentials(
     certs_der: []const []const u8,
     signer: signature.Signer,
 ) CredentialError!void {
-    server.server_credentials = .{ .single = .{
-        .chain = .init(certs_der),
-        .signer = signer,
-    } };
+    server.server_credentials = .{ .single = try .init(.init(certs_der), signer) };
     try server.server_credentials.validate();
 }
 
@@ -128,7 +125,7 @@ fn sendChainScenario(
     out: []u8,
 ) FlightError![]const u8 {
     _ = plaintext;
-    server.server_credentials = .{ .single = .{ .chain = chain, .signer = signer } };
+    server.server_credentials = .{ .single = try .init(chain, signer) };
     const record = (try server.sendServerFlight(out)).?;
     server.completeWrite();
     return record;
@@ -148,10 +145,10 @@ fn sendTestFlight(self: *ServerHandshake, out: []u8) ![]const u8 {
     var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     signer.nonce_mode = .deterministic;
-    self.server_credentials = .{ .single = .{
-        .chain = .init(&.{serverEcdsaCertDer()}),
-        .signer = signer.signer(),
-    } };
+    self.server_credentials = .{ .single = try .init(
+        .init(&.{serverEcdsaCertDer()}),
+        signer.signer(),
+    ) };
     const record = (try self.sendServerFlight(out)).?;
     self.completeWrite();
     return record;
@@ -2215,10 +2212,7 @@ test "handleRecord: bad client Finished rolls back the whole record" {
     var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var server: ServerHandshake = .init(.{
-        .credentials = .{ .single = .{
-            .chain = .init(&.{serverEcdsaCertDer()}),
-            .signer = signer.signer(),
-        } },
+        .credentials = .{ .single = try .init(.init(&.{serverEcdsaCertDer()}), signer.signer()) },
     }, .{
         .keypairs = try .init(.generate()),
         .random = .zero,
@@ -3359,10 +3353,7 @@ test "processClientFinished: required client auth verifies real client Certifica
     // server's leaf EKU/KU enforcement (leaf_usage=.client_auth) accepts it.
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
-    client.core.credentials = .{
-        .chain = .init(&.{clientEcdsaCertDer()}),
-        .signer = client_signer.signer(),
-    };
+    client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -3486,10 +3477,7 @@ test "processClientFinished: bad client Finished does not retain identity" {
     client.policy.insecure_no_chain_anchor = true;
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
-    client.core.credentials = .{
-        .chain = .init(&.{clientEcdsaCertDer()}),
-        .signer = client_signer.signer(),
-    };
+    client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -3564,10 +3552,7 @@ test "processClientFinished: client identity requires caller-owned storage" {
     client.policy.insecure_no_chain_anchor = true;
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
-    client.core.credentials = .{
-        .chain = .init(&.{clientEcdsaCertDer()}),
-        .signer = client_signer.signer(),
-    };
+    client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -3631,10 +3616,7 @@ test "processClientFinished: required client auth rejects forged CertificateVeri
     const wrong_scalar = @as([32]u8, @splat(0x42));
     var client_signer = try signature.PrivateKey.fromP256Scalar(&wrong_scalar);
     defer client_signer.deinit();
-    client.core.credentials = .{
-        .chain = .init(&.{clientEcdsaCertDer()}),
-        .signer = client_signer.signer(),
-    };
+    client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -3893,14 +3875,14 @@ test "sendServerFlight: two-chain server selects the chain the client can verify
     var ecdsa_key: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer ecdsa_key.deinit();
 
-    const rsa_cred: Credentials = .{
-        .chain = .{ .single = serverRsaPssCertDer() },
-        .signer = rsa_key.signer(),
-    };
-    const ecdsa_cred: Credentials = .{
-        .chain = .{ .single = serverEcdsaCertDer() },
-        .signer = ecdsa_key.signer(),
-    };
+    const rsa_cred: Credentials = try .init(
+        .{ .single = serverRsaPssCertDer() },
+        rsa_key.signer(),
+    );
+    const ecdsa_cred: Credentials = try .init(
+        .{ .single = serverEcdsaCertDer() },
+        ecdsa_key.signer(),
+    );
     const both_cv = [_]SignatureScheme{ .rsa_pss_rsae_sha256, .ecdsa_secp256r1_sha256 };
 
     // Case 1: server prefers RSA first, but client's signature_algorithms_cert
@@ -4193,34 +4175,137 @@ test "client rejects an excluded RSASSA-PSS-signed server certificate" {
     );
 }
 
-// Configuration-time validation: unreadable or empty certificate chains fail
-// when credentials are configured instead of surfacing as per-handshake
-// handshake_failure alerts.
-test "ConfiguredCredentials: unreadable or empty chain fails at configuration time" {
+fn unsupportedSignatureChainForTest(out: []u8) []const u8 {
+    const source = serverEcdsaCertDer();
+    assert(source.len <= out.len);
+    @memcpy(out[0..source.len], source);
+    // Both AlgorithmIdentifier fields become ECDSA-SHA224, which RFC 8446
+    // §4.2.3 does not assign a TLS 1.3 certificate signature scheme.
+    const ecdsa_sha256_oid = [_]u8{ 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02 };
+    var replacements: u8 = 0;
+    for (0..source.len - ecdsa_sha256_oid.len + 1) |index| {
+        if (!mem.eql(u8, out[index..][0..ecdsa_sha256_oid.len], &ecdsa_sha256_oid)) continue;
+        out[index + ecdsa_sha256_oid.len - 1] = 0x01;
+        replacements += 1;
+    }
+    assert(replacements == 2);
+    return out[0..source.len];
+}
+
+// RFC 8446 §4.2.3, §4.4.2.2 — malformed DER and unsupported chain signature
+// algorithms fail when a credential generation is constructed, not per accept.
+test "Credentials.init: invalid and unsupported chains fail at construction" {
+    try testing.expectEqual(2, @sizeOf(signature.OfferedCertificateSchemes));
     var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
+    try testing.expectError(
+        error.EmptyCertificateChain,
+        Credentials.init(.init(&.{}), signer.signer()),
+    );
+    try testing.expectError(
+        error.InvalidCertificate,
+        Credentials.init(.singleCert("not-a-der-cert"), signer.signer()),
+    );
+    var unsupported_buf: [2048]u8 = undefined;
+    const unsupported = unsupportedSignatureChainForTest(&unsupported_buf);
+    try testing.expectError(
+        error.UnsupportedCertificateSignatureAlgorithm,
+        Credentials.init(.singleCert(unsupported), signer.signer()),
+    );
+
     var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
     defer server.deinit();
+    try testing.expectError(error.EmptyCertificateChain, setScenarioCandidates(&server, &.{}));
+}
 
-    try testing.expectError(
-        error.EmptyCertificateChain,
-        setScenarioCredentials(&server, &.{}, signer.signer()),
+// RFC 8446 §4.2.3, §4.4.2.2 — the retained bitset is sufficient for repeated
+// accepts. Destroying the DER after construction makes any per-connection parse
+// fail this test, while Certificate encoding still copies the caller's bytes.
+test "Credentials: repeated accepts do not parse certificate DER" {
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
+    defer signer.deinit();
+    var der_buf: [2048]u8 = undefined;
+    const source = serverEcdsaCertDer();
+    @memcpy(der_buf[0..source.len], source);
+    const credentials: Credentials = try .init(
+        .singleCert(der_buf[0..source.len]),
+        signer.signer(),
     );
-    try testing.expectError(
-        error.InvalidCertificate,
-        setScenarioCredentials(&server, &.{"not-a-der-cert"}, signer.signer()),
+    const server_config: ServerConfig = .{ .credentials = .{ .single = credentials } };
+    var validation_keypairs: KeyPairs = try .init(.generate());
+    defer validation_keypairs.secureZero();
+    try server_config.validate(&validation_keypairs);
+    @memset(der_buf[0..source.len], 0);
+    try server_config.validate(&validation_keypairs);
+
+    for (0..2) |_| {
+        var server: ServerHandshake = .init(server_config, try testConfig(.generate()));
+        defer server.deinit();
+        var hello_out: [256]u8 = undefined;
+        _ = try acceptWithSignatureSchemesForTest(
+            &server,
+            &.{.ecdsa_secp256r1_sha256},
+            &hello_out,
+        );
+        var flight_out: [4096]u8 = undefined;
+        try testing.expect((try server.sendServerFlight(&flight_out)) != null);
+        server.completeWrite();
+    }
+}
+
+fn expectServerNameCredentialForTest(
+    configured: ConfiguredCredentials,
+    imperative: ?Credentials,
+    server_name: ?[]const u8,
+    expected_der: []const u8,
+) !void {
+    var server: ServerHandshake = .init(
+        .{ .credentials = if (imperative == null) configured else .none },
+        try testConfig(.generate()),
     );
-    try testing.expectError(
-        error.EmptyCertificateChain,
-        setScenarioCandidates(&server, &.{}),
-    );
-    try testing.expectError(
-        error.InvalidCertificate,
-        setScenarioCandidates(&server, &.{
-            .{ .chain = .{ .single = serverEcdsaCertDer() }, .signer = signer.signer() },
-            .{ .chain = .{ .single = "not-a-der-cert" }, .signer = signer.signer() },
-        }),
-    );
+    defer server.deinit();
+    const client_keypair: x25519.KeyPair = .generate();
+    var ch_buf: [512]u8 = undefined;
+    const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, server_name, &.{});
+    var record: [1024]u8 = undefined;
+    const header: frame.Header = .init(.handshake, @intCast(ch.len));
+    header.write(record[0..frame.header_len]);
+    @memcpy(record[frame.header_len..][0..ch.len], ch);
+    var hello_out: [256]u8 = undefined;
+    _ = try server.acceptClientHello(record[0 .. frame.header_len + ch.len], &hello_out);
+    if (imperative) |credentials| {
+        try testing.expectEqualStrings(server_name.?, server.clientServerName().?);
+        try server.setServerCredentials(.{ .single = credentials });
+    }
+    var flight_rx = try server.tx.clone();
+    defer flight_rx.deinit();
+    var flight_out: [4096]u8 = undefined;
+    const flight = (try server.sendServerFlight(&flight_out)).?;
+    var leaf_buf: [2048]u8 = undefined;
+    const leaf = try leafCertificateFromFlightForTest(flight, &flight_rx, &leaf_buf);
+    try testing.expectEqualSlices(u8, expected_der, leaf);
+}
+
+// RFC 6066 §3 — exact HostName selection happens after ClientHello and before
+// the server flight; absent and unmatched names both use the fallback.
+test "ConfiguredCredentials: SNI selects two credentials and a fallback" {
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
+    defer signer.deinit();
+    const credential_a: Credentials = try .init(.singleCert(serverEcdsaCertDer()), signer.signer());
+    const credential_b: Credentials = try .init(.singleCert(testCertDer()), signer.signer());
+    const entries = [_]ServerHandshake.ServerNameCredential{
+        .{ .server_name = "a.example", .credentials = credential_a },
+        .{ .server_name = "b.example", .credentials = credential_b },
+    };
+    const configured: ConfiguredCredentials = .{ .by_server_name = .{
+        .entries = &entries,
+        .fallback = credential_a,
+    } };
+    try expectServerNameCredentialForTest(configured, null, "a.example", serverEcdsaCertDer());
+    try expectServerNameCredentialForTest(configured, null, "b.example", testCertDer());
+    try expectServerNameCredentialForTest(configured, null, "other.example", serverEcdsaCertDer());
+    try expectServerNameCredentialForTest(configured, null, null, serverEcdsaCertDer());
+    try expectServerNameCredentialForTest(.none, credential_b, "b.example", testCertDer());
 }
 
 // RFC 8446 §4.4.3 — reproduce #208: an ECDSA credential must not answer an
@@ -6823,10 +6908,7 @@ test "client authentication policy declines PSK resumption" {
     client.policy.insecure_no_chain_anchor = true;
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
-    client.core.credentials = .{
-        .chain = .init(&.{clientEcdsaCertDer()}),
-        .signer = client_signer.signer(),
-    };
+    client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
     var ticket: ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, null);
     ticket.identity.appendSliceAssumeCapacity(identity);
     ticket.psk.appendSliceAssumeCapacity(&psk);
@@ -8446,10 +8528,7 @@ test "0-RTT: required client auth declines PSK, skips early data, completes 1-RT
     client.policy.insecure_no_chain_anchor = true;
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
-    client.core.credentials = .{
-        .chain = .init(&.{clientEcdsaCertDer()}),
-        .signer = client_signer.signer(),
-    };
+    client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
     var ticket: ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, 16384);
     ticket.identity.appendSliceAssumeCapacity(identity);
     ticket.psk.appendSliceAssumeCapacity(&psk);

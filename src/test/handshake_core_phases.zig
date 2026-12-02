@@ -72,10 +72,10 @@ fn clientAfterMessages(slots: []level.Output, wanted: u8) !Client {
     var private_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer private_key.deinit();
     var flight_buf: [2048]u8 = undefined;
-    const credentials: core.Credentials = .{
-        .chain = .{ .single = &fixtures.server_ecdsa_cert_der },
-        .signer = private_key.signer(),
-    };
+    const credentials: core.Credentials = try .init(
+        .{ .single = &fixtures.server_ecdsa_cert_der },
+        private_key.signer(),
+    );
     try server.sendFlight(credentials, null, &flight_buf);
     try client.provide(.plaintext, sh);
     while (client.next()) |_| {}
@@ -333,10 +333,11 @@ fn serverPair(
     var private_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer private_key.deinit();
     var flight_buf: [2048]u8 = undefined;
-    try server.sendFlight(.{
-        .chain = .{ .single = &fixtures.server_ecdsa_cert_der },
-        .signer = private_key.signer(),
-    }, null, &flight_buf);
+    try server.sendFlight(
+        try .init(.{ .single = &fixtures.server_ecdsa_cert_der }, private_key.signer()),
+        null,
+        &flight_buf,
+    );
     while (server.next()) |output| switch (output) {
         .message => |message| try client.provideHandshake(.handshake, message.bytes),
         else => {},
@@ -369,10 +370,10 @@ fn completeClientAuth(
     private_key: *signature.PrivateKey,
     start_index: u8,
 ) !void {
-    pair.client.credentials = .{
-        .chain = .{ .single = &fixtures.client_ecdsa_cert_der },
-        .signer = private_key.signer(),
-    };
+    pair.client.credentials = try .init(
+        .{ .single = &fixtures.client_ecdsa_cert_der },
+        private_key.signer(),
+    );
     var out: [4096]u8 = undefined;
     var messages: [3][]const u8 = undefined;
     const count = try collectClientFlight(&pair.client, &out, &messages);

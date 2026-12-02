@@ -239,10 +239,10 @@ fn runFullHandshake(comptime profile: Profile) !void {
     var signer = try goldenSigner();
     defer signer.deinit();
     var server: tls.ServerHandshake = .init(.{
-        .credentials = .{ .single = .{
-            .chain = .init(&.{fixtures.server_ecdsa_cert_der[0..]}),
-            .signer = signer.signer(),
-        } },
+        .credentials = .{ .single = try .init(
+            .init(&.{fixtures.server_ecdsa_cert_der[0..]}),
+            signer.signer(),
+        ) },
     }, try goldenServerConfig());
     defer server.deinit();
 

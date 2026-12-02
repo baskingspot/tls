@@ -89,10 +89,24 @@ fn copyHandshakeSecrets(suite: *const suite_state.Suite) ?HandshakeSecrets {
     };
 }
 
-/// What a role signs with when it authenticates.
+/// What a role signs with when it authenticates. Construction parses the chain
+/// once so accepting a connection only intersects the retained two-byte bitset.
 pub const Credentials = struct {
+    pub const InitError = certificate.ChainSignatureSchemesError;
+
     chain: CertificateChain,
     signer: signature.Signer,
+    required: signature.OfferedCertificateSchemes,
+
+    /// RFC 8446 §4.2.3, §4.4.2.2 — validate the configured chain at load or
+    /// rotation time rather than reparsing its DER for every connection.
+    pub fn init(chain: CertificateChain, signer: signature.Signer) InitError!Credentials {
+        return .{
+            .chain = chain,
+            .signer = signer,
+            .required = try chain.requiredSignatureSchemes(),
+        };
+    }
 };
 
 pub const HandshakeSecrets = struct {
@@ -3252,9 +3266,8 @@ pub const Server = struct {
         position: *u32,
     ) Error!void {
         const negotiation = self.phase.wait_flight;
-        const required = try creds.chain.requiredSignatureSchemes();
         if (!negotiation.offered_signature_schemes.contains(creds.signer.scheme) or
-            !negotiation.offered_cert_signature_schemes.containsAll(required))
+            !negotiation.offered_cert_signature_schemes.containsAll(creds.required))
             return error.NoCommonSignatureScheme;
         const cert = try creds.chain.encode(out[position.*..], &.{});
         try self.queue.push(.{ .message = .{ .level = .handshake, .bytes = cert } });
@@ -3526,13 +3539,14 @@ pub const Server = struct {
     pub fn selectCredentials(
         self: *const Server,
         candidates: []const Credentials,
-    ) (certificate.ChainSignatureSchemesError || error{NoCommonSignatureScheme})!Credentials {
+    ) error{ EmptyCertificateChain, NoCommonSignatureScheme }!Credentials {
         const negotiation = self.currentNegotiation() orelse return error.NoCommonSignatureScheme;
         if (candidates.len == 0) return error.EmptyCertificateChain;
         for (candidates) |candidate| {
-            const required = try candidate.chain.requiredSignatureSchemes();
             if (!negotiation.offered_signature_schemes.contains(candidate.signer.scheme)) continue;
-            if (!negotiation.offered_cert_signature_schemes.containsAll(required)) continue;
+            if (!negotiation.offered_cert_signature_schemes.containsAll(
+                candidate.required,
+            )) continue;
             return candidate;
         }
         return error.NoCommonSignatureScheme;
@@ -3968,10 +3982,7 @@ test "core client: unusable CertificateRequest offer gets handshake_failure" {
     var client = try clientWithCertificateRequestForTest(
         &slots,
         &.{.rsa_pss_rsae_sha256},
-        .{
-            .chain = .{ .single = &fixtures.client_ecdsa_cert_der },
-            .signer = key.signer(),
-        },
+        try .init(.{ .single = &fixtures.client_ecdsa_cert_der }, key.signer()),
     );
     defer client.deinit();
 
@@ -4000,10 +4011,7 @@ test "core client: mixed CertificateRequest offer selects the credential scheme"
     var client = try clientWithCertificateRequestForTest(
         &slots,
         &.{ .rsa_pss_rsae_sha256, .ecdsa_secp256r1_sha256 },
-        .{
-            .chain = .{ .single = &fixtures.client_ecdsa_cert_der },
-            .signer = key.signer(),
-        },
+        try .init(.{ .single = &fixtures.client_ecdsa_cert_der }, key.signer()),
     );
     defer client.deinit();
 
@@ -4384,7 +4392,7 @@ test "core: both roles derive the same secret, and neither is given one" {
 
     var flight_buf: [2048]u8 = undefined;
     try server.sendFlight(
-        .{ .chain = .{ .single = &fixtures.server_ecdsa_cert_der }, .signer = signer },
+        try .init(.{ .single = &fixtures.server_ecdsa_cert_der }, signer),
         null,
         &flight_buf,
     );
@@ -4867,14 +4875,14 @@ test "core server: signature_algorithms_cert excludes chain and selects matching
 
     var key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer key.deinit();
-    const ecdsa_cred: Credentials = .{
-        .chain = .{ .single = &fixtures.server_ecdsa_cert_der },
-        .signer = key.signer(),
-    };
-    const rsa_cert_cred: Credentials = .{
-        .chain = .{ .single = &fixtures.rsa_pss_cert_der },
-        .signer = key.signer(),
-    };
+    const ecdsa_cred: Credentials = try .init(
+        .{ .single = &fixtures.server_ecdsa_cert_der },
+        key.signer(),
+    );
+    const rsa_cert_cred: Credentials = try .init(
+        .{ .single = &fixtures.rsa_pss_cert_der },
+        key.signer(),
+    );
     var flight_buf: [2048]u8 = undefined;
     try testing.expectError(
         error.NoCommonSignatureScheme,
@@ -4917,10 +4925,10 @@ test "core server: signature_algorithms_cert excludes chain and selects matching
     );
     while (fb_server.next()) |_| {}
 
-    const ed25519_cert_cred: Credentials = .{
-        .chain = .{ .single = &fixtures.ed25519_cert_der },
-        .signer = key.signer(),
-    };
+    const ed25519_cert_cred: Credentials = try .init(
+        .{ .single = &fixtures.ed25519_cert_der },
+        key.signer(),
+    );
     try testing.expectError(
         error.NoCommonSignatureScheme,
         fb_server.sendFlight(ed25519_cert_cred, null, &flight_buf),
@@ -4929,19 +4937,10 @@ test "core server: signature_algorithms_cert excludes chain and selects matching
     const fb_picked = try fb_server.selectCredentials(&.{ ed25519_cert_cred, ecdsa_cred });
     try testing.expectEqualSlices(u8, &fixtures.server_ecdsa_cert_der, fb_picked.chain.single);
 
-    // An unreadable chain surfaces InvalidCertificate rather than a peer
-    // NoCommonSignatureScheme mismatch.
-    const bad_cred: Credentials = .{
-        .chain = .{ .single = "not-der" },
-        .signer = key.signer(),
-    };
+    // Invalid DER is rejected before a credential can reach connection accept.
     try testing.expectError(
         error.InvalidCertificate,
-        fb_server.sendFlight(bad_cred, null, &flight_buf),
-    );
-    try testing.expectError(
-        error.InvalidCertificate,
-        fb_server.selectCredentials(&.{bad_cred}),
+        Credentials.init(.{ .single = "not-der" }, key.signer()),
     );
 }
 
@@ -5105,7 +5104,7 @@ test "core server: unusable signature offer emits no authentication flight" {
     defer key.deinit();
     var flight_buf: [2048]u8 = undefined;
     try testing.expectError(error.NoCommonSignatureScheme, server.sendFlight(
-        .{ .chain = .{ .single = &fixtures.server_ecdsa_cert_der }, .signer = key.signer() },
+        try .init(.{ .single = &fixtures.server_ecdsa_cert_der }, key.signer()),
         null,
         &flight_buf,
     ));
@@ -5154,7 +5153,7 @@ test "core: client and server complete a handshake with each other" {
     try testing.expect(server.applicationSecrets() == null);
     var flight_buf: [2048]u8 = undefined;
     try server.sendFlight(
-        .{ .chain = .{ .single = &ecdsa_cert }, .signer = signer },
+        try .init(.{ .single = &ecdsa_cert }, signer),
         null,
         &flight_buf,
     );
@@ -5285,10 +5284,10 @@ test "core: both roles carry 0x0039 and agree on application secrets" {
 
     var key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer key.deinit();
-    const creds: Credentials = .{
-        .chain = .{ .single = &fixtures.server_ecdsa_cert_der },
-        .signer = key.signer(),
-    };
+    const creds: Credentials = try .init(
+        .{ .single = &fixtures.server_ecdsa_cert_der },
+        key.signer(),
+    );
     // The flight bound counts the extensions the server will send.
     var bare_slots: [1]level.Output = undefined;
     var bare: Server = .init(&bare_slots);
@@ -5414,7 +5413,7 @@ test "server: extension misuse is refused, an unlisted extension ignored" {
     defer key.deinit();
     var flight_buf: [2048]u8 = undefined;
     try testing.expectError(error.DuplicateExtension, repeating.sendFlight(
-        .{ .chain = .{ .single = &fixtures.server_ecdsa_cert_der }, .signer = key.signer() },
+        try .init(.{ .single = &fixtures.server_ecdsa_cert_der }, key.signer()),
         null,
         &flight_buf,
     ));
@@ -5461,7 +5460,7 @@ test "core: client authentication completes both ways" {
 
     var flight_buf: [2048]u8 = undefined;
     try server.sendFlight(
-        .{ .chain = .{ .single = &fixtures.server_ecdsa_cert_der }, .signer = server_key.signer() },
+        try .init(.{ .single = &fixtures.server_ecdsa_cert_der }, server_key.signer()),
         null,
         &flight_buf,
     );
@@ -5472,10 +5471,10 @@ test "core: client authentication completes both ways" {
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, client_policy);
     defer client.deinit();
-    client.credentials = .{
-        .chain = .{ .single = &fixtures.client_ecdsa_cert_der },
-        .signer = client_key.signer(),
-    };
+    client.credentials = try .init(
+        .{ .single = &fixtures.client_ecdsa_cert_der },
+        client_key.signer(),
+    );
     try client.start(&rfc8448_client_hello);
     _ = client.next().?;
     try client.provideWithSecret(.plaintext, sh, &dhe);
@@ -5951,7 +5950,7 @@ test "tickets: server issues one and both sides derive the same PSK" {
     while (server.next()) |_| {}
     var flight_buf: [2048]u8 = undefined;
     try server.sendFlight(
-        .{ .chain = .{ .single = &fixtures.server_ecdsa_cert_der }, .signer = server_key.signer() },
+        try .init(.{ .single = &fixtures.server_ecdsa_cert_der }, server_key.signer()),
         null,
         &flight_buf,
     );
@@ -6064,7 +6063,7 @@ fn sendPskFlightWithSecretForTest(
     var server_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer server_key.deinit();
     try server.sendFlight(
-        .{ .chain = .{ .single = &fixtures.server_ecdsa_cert_der }, .signer = server_key.signer() },
+        try .init(.{ .single = &fixtures.server_ecdsa_cert_der }, server_key.signer()),
         null,
         flight_buf,
     );
@@ -6252,7 +6251,7 @@ test "alpn: server preference wins and both roles see the selection" {
     defer server_key.deinit();
     var flight_buf: [2048]u8 = undefined;
     try server.sendFlight(
-        .{ .chain = .{ .single = &fixtures.server_ecdsa_cert_der }, .signer = server_key.signer() },
+        try .init(.{ .single = &fixtures.server_ecdsa_cert_der }, server_key.signer()),
         null,
         &flight_buf,
     );
@@ -6297,10 +6296,10 @@ test "prepared flight: flightBufferLen bounds what sendFlight writes" {
     // can be looked up when the ServerHello arrives.
     try server.provideClientHello(.plaintext, &rfc8448_client_hello, .aes_128_gcm_sha256);
 
-    var creds: Credentials = .{
-        .chain = .{ .single = &fixtures.server_ecdsa_cert_der },
-        .signer = undefined,
-    };
+    const creds: Credentials = try .init(
+        .{ .single = &fixtures.server_ecdsa_cert_der },
+        undefined,
+    );
     const bound = server.flightBufferLen(creds, null);
     try testing.expect(bound > 0);
     // The flight composes into the bound; a real signature is not needed to
@@ -6834,10 +6833,11 @@ test "core server: PSK resumption selects a binder and sends a resumed flight" {
     var private_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer private_key.deinit();
     var flight_buf: [2048]u8 = undefined;
-    try server.sendFlight(.{
-        .chain = .{ .single = &fixtures.server_ecdsa_cert_der },
-        .signer = private_key.signer(),
-    }, null, &flight_buf);
+    try server.sendFlight(
+        try .init(.{ .single = &fixtures.server_ecdsa_cert_der }, private_key.signer()),
+        null,
+        &flight_buf,
+    );
     var messages: u8 = 0;
     while (server.next()) |output| switch (output) {
         .message => |message| {

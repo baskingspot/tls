@@ -2851,10 +2851,7 @@ test "client auth: Config stores client credentials" {
     );
     defer signer.deinit();
     var config = try testConfig(rfc8448_client_keypair);
-    config.credentials = .{
-        .chain = .init(&.{&fixtures.client_ecdsa_cert_der}),
-        .signer = signer.signer(),
-    };
+    config.credentials = try .init(.init(&.{&fixtures.client_ecdsa_cert_der}), signer.signer());
     var hs: ClientHandshake = .init(config);
     defer hs.deinit();
     try testing.expect(hs.core.credentials != null);

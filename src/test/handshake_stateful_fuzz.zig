@@ -770,7 +770,7 @@ const Harness = struct {
         errdefer self.client_signer.deinit();
         self.client = .init(try self.clientConfig(scenario));
         errdefer self.client.deinit();
-        self.server = .init(self.serverConfig(scenario), .{
+        self.server = .init(try self.serverConfig(scenario), .{
             .keypairs = try deterministicKeyPairs(0x52),
             .random = .zero,
             .reassembly = &self.server_reassembly,
@@ -814,10 +814,10 @@ const Harness = struct {
         defer client.deinit();
         var server: ServerHandshake = .init(.{
             .alpn_protocols = &.{ticket_alpn},
-            .credentials = .{ .single = .{
-                .chain = .init(&.{&fixtures.server_ecdsa_cert_der}),
-                .signer = self.server_signer.signer(),
-            } },
+            .credentials = .{ .single = try .init(
+                .init(&.{&fixtures.server_ecdsa_cert_der}),
+                self.server_signer.signer(),
+            ) },
         }, .{
             .keypairs = try deterministicKeyPairs(0x71),
             .random = .zero,
@@ -879,20 +879,26 @@ const Harness = struct {
             else
                 .empty,
             .reassembly = &self.client_reassembly,
-            .credentials = if (client_auth) .{
-                .chain = .init(&.{&fixtures.client_ecdsa_cert_der}),
-                .signer = self.client_signer.signer(),
-            } else null,
+            .credentials = if (client_auth)
+                try .init(
+                    .init(&.{&fixtures.client_ecdsa_cert_der}),
+                    self.client_signer.signer(),
+                )
+            else
+                null,
         };
     }
 
-    fn serverConfig(self: *Harness, scenario: Scenario) ServerHandshake.ServerConfig {
+    fn serverConfig(
+        self: *Harness,
+        scenario: Scenario,
+    ) ServerHandshake.CredentialError!ServerHandshake.ServerConfig {
         return .{
             .alpn_protocols = if (scenario.offersEarlyData()) &.{ticket_alpn} else &.{},
-            .credentials = .{ .single = .{
-                .chain = .init(&.{&fixtures.server_ecdsa_cert_der}),
-                .signer = self.server_signer.signer(),
-            } },
+            .credentials = .{ .single = try .init(
+                .init(&.{&fixtures.server_ecdsa_cert_der}),
+                self.server_signer.signer(),
+            ) },
             .client_auth = if (scenario == .client_auth) .required else .none,
             .insecure_no_client_chain_anchor = true,
             .psk_lookup = if (scenario == .early_accept or scenario == .early_reject)
