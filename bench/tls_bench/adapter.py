@@ -32,23 +32,6 @@ _TRANSPORT_TOOLS = (
 )
 _ANALYSIS_TOOLS = (("benchstat", "write benchstat.txt from the downloaded capture"),)
 
-# Keep .git and tracked PEM fixtures. Remote results survive the mirrored
-# sync. Generated directories stay out at every depth.
-_SYNC_EXCLUDES = (
-    "/.bench-cache/",
-    "/.direnv/",
-    "/.envrc.local",
-    "/.tmp/",
-    ".venv/",
-    ".zig-cache/",
-    "zig-out/",
-    ".terraform",
-    "*.tfstate",
-    "*.tfstate.backup",
-    "__pycache__",
-    "*.pyc",
-)
-
 
 @dataclass(frozen=True)
 class _Session:
@@ -128,15 +111,11 @@ def _session(
                 f"Stop it with `bench down {target}` before requesting a different size."
             )
         remote_dir = config.project["remote_dir"]
-        box.upload_contents(
+        box.upload_checkout(
             config.root,
             remote_dir,
-            exclude=_SYNC_EXCLUDES,
-            delete=True,
+            results_dir=config.project["results_dir"],
         )
-        # rsync preserves the source UID and GID. Root must own the checkout
-        # before git accepts it for the provenance checks.
-        box.run(f"chown -R root:root -- {shlex.quote(remote_dir)}", timeout=120)
         yield _Session(box, instance, instance_type)
     finally:
         if launched and not keep_instance:

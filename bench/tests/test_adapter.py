@@ -68,8 +68,8 @@ class FakeBox:
         self.poweroffs = 0
         self.error = None
 
-    def upload_contents(self, source, destination, *, exclude, delete):
-        self.upload = (source, destination, tuple(exclude), delete)
+    def upload_checkout(self, source, destination, *, results_dir):
+        self.upload = (source, destination, results_dir)
 
     def run(self, command, *, timeout, stream=None):
         self.commands.append((command, timeout))
@@ -209,18 +209,7 @@ def test_capture_syncs_runs_downloads_analyzes_and_terminates(tmp_path, monkeypa
     )
 
     assert fleet.sizes == ["large"]
-    assert box.upload[0] == tmp_path
-    assert box.upload[1] == "/root/tls"
-    assert box.upload[3] is True
-    assert box.commands[0] == ("chown -R root:root -- /root/tls", 120)
-    excludes = box.upload[2]
-    assert "/.envrc.local" in excludes
-    assert "zig-out/" in excludes
-    assert ".zig-cache/" in excludes
-    assert ".terraform" in excludes
-    assert "*.tfstate" in excludes
-    assert "*.pem" not in excludes
-    assert ".git" not in excludes
+    assert box.upload == (tmp_path, "/root/tls", "zig-out/perf")
     remote_command = box.commands[-1]
     assert "bench/remote-capture.sh" in remote_command[0]
     assert "'Benchmark AppPingPong'" in remote_command[0]
@@ -235,82 +224,6 @@ def test_capture_syncs_runs_downloads_analyzes_and_terminates(tmp_path, monkeypa
     assert (capture / "benchstat.txt").read_text() == "benchstat output\n"
     assert box.poweroffs == 1
     assert fleet.waited == [["i-test"]]
-
-
-def test_sync_filters_keep_tracked_certificates_and_drop_nested_outputs(tmp_path):
-    source = tmp_path / "source"
-    destination = tmp_path / "destination"
-    retained = [
-        "src/lib.zig",
-        "docs/research/TLS_ANVIL_91_CHAIN_FIXTURE/cert.pem",
-    ]
-    generated = [
-        "zig-out/local.bin",
-        ".zig-cache/local.bin",
-        "integrations/example/zig-out/result.bin",
-        "integrations/example/.zig-cache/object.bin",
-    ]
-    for relative in [*retained, *generated]:
-        path = source / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"fixture")
-
-    subprocess.run(
-        [
-            "rsync",
-            "-a",
-            "--delete",
-            *(f"--exclude={pattern}" for pattern in adapter._SYNC_EXCLUDES),
-            f"{source}/",
-            f"{destination}/",
-        ],
-        check=True,
-        timeout=30,
-    )
-
-    for relative in retained:
-        assert (destination / relative).is_file()
-    for relative in generated:
-        assert not (destination / relative).exists()
-
-
-def test_sync_filters_include_every_tracked_file_and_skip_nested_outputs(tmp_path):
-    root = Path(__file__).parents[2]
-    tracked = set(subprocess.check_output(["git", "ls-files"], cwd=root, text=True).splitlines())
-    generated = [
-        root / "integrations/tls-std/zig-out/.tls-bench-filter-test",
-        root / "integrations/tls-std/.zig-cache/.tls-bench-filter-test",
-    ]
-    for path in generated:
-        assert not path.exists()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"generated")
-
-    try:
-        result = subprocess.run(
-            [
-                "rsync",
-                "-rni",
-                "--delete",
-                "--out-format=%n",
-                *(f"--exclude={pattern}" for pattern in adapter._SYNC_EXCLUDES),
-                f"{root}/",
-                f"{tmp_path}/upload/",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    finally:
-        for path in generated:
-            path.unlink(missing_ok=True)
-
-    uploaded = set(result.stdout.splitlines())
-    excluded = sorted(tracked - uploaded)
-    assert not excluded, f"Tracked files excluded from upload: {excluded}"
-    for path in generated:
-        assert str(path.relative_to(root)) not in uploaded
 
 
 def test_pem_fixtures_are_not_ignored():
