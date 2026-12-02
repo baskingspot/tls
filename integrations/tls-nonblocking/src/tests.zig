@@ -118,16 +118,29 @@ const Pair = struct {
         server_config: tls.ServerHandshake.ServerConfig,
         config: tls.ServerHandshake.Config,
     ) !void {
+        try self.initServerWithBuffers(server_config, config, .{
+            .record = &self.record,
+            .out = &self.out,
+        }, null);
+    }
+
+    fn initServerWithBuffers(
+        self: *Pair,
+        server_config: tls.ServerHandshake.ServerConfig,
+        config: tls.ServerHandshake.Config,
+        buffers: Server.Buffers,
+        overflow_pool: ?*Server.OverflowPool,
+    ) !void {
         var listener_config = server_config;
         listener_config.credentials = .{ .single = try .init(
             .singleCert(&self.certificate),
             self.key.?.signer(),
         ) };
         try self.server.init(
-            &.{ .handshake = listener_config },
+            &.{ .handshake = listener_config, .overflow_pool = overflow_pool },
             &self.scratch,
             config,
-            .{ .record = &self.record, .out = &self.out },
+            buffers,
         );
     }
 
@@ -138,6 +151,7 @@ const Pair = struct {
         std.crypto.secureZero(u8, &self.record);
         std.crypto.secureZero(u8, &self.out);
         std.crypto.secureZero(u8, &self.scratch.reassembly);
+        std.crypto.secureZero(u8, &self.scratch.out);
         std.crypto.secureZero(u8, &self.certificate);
         std.crypto.secureZero(u8, &self.client_record);
         std.crypto.secureZero(u8, &self.client_out);
@@ -155,6 +169,27 @@ const Pair = struct {
     fn clientRecord(self: *Pair, bytes: []const u8) !void {
         try self.input(bytes);
         self.client.completeWrite();
+    }
+
+    fn inputAvailable(self: *Pair, bytes: []const u8) !usize {
+        const destination = self.server.receiveBuffer();
+        const n = @min(destination.len, bytes.len);
+        if (n == 0) return error.NoInputSpace;
+        @memcpy(destination[0..n], bytes[0..n]);
+        self.server.received(n);
+        return n;
+    }
+
+    fn initSmall(self: *Pair, pool: ?*Server.OverflowPool, out: []u8) !void {
+        try self.init(&.{.aes_128_gcm_sha256});
+        self.server.deinit();
+        try self.initServerWithBuffers(.{
+            .supported_suites = &.{.aes_128_gcm_sha256},
+            .alpn_protocols = &.{"h2"},
+        }, .{
+            .keypairs = try .init(.generate()),
+            .random = .init(@splat(0x72)),
+        }, .{ .record = self.record[0..8192], .out = out }, pool);
     }
 
     fn handshake(self: *Pair, fragment: u16, first_app: ?[]const u8) !void {
@@ -644,6 +679,179 @@ test "record_size_limit: write clamps to the negotiated outbound fragment" {
     try pair.applicationOutput(plaintext[511..]);
 }
 
+const SmallWriteMode = enum { permanent, transient };
+
+fn exerciseSmallWrites(pair: *Pair, mode: SmallWriteMode, scratch: []u8) !void {
+    const plaintext: [4 * frame.max_plaintext_len]u8 = @splat(0x6c);
+    var offset: usize = 0;
+    while (offset < plaintext.len) {
+        const n = switch (mode) {
+            .permanent => try pair.server.write(plaintext[offset..]),
+            .transient => try pair.server.writeWithScratch(plaintext[offset..], scratch),
+        };
+        try testing.expect(n > 0);
+        try testing.expect(n <= 8192 - tls.RecordLayer.overhead);
+        try pair.applicationOutput(plaintext[offset..][0..n]);
+        offset += n;
+    }
+    try testing.expectEqual(plaintext.len, offset);
+}
+
+// RFC 8446 §5.1, §5.2 — an 8 KiB permanent or transient output buffer fragments
+// a 64 KiB stream into bounded records without a full-record allocation.
+test "write: 8 KiB permanent and transient scratch carry 64 KiB" {
+    var permanent: Pair = undefined;
+    try permanent.initSmall(null, permanent.out[0..8192]);
+    defer permanent.deinit();
+    try permanent.handshake(7, null);
+    try exerciseSmallWrites(&permanent, .permanent, &.{});
+
+    var transient: Pair = undefined;
+    try transient.initSmall(null, &.{});
+    defer transient.deinit();
+    try transient.handshake(7, null);
+    var scratch: [8192]u8 = undefined;
+    try exerciseSmallWrites(&transient, .transient, &scratch);
+    try testing.expectError(error.BufferTooShort, transient.server.write("no permanent buffer"));
+}
+
+// RFC 8446 §4.6.3, §5.1 — idle slots release all caller storage and later
+// resume with smaller buffers; inline control storage carries KeyUpdate.
+test "buffers: detach idle, reject pinned detach, and reattach 8 KiB storage" {
+    var pair: Pair = undefined;
+    try pair.init(&suites);
+    defer pair.deinit();
+    try pair.handshake(7, null);
+    _ = try pair.server.write("pending");
+    try testing.expect(!pair.server.canDetachBuffers());
+    try pair.applicationOutput("pending");
+    try pair.clientRecord(try pair.client.sendApplicationData("borrowed", &pair.client_out));
+    try testing.expectEqualStrings("borrowed", (try pair.server.next()).application_data);
+    try testing.expect(!pair.server.canDetachBuffers());
+    pair.server.consumeApplication("borrowed".len);
+
+    try testing.expect(pair.server.canDetachBuffers());
+    const detached = pair.server.detachBuffers();
+    try testing.expectEqual(tls.RecordBuffer.min_storage, detached.record.len);
+    try testing.expectEqual(frame.max_wire_record_len, detached.out.len);
+    try testing.expectEqual(@as(usize, 0), pair.server.records.storage.len);
+    try testing.expectEqual(@as(usize, 0), pair.server.out.len);
+    try pair.server.attachBuffers(.{ .record = pair.record[0..8192], .out = pair.out[0..8192] });
+    _ = try pair.server.write("after attach");
+    try pair.applicationOutput("after attach");
+    const update = try pair.client.sendKeyUpdate(&pair.client_out, .update_requested);
+    try pair.clientRecord(update);
+    try testing.expectEqual(.update_requested, (try pair.server.next()).key_update);
+    try testing.expectEqual(.need_output, try pair.server.next());
+    try pair.output(1);
+    const response = try pair.client.receiveRecord((try pair.client_rb.next()).?);
+    try testing.expectEqual(.update_not_requested, response.key_update);
+}
+
+fn receiveLargeApplication(pair: *Pair, wire: []const u8, expected: []const u8) !void {
+    var offset = try pair.inputAvailable(wire);
+    try testing.expectEqual(@as(usize, 8192), offset);
+    try testing.expectEqual(.progress, try pair.server.next());
+    try testing.expect(pair.server.overflow != null);
+    offset += try pair.inputAvailable(wire[offset..]);
+    try testing.expectEqual(wire.len, offset);
+    pair.client.completeWrite();
+    try testing.expectEqualStrings(expected, (try pair.server.next()).application_data);
+    try testing.expectEqual(@as(usize, 0), pair.server.receiveBuffer().len);
+}
+
+// RFC 8446 §5.1, §5.2 — a legal 16 KiB application record uses one pooled
+// contiguous slot, stays pinned for borrowed plaintext, then frees immediately.
+test "overflow pool: 16 KiB application record releases and reuses one slot" {
+    var slots: [1]Server.OverflowSlot = undefined;
+    var pool: Server.OverflowPool = .init(&slots);
+    var first: Pair = undefined;
+    try first.initSmall(&pool, first.out[0..8192]);
+    defer first.deinit();
+    try first.handshake(7, null);
+    var second: Pair = undefined;
+    try second.initSmall(&pool, second.out[0..8192]);
+    defer second.deinit();
+    try second.handshake(7, null);
+
+    const plaintext: [frame.max_plaintext_len]u8 = @splat(0x91);
+    const first_wire = try first.client.sendApplicationData(&plaintext, &first.client_out);
+    try receiveLargeApplication(&first, first_wire, &plaintext);
+    try testing.expectEqual(.in_use, slots[0].state);
+    first.server.consumeApplication(100);
+    try testing.expectEqual(.in_use, slots[0].state);
+    first.server.consumeApplication(plaintext.len - 100);
+    try testing.expectEqual(.free, slots[0].state);
+
+    const second_wire = try second.client.sendApplicationData(&plaintext, &second.client_out);
+    try receiveLargeApplication(&second, second_wire, &plaintext);
+    try testing.expectEqual(.in_use, slots[0].state);
+    second.server.consumeApplication(plaintext.len);
+    try testing.expectEqual(.free, slots[0].state);
+}
+
+// RFC 8446 §5.1 — pool exhaustion is backpressure, not loss or connection
+// failure; the waiting prefix resumes after the busy connection consumes data.
+test "overflow pool: exhausted slot preserves a second connection's prefix" {
+    var slots: [1]Server.OverflowSlot = undefined;
+    var pool: Server.OverflowPool = .init(&slots);
+    var busy: Pair = undefined;
+    try busy.initSmall(&pool, busy.out[0..8192]);
+    defer busy.deinit();
+    try busy.handshake(7, null);
+    var waiting: Pair = undefined;
+    try waiting.initSmall(&pool, waiting.out[0..8192]);
+    defer waiting.deinit();
+    try waiting.handshake(7, null);
+    const plaintext: [frame.max_plaintext_len]u8 = @splat(0x37);
+
+    const busy_wire = try busy.client.sendApplicationData(&plaintext, &busy.client_out);
+    _ = try busy.inputAvailable(busy_wire);
+    try testing.expectEqual(.progress, try busy.server.next());
+    const waiting_wire = try waiting.client.sendApplicationData(&plaintext, &waiting.client_out);
+    _ = try waiting.inputAvailable(waiting_wire);
+    try testing.expectEqual(.need_overflow_buffer, try waiting.server.next());
+    try testing.expectEqual(@as(usize, 8192), waiting.server.records.bufferedBytes().len);
+
+    _ = try busy.inputAvailable(busy_wire[8192..]);
+    busy.client.completeWrite();
+    try testing.expectEqualStrings(&plaintext, (try busy.server.next()).application_data);
+    busy.server.consumeApplication(plaintext.len);
+    try testing.expectEqual(.free, slots[0].state);
+    try testing.expectEqual(.progress, try waiting.server.next());
+    _ = try waiting.inputAvailable(waiting_wire[8192..]);
+    waiting.client.completeWrite();
+    try testing.expectEqualStrings(&plaintext, (try waiting.server.next()).application_data);
+    waiting.server.consumeApplication(plaintext.len);
+}
+
+// RFC 8446 §4.1.2, §4.2.11, §5.1 — the overflow slow path also covers a large
+// initial ClientHello before handshake keys exist; an unknown PSK falls back.
+test "overflow pool: large ClientHello completes on an 8 KiB ring" {
+    var slots: [1]Server.OverflowSlot = undefined;
+    var pool: Server.OverflowPool = .init(&slots);
+    var pair: Pair = undefined;
+    try pair.initSmall(&pool, pair.out[0..8192]);
+    defer pair.deinit();
+    const identity: [16000]u8 = @splat(0x61);
+    const psk: [32]u8 = @splat(0x42);
+    const hello = try pair.client.startWithPsk(&pair.client_out, .{ .external = .{
+        .identity = &identity,
+        .psk = &psk,
+        .cipher_suite = .aes_128_gcm_sha256,
+    } });
+    try testing.expect(hello.len > 8192);
+    _ = try pair.inputAvailable(hello);
+    try testing.expectEqual(.progress, try pair.server.next());
+    _ = try pair.inputAvailable(hello[8192..]);
+    pair.client.completeWrite();
+    pair.client_pending = &.{};
+    try testing.expectEqual(.need_output, try pair.server.next());
+    try testing.expectEqual(.free, slots[0].state);
+    try pair.finishHandshake(1, null);
+    try testing.expect(pair.server.isConnected());
+}
+
 // RFC 8446 §4.6.3, §7.2. A required response precedes the next application record.
 test "KeyUpdate: RX overlaps old TX, response precedes new application data" {
     var pair: Pair = undefined;
@@ -824,8 +1032,15 @@ test "init: reject short buffers and absent credentials without resources" {
         &options,
         &scratch,
         config,
-        .{ .record = &pair.record, .out = &.{} },
+        .{ .record = &pair.record, .out = pair.out[0..1] },
     ));
+    try server.init(
+        &options,
+        &scratch,
+        config,
+        .{ .record = pair.record[0..8192], .out = &.{} },
+    );
+    server.deinit();
     options.handshake.credentials = .none;
     try testing.expectError(error.MissingCredentials, server.init(
         &options,

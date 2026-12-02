@@ -401,6 +401,16 @@ fn mapClientHandshakeError(err: HandshakeError) ConnectError {
 /// Post-handshake projection of the same table. Certificate and negotiation
 /// classes are unreachable once connected, but they collapse to a peer-fault
 /// bucket rather than getting a special case.
+/// Every tls-std configuration allocates full record storage, so the limited-
+/// buffer verdict cannot occur here. Keep that invariant at the framing seam.
+fn nextRecord(rb: *RecordBuffer) HandshakeError!?[]u8 {
+    return rb.next() catch |err| switch (err) {
+        error.RecordExceedsStorage => unreachable,
+        error.RecordTooLarge => error.RecordTooLarge,
+        error.UnexpectedRecord => error.UnexpectedRecord,
+    };
+}
+
 fn mapReadError(err: HandshakeError) ReadError {
     return switch (classify(err)) {
         .alert => error.TlsAlertReceived,
@@ -1014,7 +1024,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                 var idle: usize = 0;
                 while (true) {
                     while (true) {
-                        const record = (s.rb.next() catch |err|
+                        const record = (nextRecord(&s.rb) catch |err|
                             return s.failRead(mapReadError(err))) orelse break;
                         if (idle == max_idle_records_per_refill)
                             return s.failRead(error.IdleRecordFlood);
@@ -1372,7 +1382,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     // Stop once connected — remaining records (app data,
                     // session tickets) belong to the Reader.
                     if (s.hs.isConnected()) break;
-                    const record = s.rb.next() catch |err| return s.handshakeFailure(err);
+                    const record = nextRecord(&s.rb) catch |err| return s.handshakeFailure(err);
                     const ev = s.hs.handleRecord(record orelse break, &s.out.buffer) catch |err|
                         return s.handshakeFailure(err);
                     switch (ev) {
@@ -1405,7 +1415,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     // Stop once connected — app data sent right after Finished
                     // belongs to the Reader.
                     if (s.hs.isConnected()) break;
-                    const record = s.rb.next() catch |err| return s.handshakeFailure(err);
+                    const record = nextRecord(&s.rb) catch |err| return s.handshakeFailure(err);
                     const ev = s.hs.handleRecord(record orelse break, &s.out.buffer) catch |err| {
                         // A failed handshake cannot expose connected APIs. In
                         // particular, local client-identity retention failure

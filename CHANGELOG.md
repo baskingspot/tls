@@ -12,6 +12,11 @@ All notable changes to tls are recorded here. The format follows
   flights and KeyUpdate epochs. `ClientHandshake.Config.record_size_limit`
   offers a client limit, and connected engines expose `maxOutboundPlaintext()`
   for wrapper fragmentation (#238).
+- `RecordBuffer.initLimited` detects legal records that exceed sub-16 KiB
+  caller storage. `tls_nonblocking.Server` supports 8 KiB RX/TX buffers,
+  per-write `writeWithScratch`, idle `detachBuffers`/`attachBuffers`, and a
+  caller-owned `OverflowPool` for legal records larger than the receive ring.
+  Handshake flight output moved into pooled `HandshakeScratch` (#238).
 - `signature.PrivateKey` loads Ed25519 PKCS#8 PEM/DER and RFC 8410 seeds with
   `fromPemAuto`, `fromDerAuto`, and `fromEd25519Seed`. Ed25519 CertificateVerify
   signing and verification work on native, OpenSSL, AWS-LC, and BoringSSL in

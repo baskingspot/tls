@@ -9,6 +9,17 @@ const ServerSlot = struct {
     out: [tls.frame.max_wire_record_len]u8,
 };
 
+const SmallServerSlot = struct {
+    server: transport.Server,
+    record: [8192]u8,
+    out: [8192]u8,
+};
+
+const SmallServerTransientTxSlot = struct {
+    server: transport.Server,
+    record: [8192]u8,
+};
+
 const ClientSlot = struct {
     client: transport.Client,
     record: [tls.RecordBuffer.min_storage]u8,
@@ -24,6 +35,9 @@ pub fn main() void {
         \\Server established session: {d} bytes
         \\Server handshake scratch including engine and ClientHello reassembly: {d} bytes
         \\Server steady-state slot including alignment: {d} bytes
+        \\Server 8 KiB RX/TX slot including alignment: {d} bytes
+        \\Server 8 KiB RX slot with transient TX scratch: {d} bytes
+        \\Server detached idle connection: {d} bytes
         \\Client: {d} bytes
         \\Client RX record storage: {d} bytes
         \\Client TX record storage: {d} bytes
@@ -39,6 +53,9 @@ pub fn main() void {
         @sizeOf(tls.EstablishedSession),
         @sizeOf(transport.Server.HandshakeScratch),
         @sizeOf(ServerSlot),
+        @sizeOf(SmallServerSlot),
+        @sizeOf(SmallServerTransientTxSlot),
+        @sizeOf(transport.Server),
         @sizeOf(transport.Client),
         tls.RecordBuffer.min_storage,
         tls.frame.max_wire_record_len,

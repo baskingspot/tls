@@ -15,7 +15,8 @@
 //!         // next()/writable() call. Decrypt it in place here.
 //!     }
 //!
-//! `storage` must be at least `min_storage` bytes so any single record fits.
+//! `init` requires `min_storage` bytes so any single record fits. `initLimited`
+//! accepts smaller storage and reports legal oversized-for-storage records.
 const std = @import("std");
 const assert = std.debug.assert;
 const testing = std.testing;
@@ -23,9 +24,14 @@ const testing = std.testing;
 const stdx = @import("stdx");
 const buffer = stdx.buffer;
 const frame = @import("frame.zig");
+const RecordLayer = @import("RecordLayer.zig");
+
 /// Smallest storage that guarantees any one record fits: a full-size wire
 /// record (header + maximum ciphertext).
-pub const min_storage = frame.max_wire_record_len;
+pub const min_storage: usize = frame.max_wire_record_len;
+/// Smallest storage that can frame the smallest legal RFC 8449 protected
+/// record. Larger headers receive an explicit verdict instead of spinning.
+pub const min_limited_storage: usize = RecordLayer.overhead + 64;
 
 const RecordBuffer = @This();
 
@@ -35,6 +41,10 @@ pub const recommended_storage = 2 * min_storage;
 
 pub const MinStorage = buffer.Array(u8, min_storage);
 pub const Storage = buffer.Array(u8, recommended_storage);
+
+/// Detached storage for an idle connection. No input can be committed until
+/// the caller attaches a new buffer.
+pub const empty: RecordBuffer = .{ .storage = &.{}, .pos = 0, .filled = 0 };
 
 storage: []u8,
 /// Start of unconsumed data (records before this are handed out and done).
@@ -47,6 +57,13 @@ filled: usize,
 /// Zero it where it is declared. See #81.
 pub fn init(storage: []u8) RecordBuffer {
     assert(storage.len >= min_storage);
+    return .initLimited(storage);
+}
+
+/// Frame records in caller storage smaller than the TLS maximum. A legal
+/// record that cannot fit reports `RecordExceedsStorage` from its header.
+pub fn initLimited(storage: []u8) RecordBuffer {
+    assert(storage.len >= min_limited_storage);
     return .{ .storage = storage, .pos = 0, .filled = 0 };
 }
 
@@ -67,6 +84,8 @@ pub fn advance(self: *RecordBuffer, n: usize) void {
 pub const NextError = error{
     /// The header's length exceeds the RFC 8446 §5.2 maximum.
     RecordTooLarge,
+    /// A legal record cannot fit this caller-provided storage.
+    RecordExceedsStorage,
     /// The header's content type is none of the four TLS 1.3 defines
     /// (RFC 8446 §5: terminate with `unexpected_message`).
     UnexpectedRecord,
@@ -84,10 +103,35 @@ pub const NextError = error{
 pub fn next(self: *RecordBuffer) NextError!?[]u8 {
     const hdr = try self.header() orelse return null;
     const avail = self.storage[self.pos..self.filled];
-    const total = frame.header_len + hdr.length();
+    const total: u16 = frame.header_len + hdr.length();
     if (avail.len < total) return null;
     self.pos += total;
     return avail[0..total];
+}
+
+/// Total wire length of the buffered record once its header is available.
+pub fn pendingRecordLen(self: *const RecordBuffer) NextError!?u16 {
+    const hdr = try self.header() orelse return null;
+    return frame.header_len + hdr.length();
+}
+
+/// Unprocessed transport bytes, including a partial header or record body.
+pub fn bufferedBytes(self: *const RecordBuffer) []const u8 {
+    assert(self.pos <= self.filled);
+    return self.storage[self.pos..self.filled];
+}
+
+/// Discard framing cursors while retaining the caller's storage.
+pub fn reset(self: *RecordBuffer) void {
+    self.pos = 0;
+    self.filled = 0;
+}
+
+/// Return the caller's storage and leave this buffer detached.
+pub fn detach(self: *RecordBuffer) []u8 {
+    const storage = self.storage;
+    self.* = .empty;
+    return storage;
 }
 
 /// True when the next `next()` call returns without more transport reads:
@@ -110,7 +154,7 @@ fn header(self: *const RecordBuffer) NextError!?frame.Header {
         error.RecordTooLarge => error.RecordTooLarge,
     };
     switch (hdr.content_type) {
-        .change_cipher_spec, .alert, .handshake, .application_data => return hdr,
+        .change_cipher_spec, .alert, .handshake, .application_data => {},
         // legacy_record_version stays unchecked: RFC 8446 §5.1 says it
         // "MUST be ignored for all purposes".
         .invalid, _ => {
@@ -118,6 +162,12 @@ fn header(self: *const RecordBuffer) NextError!?frame.Header {
             return error.UnexpectedRecord;
         },
     }
+    const total: usize = frame.header_len + @as(usize, hdr.length());
+    if (total > self.storage.len) {
+        @branchHint(.cold);
+        return error.RecordExceedsStorage;
+    }
+    return hdr;
 }
 
 /// True when no transport bytes remain buffered, including a partial record.
@@ -295,4 +345,59 @@ test "isEmpty distinguishes drained, partial, and complete records" {
     rb.advance(rest.len);
     _ = (try rb.next()).?;
     try testing.expect(rb.isEmpty());
+}
+
+// RFC 8446 §5.1 and RFC 8449 §4 — limited storage frames every record that
+// fits, without requiring the maximum TLS record allocation.
+test "initLimited: an 8 KiB buffer accepts a record that fits" {
+    var storage: [8192]u8 = undefined;
+    var rb: RecordBuffer = .initLimited(&storage);
+    const body_len: u16 = 8000;
+    const hdr: frame.Header = .init(.application_data, body_len);
+    hdr.write(rb.writable()[0..frame.header_len]);
+    rb.advance(frame.header_len);
+    try testing.expectEqual(body_len + frame.header_len, (try rb.pendingRecordLen()).?);
+    @memset(rb.writable()[0..body_len], 0xa5);
+    rb.advance(body_len);
+
+    const record = (try rb.next()).?;
+    try testing.expectEqual(@as(usize, frame.header_len + body_len), record.len);
+    try testing.expect(rb.isEmpty());
+    try testing.expectEqual(@as(usize, 0), rb.bufferedBytes().len);
+}
+
+// RFC 8446 §5.2 — a legal 16 KiB record is distinguishable from an incomplete
+// record when caller storage cannot hold it, even before its body arrives.
+test "initLimited: oversized-for-storage header has an immediate verdict" {
+    var storage: [8192]u8 = undefined;
+    var rb: RecordBuffer = .initLimited(&storage);
+    const body_len: u16 = frame.max_plaintext_len + 1 + 16;
+    const hdr: frame.Header = .init(.application_data, body_len);
+    hdr.write(rb.writable()[0..frame.header_len]);
+    rb.advance(frame.header_len);
+
+    try testing.expect(rb.hasRecord());
+    try testing.expectError(error.RecordExceedsStorage, rb.pendingRecordLen());
+    try testing.expectError(error.RecordExceedsStorage, rb.next());
+    try testing.expectEqual(@as(usize, frame.header_len), rb.bufferedBytes().len);
+}
+
+// RFC 8446 §5.1 — filling the small ring cannot hide the overflow verdict or
+// discard the prefix needed by a caller-owned contiguous reassembly buffer.
+test "initLimited: a full prefix remains available after overflow detection" {
+    var storage: [8192]u8 = undefined;
+    var rb: RecordBuffer = .initLimited(&storage);
+    const body_len: u16 = frame.max_plaintext_len + 1 + 16;
+    const hdr: frame.Header = .init(.handshake, body_len);
+    hdr.write(rb.writable()[0..frame.header_len]);
+    @memset(rb.writable()[frame.header_len..], 0x5a);
+    rb.advance(storage.len);
+
+    try testing.expectError(error.RecordExceedsStorage, rb.next());
+    try testing.expectEqual(@as(usize, storage.len), rb.bufferedBytes().len);
+    try testing.expectEqualSlices(u8, &storage, rb.bufferedBytes());
+    const detached = rb.detach();
+    try testing.expectEqual(@as(usize, storage.len), detached.len);
+    try testing.expect(rb.isEmpty());
+    try testing.expectEqual(@as(usize, 0), rb.writable().len);
 }

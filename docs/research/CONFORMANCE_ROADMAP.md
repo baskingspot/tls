@@ -92,13 +92,18 @@ adopted. Until each candidate extension lands, "ignored" is the documented
 behavior.
 
 
-**Scope decision:** `record_size_limit` (RFC 8449) and `max_fragment_length`
-(RFC 6066) are outside the supported TLS 1.3 surface. ztls already enforces the
-TLS 1.3 record-size ceiling, and callers own buffer sizing; negotiating smaller
-peer records is useful but not required for the present Sans-I/O API contract.
-The legacy `max_fragment_length` extension also carries TLS 1.2-era semantics
-that do not justify implementation before resumption, client auth, and provider
-work. TLS-Anvil skips for these extensions cite this decision (#34).
+**`record_size_limit` (RFC 8449): implemented for both roles (#238).** Client
+and server configuration negotiate the extension, connected record paths enforce
+inbound and outbound limits across KeyUpdate epochs, and fragmented server
+flights plus OpenSSL interop cover the boundary behavior. The nonblocking server
+also accepts sub-16 KiB caller buffers: compliant peers can be held to an 8 KiB
+ring, while a caller-owned overflow pool handles legal larger records from peers
+that do not implement RFC 8449.
+
+**Scope decision:** `max_fragment_length` (RFC 6066) remains outside the
+supported TLS 1.3 surface. Its TLS 1.2-era semantics do not justify
+implementation before resumption, client auth, and provider work. TLS-Anvil
+skips for this extension cite the decision (#34).
 
 **Acceptance criteria (per extension adopted later):** parse + emit + negotiation
 fallback tested; unknown/duplicate handling tested; tlsfuzzer coverage where the

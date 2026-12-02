@@ -17,15 +17,63 @@ const Server = @This();
 /// selected protocol slice.
 pub const Options = struct {
     handshake: Handshake.ServerConfig = .{},
+    /// Shared slow-path storage for legal records larger than a small RX ring.
+    /// The pool and its slots remain caller-owned and must outlive every user.
+    overflow_pool: ?*OverflowPool = null,
 };
 
 /// One slot per concurrent handshake, not per established connection. Server
-/// releases both fields at handshake_complete so the caller can reuse the slot.
+/// releases the engine and all flight storage at handshake_complete so the
+/// caller can reuse the slot.
 pub const HandshakeScratch = struct {
     hs: Handshake = undefined,
     reassembly: [Handshake.ch_reassembly_buffer_size]u8 = undefined,
+    /// Full-sized flight storage lives in the handshake pool, not in an
+    /// established connection's permanent TX allocation.
+    out: [frame.max_wire_record_len]u8 = undefined,
 
     pub const init: HandshakeScratch = .{};
+};
+
+/// One caller-owned contiguous record slot. The pool changes only `state`;
+/// plaintext erasure remains the caller's responsibility, as with `Buffers`.
+pub const OverflowSlot = struct {
+    pub const State = enum { free, in_use };
+
+    storage: [RecordBuffer.min_storage]u8 = undefined,
+    records: RecordBuffer = .empty,
+    state: OverflowSlot.State = .free,
+};
+
+/// Fixed-capacity overflow storage shared by connections. No method allocates.
+pub const OverflowPool = struct {
+    slots: []OverflowSlot,
+
+    pub fn init(slots: []OverflowSlot) OverflowPool {
+        for (slots) |*slot| slot.* = .{};
+        return .{ .slots = slots };
+    }
+
+    fn acquire(self: *OverflowPool) ?*OverflowSlot {
+        for (self.slots) |*slot| {
+            if (slot.state != .free) continue;
+            slot.state = .in_use;
+            slot.records = .init(&slot.storage);
+            return slot;
+        }
+        return null;
+    }
+
+    fn release(self: *OverflowPool, slot: *OverflowSlot) void {
+        for (self.slots) |*candidate| {
+            if (candidate != slot) continue;
+            assert(slot.state == .in_use);
+            slot.records = .empty;
+            slot.state = .free;
+            return;
+        }
+        unreachable;
+    }
 };
 
 pub const Established = struct {
@@ -117,9 +165,11 @@ pub const Engine = union(enum) {
 
 /// All working buffers must be disjoint, including handshake reassembly storage.
 pub const Buffers = struct {
-    /// At least RecordBuffer.min_storage. Holds decrypted plaintext as well.
+    /// At least RecordBuffer.min_limited_storage. Records larger than this
+    /// storage use Options.overflow_pool or fail with RecordExceedsStorage.
     record: []u8,
-    /// At least frame.max_wire_record_len. Holds at most one outbound record.
+    /// Empty when every write supplies scratch; otherwise at least
+    /// RecordLayer.overhead + 1. Holds at most one outbound application record.
     out: []u8,
 };
 
@@ -135,6 +185,9 @@ pub const State = enum { handshaking, connected, failed, closed };
 pub const Event = union(enum) {
     /// No complete input record remains. Output can still need a socket write.
     need_input,
+    /// A legal record exceeds the small RX ring and every overflow slot is
+    /// busy. Retry after another connection releases its slot; bytes are intact.
+    need_overflow_buffer,
     /// Drain sendBuffer(), then call next() again without a readiness wait.
     need_output,
     /// One control or fragmented record advanced the protocol. Call next().
@@ -155,10 +208,14 @@ pub const Event = union(enum) {
 
 const Flag = enum { input_ended, rx_closed, tx_closed };
 const ApplicationKind = enum { regular, early };
+const control_record_storage = frame.header_len + 5 + 1 + 16;
 
 engine: Engine,
 records: RecordBuffer,
 out: []u8,
+control_out: [control_record_storage]u8,
+overflow_pool: ?*OverflowPool,
+overflow: ?*OverflowSlot,
 pending_send: []const u8,
 pending_application: []const u8,
 application_kind: ApplicationKind,
@@ -180,16 +237,20 @@ pub fn init(
 ) InitError!void {
     if (options.handshake.credentials == .none) return error.MissingCredentials;
     try options.handshake.validate(&config.keypairs);
-    if (buffers.record.len < RecordBuffer.min_storage) return error.BufferTooSmall;
-    if (buffers.out.len < frame.max_wire_record_len) return error.BufferTooSmall;
+    if (buffers.record.len < RecordBuffer.min_limited_storage) return error.BufferTooSmall;
+    if (buffers.out.len != 0 and buffers.out.len < tls.RecordLayer.overhead + 1)
+        return error.BufferTooSmall;
     assert(config.reassembly == null);
     var handshake_config = config;
     handshake_config.reassembly = &scratch.reassembly;
     scratch.hs = .init(options.handshake, handshake_config);
     self.* = .{
         .engine = .{ .handshaking = scratch },
-        .records = .init(buffers.record),
+        .records = .initLimited(buffers.record),
         .out = buffers.out,
+        .control_out = undefined,
+        .overflow_pool = options.overflow_pool,
+        .overflow = null,
         .pending_send = &.{},
         .pending_application = &.{},
         .application_kind = .regular,
@@ -208,6 +269,7 @@ pub fn deinit(self: *Server) void {
     self.engine.deinit();
     self.pending_send = &.{};
     self.pending_application = &.{};
+    self.releaseOverflow();
     self.fatal_alert = null;
     self.state = .closed;
 }
@@ -218,7 +280,15 @@ pub fn receiveBuffer(self: *Server) []u8 {
     if (self.state == .failed or self.state == .closed) return &.{};
     if (self.flags.contains(.input_ended) or self.flags.contains(.rx_closed)) return &.{};
     if (self.pending_application.len != 0) return &.{};
-    return self.records.writable();
+    const records = self.inputRecords();
+    const destination = records.writable();
+    if (self.overflow == null) return destination;
+    const total = records.pendingRecordLen() catch return destination;
+    if (total) |len| {
+        const remaining = @as(usize, len) - records.bufferedBytes().len;
+        return destination[0..@min(destination.len, remaining)];
+    }
+    return destination;
 }
 
 /// Commit bytes written into the last receiveBuffer(). Zero commits no bytes.
@@ -227,7 +297,7 @@ pub fn received(self: *Server, n: usize) void {
     assert(!self.flags.contains(.input_ended));
     assert(!self.flags.contains(.rx_closed));
     assert(self.pending_application.len == 0);
-    self.records.advance(n);
+    self.inputRecords().advance(n);
 }
 
 /// Report transport EOF. next() drains buffered records and plaintext first.
@@ -256,6 +326,38 @@ pub fn sent(self: *Server, n: usize) void {
 pub fn consumeApplication(self: *Server, n: usize) void {
     assert(n <= self.pending_application.len);
     self.pending_application = self.pending_application[n..];
+    if (self.pending_application.len == 0) self.releaseOverflow();
+}
+
+/// An established, fully drained connection can return both transport buffers
+/// to its caller. The compact session and small inline control buffer remain.
+pub fn canDetachBuffers(self: *const Server) bool {
+    return self.engine == .established and
+        self.pending_send.len == 0 and
+        self.pending_application.len == 0 and
+        self.records.isEmpty() and
+        self.overflow == null;
+}
+
+/// Release caller RX/TX storage while idle. Any partial record or pending
+/// plaintext makes this a programmer error; test canDetachBuffers() first.
+pub fn detachBuffers(self: *Server) Buffers {
+    assert(self.canDetachBuffers());
+    const buffers: Buffers = .{ .record = self.records.detach(), .out = self.out };
+    self.out = &.{};
+    return buffers;
+}
+
+/// Attach fresh storage after an idle detach. The sizes may differ from the
+/// previous pair, including an empty permanent TX buffer for scratch writes.
+pub fn attachBuffers(self: *Server, buffers: Buffers) InitError!void {
+    assert(self.records.storage.len == 0);
+    assert(self.out.len == 0);
+    if (buffers.record.len < RecordBuffer.min_limited_storage) return error.BufferTooSmall;
+    if (buffers.out.len != 0 and buffers.out.len < tls.RecordLayer.overhead + 1)
+        return error.BufferTooSmall;
+    self.records = .initLimited(buffers.record);
+    self.out = buffers.out;
 }
 
 pub fn isConnected(self: *const Server) bool {
@@ -287,15 +389,16 @@ pub fn next(self: *Server) Error!Event {
     // An echo caller can retain RX until write() succeeds. Service owed TX first.
     if (self.state == .handshaking) {
         if (self.pending_send.len != 0) return .need_output;
-        const hs = self.engine.handshake();
-        if (hs.sendServerFlight(self.out) catch |err| return self.fail(err)) |bytes| {
+        const scratch = self.engine.handshaking;
+        const hs = &scratch.hs;
+        if (hs.sendServerFlight(&scratch.out) catch |err| return self.fail(err)) |bytes| {
             self.pending_send = bytes;
             return .need_output;
         }
     } else if (self.pending_send.len == 0 and !self.flags.contains(.tx_closed)) {
         if (self.engine.hasPendingKeyUpdateResponse()) {
             const response = self.engine.sendKeyUpdate(
-                self.out,
+                &self.control_out,
                 .update_not_requested,
             ) catch |err| return self.fail(err);
             self.pending_send = response;
@@ -304,29 +407,43 @@ pub fn next(self: *Server) Error!Event {
     }
     if (self.pending_application.len != 0) return self.applicationEvent();
     if (self.flags.contains(.rx_closed)) return .closed;
-    const record = (self.records.next() catch |err| return self.fail(err)) orelse {
+    const record = (self.inputRecords().next() catch |err| {
+        if (err == error.RecordExceedsStorage) return self.startOverflow();
+        return self.fail(err);
+    }) orelse {
         if (self.flags.contains(.input_ended)) {
             // EOF is a transport truncation, not a peer protocol error to answer.
             self.failure = error.UnexpectedEof;
             self.state = .failed;
+            self.releaseOverflow();
             return error.UnexpectedEof;
         }
         return .need_input;
     };
-    return if (self.state == .handshaking)
-        self.handshakeRecord(record)
+    const event = if (self.state == .handshaking)
+        try self.handshakeRecord(record)
     else
-        self.connectedRecord(record);
+        try self.connectedRecord(record);
+    self.releaseOverflow();
+    return event;
 }
 
 /// Encrypt one fragment, up to the negotiated RFC 8449 outbound limit.
 /// WouldBlock accepts nothing: drain output and call next() for any owed KeyUpdate.
 /// Input is copied once into the record payload for encryption, never retained.
 pub fn write(self: *Server, plaintext: []const u8) Error!usize {
+    return self.writeWithScratch(plaintext, self.out);
+}
+
+/// Encrypt into caller scratch borrowed by pending_send until sent() drains it.
+/// The accepted fragment is bounded by both RFC 8449 and scratch capacity.
+pub fn writeWithScratch(self: *Server, plaintext: []const u8, scratch: []u8) Error!usize {
     try self.checkWrite();
     if (plaintext.len == 0) return 0;
-    const n = @min(plaintext.len, self.engine.maxOutboundPlaintext());
-    self.pending_send = self.engine.sendApplicationData(plaintext[0..n], self.out) catch |err|
+    if (scratch.len < tls.RecordLayer.overhead + 1) return error.BufferTooShort;
+    const capacity = scratch.len - tls.RecordLayer.overhead;
+    const n = @min(plaintext.len, @min(self.engine.maxOutboundPlaintext(), capacity));
+    self.pending_send = self.engine.sendApplicationData(plaintext[0..n], scratch) catch |err|
         return self.fail(err);
     return n;
 }
@@ -336,7 +453,7 @@ pub fn write(self: *Server, plaintext: []const u8) Error!usize {
 pub fn closeWrite(self: *Server) Error!void {
     if (self.flags.contains(.tx_closed)) return;
     try self.checkWrite();
-    self.pending_send = self.engine.sendAlert(.close_notify, self.out) catch |err|
+    self.pending_send = self.engine.sendAlert(.close_notify, &self.control_out) catch |err|
         return self.fail(err);
     self.flags.insert(.tx_closed);
 }
@@ -354,8 +471,9 @@ fn checkWrite(self: *const Server) Error!void {
 }
 
 fn handshakeRecord(self: *Server, record: []u8) Error!Event {
-    const hs = self.engine.handshake();
-    const event = hs.handleRecord(record, self.out) catch |err| return self.fail(err);
+    const scratch = self.engine.handshaking;
+    const hs = &scratch.hs;
+    const event = hs.handleRecord(record, &scratch.out) catch |err| return self.fail(err);
     return switch (event) {
         .write => |bytes| blk: {
             self.pending_send = bytes;
@@ -420,9 +538,40 @@ fn applicationEvent(self: *const Server) Event {
     };
 }
 
+fn inputRecords(self: *Server) *RecordBuffer {
+    return if (self.overflow) |slot| &slot.records else &self.records;
+}
+
+fn startOverflow(self: *Server) Error!Event {
+    assert(self.overflow == null);
+    const pool = self.overflow_pool orelse return self.fail(error.RecordExceedsStorage);
+    const slot = pool.acquire() orelse return .need_overflow_buffer;
+    const prefix = self.records.bufferedBytes();
+    assert(prefix.len >= frame.header_len);
+    assert(prefix.len <= self.records.storage.len);
+    // Native and every libcrypto-family backend expose contiguous one-shot
+    // AEAD. A record larger than the ring therefore needs this one bounded
+    // copy into pooled contiguous storage before in-place decryption.
+    @memcpy(slot.records.writable()[0..prefix.len], prefix);
+    slot.records.advance(prefix.len);
+    self.records.reset();
+    self.overflow = slot;
+    return .progress;
+}
+
+fn releaseOverflow(self: *Server) void {
+    if (self.pending_application.len != 0) return;
+    const slot = self.overflow orelse return;
+    const pool = self.overflow_pool.?;
+    self.overflow = null;
+    pool.release(slot);
+}
+
 fn fail(self: *Server, err: Error) Error {
     self.failure = err;
     self.state = .failed;
+    self.pending_application = &.{};
+    self.releaseOverflow();
     if (err == error.PeerAlert) {
         // RFC 8446 §6.2: abort without any further output, even a pending tail.
         self.pending_send = &.{};
@@ -437,6 +586,10 @@ fn prepareFatalAlert(self: *Server) void {
     if (self.pending_send.len != 0 or self.flags.contains(.tx_closed)) return;
     const description = self.fatal_alert orelse return;
     self.fatal_alert = null;
+    const out: []u8 = switch (self.engine) {
+        .handshaking => |scratch| &scratch.out,
+        .established => &self.control_out,
+    };
     // The original error remains available if the backend cannot encode an alert.
-    self.pending_send = self.engine.sendAlert(description, self.out) catch return;
+    self.pending_send = self.engine.sendAlert(description, out) catch return;
 }

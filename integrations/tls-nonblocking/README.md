@@ -96,9 +96,9 @@ if a later PEM block fails. Call `deinit(gpa)` on the returned bundle.
 
 The caller supplies these disjoint buffers:
 
-- `Buffers.record`: at least `tls.RecordBuffer.min_storage` bytes for input records and in-place decryption.
-- `Buffers.out`: at least `tls.frame.max_wire_record_len` bytes for one outbound record.
-- `Server.HandshakeScratch`: one server handshake engine and its fragmented-ClientHello storage. Pool these by concurrent handshakes, not by live connections.
+- `Buffers.record`: at least `tls.RecordBuffer.min_limited_storage` bytes for input records and in-place decryption. Use `tls.RecordBuffer.min_storage` to accept every legal record directly; smaller rings can share an `OverflowPool` for larger records.
+- `Buffers.out`: empty when writes use transient scratch, or at least `tls.RecordLayer.overhead + 1` bytes for one outbound application record. An 8,192-byte buffer accepts at most 8,170 plaintext bytes per call.
+- `Server.HandshakeScratch`: one server handshake engine, its fragmented-ClientHello storage, and full-sized handshake flight output. Pool these by concurrent handshakes, not by live connections.
 - `ServerHandshake.Config.client_cert_buffer`: storage for an optional client certificate chain, when the client-auth policy requires it.
 - `ClientHandshake.Config.reassembly`: storage for fragmented server handshake messages. The core's default capacity is `tls.ClientHandshake.recommended_handshake_storage`.
 
@@ -113,6 +113,30 @@ const Slot = struct {
 
 var scratch: transport.Server.HandshakeScratch = .init;
 ```
+
+A small-ring slot can instead use 8 KiB buffers. Set
+`Options.handshake.record_size_limit` so RFC 8449 peers bound their records to
+the ring. Peers without that extension can still send a legal 16 KiB record;
+share caller-owned overflow slots rather than pinning full record storage on
+every connection:
+
+```zig
+var slots: [4]transport.Server.OverflowSlot = undefined;
+var overflow: transport.Server.OverflowPool = .init(&slots);
+const options: transport.Server.Options = .{
+    .handshake = listener_config,
+    .overflow_pool = &overflow,
+};
+```
+
+The server copies the buffered prefix into a free slot once the header proves
+that the legal record cannot fit the ring. Contiguous one-shot AEAD on native
+and all libcrypto-family backends requires this one bounded copy. The slot
+stays pinned while plaintext is borrowed and returns to the pool after the
+final `consumeApplication(n)`, or on teardown. If all slots are busy, `next()`
+returns `need_overflow_buffer` without consuming or dropping the prefix. Retry
+that connection after another connection releases a slot. Without a pool, a
+record larger than the configured ring fails with `RecordExceedsStorage`.
 
 The scratch is separate because `Server` extracts an `EstablishedSession` at
 `handshake_complete` and releases the handshake engine. A client slot replaces
@@ -141,9 +165,17 @@ them. Retained listener configuration such as ALPN remains alive until
 and optional client-certificate storage. Initialization performs no handshake
 or transport I/O.
 
-`Server.deinit()` releases backend handles and erases inline secrets. Repeated calls
-are harmless. It does not erase borrowed buffers. Erase those buffers before reuse
-if their contents require it.
+After the handshake, `canDetachBuffers()` reports whether RX, TX, plaintext,
+and overflow storage are all drained. `detachBuffers()` then returns the
+caller's `Buffers` and leaves only the compact `Server`, including its inline
+control-record storage. `attachBuffers(buffers)` attaches fresh storage when
+activity resumes; the new buffers may have different sizes. Detachment is not
+available during the handshake or while a partial record, pending plaintext,
+or output remains.
+
+`Server.deinit()` releases backend handles, erases inline secrets, and returns
+any overflow slot. Repeated calls are harmless. It does not erase borrowed
+buffers. Erase those buffers before reuse if their contents require it.
 
 Run `zig build footprint` from this directory to measure the server, client,
 and socket-client slots on your target. The report excludes shared credentials,
@@ -180,6 +212,7 @@ through these four calls.
 | --- | --- |
 | `need_input` | Watch readability. Also watch writability if `sendBuffer()` is nonempty. |
 | `need_output` | Drain `sendBuffer()`, then call `next()` without a readiness wait. |
+| `need_overflow_buffer` | Preserve the connection and retry after another connection releases an overflow slot. |
 | `progress` | Call `next()` again within the work budget. |
 | `handshake_complete` | Check `selectedAlpn()` before application use. |
 | `application_data` | Consume borrowed plaintext with `consumeApplication(n)`. |
@@ -208,9 +241,17 @@ off. `early_data` is distinct from authenticated `application_data` and precedes
 ## Application output and shutdown
 
 `write(plaintext)` accepts at most `tls.frame.max_plaintext_len` bytes per call,
-or fewer when RFC 8449 negotiates a smaller outbound limit. It copies the
-accepted fragment into the output record for encryption. It retains
-no reference to the plaintext. The caller retains any unaccepted suffix.
+or fewer when RFC 8449 negotiates a smaller outbound limit or `Buffers.out` has
+less capacity. It copies the accepted fragment into the output record for
+encryption. It retains no reference to the plaintext. The caller retains any
+unaccepted suffix.
+
+`writeWithScratch(plaintext, scratch)` uses a caller buffer for one write and
+applies the same fragmentation rules. `scratch` must be disjoint from input
+storage and remains borrowed by `sendBuffer()` until `sent()` drains the final
+byte. This permits `Buffers.out = &.{}`. KeyUpdate responses, fatal alerts, and
+`closeWrite()` use the server's small inline control buffer and need no
+permanent or transient application-output storage.
 
 `WouldBlock` accepts zero bytes. Drain output and call `next()` before a retry.
 A required KeyUpdate response precedes later application output and `closeWrite()`.

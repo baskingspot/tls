@@ -39,6 +39,7 @@ fn refAllDeclsRecursive(comptime T: type) void {
 
 test {
     refAllDeclsRecursive(tls);
+    _ = @import("RecordBuffer.zig");
     _ = @import("test/backend_native_hybrid_tests.zig");
     _ = @import("test/certificate_differential_tests.zig");
     _ = @import("test/x509_chain_differential_fuzz.zig");
