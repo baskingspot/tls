@@ -586,10 +586,13 @@ Three n=10 wall-time captures cover the three platforms:
   ordering on a smaller instance shape.
 
 - **aarch64 Linux:**
-  `docs/research/perf/20260712-201912-ec2-c7g-2xlarge/benchstat.txt` — a clean
-  `c7g.2xlarge` (AWS Graviton3, aarch64) EC2 host, OpenSSL 3.6.3, rustls 0.23.41,
-  Zig 0.15.2 ReleaseFast, git revision `e39f5a6dd38bbad644a4a2187d51e7370df6caaf`,
-  `--count 10 --benchtime 500ms`.
+  `docs/research/perf/20261202-215006-ec2-c7g-2xlarge/benchstat.txt` — a clean
+  `c7g.2xlarge` (AWS Graviton3 / Neoverse-V1, aarch64) EC2 host, OpenSSL 3.6.5,
+  rustls 0.23.45, Zig 0.17.0 ReleaseFast (`cpu: neoverse_v1`), git revision
+  `52bd2826f851a8844d9253527243e9df5b527e2b`, `--count 10 --benchtime 500ms`.
+  This host-native capture supersedes the earlier `c7g.2xlarge` capture
+  (`docs/research/perf/20260712-201912-ec2-c7g-2xlarge/`, built with `apple_m1`
+  before #229) as the canonical aarch64 Linux baseline (#233).
 
 - **macOS (Apple Silicon):**
   `docs/research/perf/20260713-003534-macos-m1max/benchstat.txt` — an Apple M1 Max
@@ -597,32 +600,18 @@ Three n=10 wall-time captures cover the three platforms:
   git revision `80083f50505d46bbbea6e6a4cee688925667a9a5`, `--count 10 --benchtime
   500ms`.
 
-Every capture records the CPU model its binaries were built for in the
-benchmark header. The x86_64 captures were built for `sapphirerapids`, matching
-the Xeon 8488C hosts. The macOS capture was built for `apple_m1`, matching the
-M1 Max host. The aarch64 Linux captures were built for `apple_m1` regardless
-of host because the build pinned that model until #229: the `c7g.2xlarge` rows
-are not host-native Graviton code and need a re-take. After #229 the default
-target is the host CPU, and a new capture records the host model
-(`neoverse_v3` on `launchpad`).
-
-The post-fix launchpad re-take is
-`docs/research/perf/20261127-060603-launchpad-neoverse-v3/`. Its headers record
-`cpu: neoverse_v3`, and its 45 app-data rows were taken at n=10. It covers the
-record and app-data rows, not the handshake or parser rows, and it does not
-replace the `c7g.2xlarge` baseline.
+Every canonical capture records a host-matching CPU model in its benchmark
+header: `sapphirerapids` on x86_64 `c7i.2xlarge`, `neoverse_v1` on aarch64
+`c7g.2xlarge`, and `apple_m1` on macOS M1 Max. An additional host-native
+aarch64 capture on `launchpad` (`cpu: neoverse_v3`, n=10 app-data rows) is
+committed at `docs/research/perf/20261127-060603-launchpad-neoverse-v3/`.
 
 Row-level perf/disassembly evidence for the x86_64 headline AES-GCM row and
 the small-record ChaCha20 row is under
 `docs/research/perf/20260705-215953-ec2-c7i-2xlarge-row-perf/explanations/`.
 
 All three n=10 captures produce formal confidence intervals (`± 0%` to `± 5%`
-across rows) and p=0.000 for every comparable row. The deltas are large
-(the smallest ztls win on a comparable AES-GCM row is +69.86% on x86_64; the
-largest is +261%), so the result is decisive, not marginal. The aarch64 capture
-was built for `apple_m1` while libssl and rustls were built for the host, so
-its deltas are not a host-native Graviton baseline. The direction of the win
-holds, but those rows need a re-take before they are quoted as host-native.
+across rows) and p=0.000 for every comparable row.
 
 ### The claim
 
@@ -631,22 +620,26 @@ sizes × 3 cipher suites), on all three platforms (x86_64 `c7i.2xlarge`,
 aarch64 `c7g.2xlarge`, and macOS Apple M1 Max):
 
 1. **ztls is faster than OpenSSL libssl on every comparable app-data row, on
-   all three platforms.** The delta ranges from +4% (ChaCha20, 16384B
-   ping-pong, aarch64) to +261% (AES-128-GCM, 16B client→server, x86_64).
-   ztls reaches the OpenSSL AEAD primitive with substantially less TLS
+   all three platforms.** The delta ranges from +2.36% (ChaCha20, 16384B
+   ping-pong, aarch64 `c7g.2xlarge`) to +261% (AES-128-GCM, 16B client→server,
+   x86_64). ztls reaches the OpenSSL AEAD primitive with substantially less TLS
    wrapper work than libssl's memory-BIO path.
 
-2. **ztls is faster than rustls on all AES-GCM rows on all three platforms**
-   (30 rows each: AES-128-GCM and AES-256-GCM, all three directions, all five
-   sizes). On x86_64 the delta ranges from +69.86% to +131%; on aarch64 from
-   +39.30% to +78%; on macOS from +59.51% to +127%. ztls executes fewer cycles,
-   fewer instructions, and fewer branches than rustls on the x86_64 AES-GCM
-   ping-pong row (see the row-perf explanation: ztls ~54.8% of rustls
-   cycles/op, ~53.6% of rustls instructions/op).
+2. **ztls is faster than rustls on AES-GCM across x86_64 and macOS, and on 26
+   of 30 AES-GCM rows on host-native aarch64 `c7g.2xlarge`.** On x86_64 the
+   delta ranges from +69.86% to +131% (all 30 rows); on macOS from +59.51% to
+   +127% (all 30 rows); on `c7g.2xlarge`, ztls wins every `AppClientToServer`
+   row (+13.3% to +70.0%), every `AppPingPong` row (+5.9% to +72.6%), and every
+   `AppServerToClient` row from 1350B upward (+12.8% to +66.7%), while trailing
+   rustls narrowly on tiny 16B and 128B `AppServerToClient` rows (-0.69% to
+   -5.60%, where the server→client path adds ~120 ns over client→server). ztls
+   executes fewer cycles, fewer instructions, and fewer branches than rustls on
+   the x86_64 AES-GCM ping-pong row (see the row-perf explanation: ztls ~54.8%
+   of rustls cycles/op, ~53.6% of rustls instructions/op).
 
 3. **ztls is faster than rustls on large ChaCha20 records on all three
-   platforms** (8192B and 16384B: x86_64 +66% to +87%, aarch64 +4% to +8%,
-   macOS +20% to +21%) and approximately ties at 1350B.
+   platforms** (8192B and 16384B: x86_64 +66% to +87%, aarch64 +3.4% to +7.4%,
+   macOS +20% to +21%).
 
 4. **The ChaCha20 small-record comparison with rustls is platform-dependent.**
    On x86_64, ztls is slower than rustls on small ChaCha20 records (16B and
@@ -654,13 +647,11 @@ aarch64 `c7g.2xlarge`, and macOS Apple M1 Max):
    tiny records than ztls's OpenSSL EVP path. The row-perf evidence shows the
    ztls samples are overwhelmingly in OpenSSL's ChaCha20 symbols, not in ztls
    record framing — so the fix is a backend-specific faster ChaCha path, not
-   record-path work. On aarch64 (Graviton), this loss largely disappears: 16B
-   is a tie, rustls is ~20% faster at 128B, ztls wins from 1350B upward. On
-   macOS (Apple Silicon), ztls actually WINS at 16B (+8% to +12%), loses only
-   at 128B (-19% to -24%), and wins from 1350B upward. OpenSSL's ARM NEON
-   ChaCha20 is more competitive with ring's ARM path than the x86_64 EVP path
-   is with ring's AVX path. The x86_64 small-record loss is documented, not
-   hidden.
+   record-path work. On host-native aarch64 (`c7g.2xlarge`), rustls leads on
+   16B through 1350B ChaCha20 (-4.8% to -31.1%), and ztls leads from 8192B
+   upward (+3.4% to +7.4%). On macOS (Apple Silicon), ztls wins at 16B (+8% to
+   +12%), loses only at 128B (-19% to -24%), and wins from 1350B upward. The
+   small-record ChaCha20 loss is documented, not hidden.
 
 ### Headline rows
 
@@ -675,11 +666,12 @@ are typically AES-GCM, with 1350B near the common MTU boundary):
 | AppClientToServer AES-128-GCM 1350 | 392.0 ns | 932.1 ns | 720.9 ns | 2.38× faster | 1.84× faster |
 | AppPingPong ChaCha20 16384 | 17.16 µs | 20.77 µs | 32.08 µs | 1.21× faster | 1.87× faster |
 | AppPingPong ChaCha20 16 | 2.267 µs | 3.947 µs | 1.018 µs | 1.74× faster | 0.45× (loss) |
-| **aarch64 (c7g.2xlarge, Graviton4)** ||||||
-| AppPingPong AES-128-GCM 1350 | 1.929 µs | 3.602 µs | 2.714 µs | 1.87× faster | 1.41× faster |
-| AppPingPong AES-128-GCM 16384 | 11.08 µs | 14.21 µs | 19.74 µs | 1.28× faster | 1.78× faster |
-| AppPingPong ChaCha20 16384 | 54.91 µs | 57.09 µs | 59.56 µs | 1.04× faster | 1.08× faster |
-| AppPingPong ChaCha20 16 | 1.868 µs | 3.408 µs | 1.897 µs | 1.82× faster | 1.02× (tie) |
+| **aarch64 (c7g.2xlarge, Graviton3 / Neoverse-V1)** ||||||
+| AppPingPong AES-128-GCM 1350 | 2.259 µs | 3.555 µs | 2.701 µs | 1.57× faster | 1.20× faster |
+| AppPingPong AES-128-GCM 16384 | 11.42 µs | 14.19 µs | 19.72 µs | 1.24× faster | 1.73× faster |
+| AppClientToServer AES-128-GCM 16384 | 5.651 µs | 7.095 µs | 9.607 µs | 1.26× faster | 1.70× faster |
+| AppPingPong ChaCha20 16384 | 55.67 µs | 56.98 µs | 59.53 µs | 1.02× faster | 1.07× faster |
+| AppPingPong ChaCha20 16 | 2.221 µs | 3.300 µs | 1.888 µs | 1.49× faster | 0.85× (loss) |
 | **macOS (Apple M1 Max)** ||||||
 | AppPingPong AES-128-GCM 1350 | 1.040 µs | 2.087 µs | 1.883 µs | 2.01× faster | 1.81× faster |
 | AppPingPong AES-128-GCM 16384 | 8.221 µs | 11.593 µs | 14.497 µs | 1.41× faster | 1.76× faster |

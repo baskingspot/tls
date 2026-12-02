@@ -141,18 +141,20 @@ of malformed input.
 No performance measurement compares native against libcrypto. The captures
 below measure libcrypto builds.
 
-Three n=10 captures, on an Intel `c7i.2xlarge`, a Graviton `c7g.2xlarge`, and
-an Apple M1 Max. On every comparable application-data row, tls is faster than
-OpenSSL libssl. Against rustls it wins every AES-GCM row and loses on small
-ChaCha20 records, where rustls's ring path beats OpenSSL EVP.
+Three host-native n=10 captures, on an Intel `c7i.2xlarge` (`sapphirerapids`),
+a Graviton3 `c7g.2xlarge` (`neoverse_v1`), and an Apple M1 Max (`apple_m1`). On
+every comparable application-data row, tls is faster than OpenSSL libssl.
+Against rustls it wins every AES-GCM row on x86_64 and macOS and 26 of 30
+AES-GCM rows on `c7g.2xlarge` (trailing by 0.7–5.6% on 16B and 128B
+server-to-client rows), wins large ChaCha20 records on all three platforms, and
+loses on small ChaCha20 records where rustls's ring path beats OpenSSL EVP.
 
-The x86_64 capture was built for `sapphirerapids` and the macOS capture for
-`apple_m1`, both matching their hosts. The aarch64 Linux capture was built for
-`apple_m1` on the Graviton host because the build pinned that model until #229.
-Its rows are not a host-native Graviton baseline. A host-native launchpad
-re-take is committed at
-`docs/research/perf/20261127-060603-launchpad-neoverse-v3/`; the `c7g.2xlarge`
-baseline still needs one.
+The canonical aarch64 `c7g.2xlarge` capture at
+`docs/research/perf/20261202-215006-ec2-c7g-2xlarge/` (`cpu: neoverse_v1`,
+revision `52bd282`) supersedes the earlier `apple_m1`-pinned capture from
+before #229 (#233). A second host-native aarch64 capture on `launchpad`
+(`neoverse_v3`) is committed at
+`docs/research/perf/20261127-060603-launchpad-neoverse-v3/`.
 
 The row-by-row accounting, including which rows are not comparable across
 implementations and why, is in `docs/research/PERFORMANCE.md`. The raw captures
@@ -192,8 +194,9 @@ The row is reported on its own.
 - **Caller obligations.** Ticket storage, expiry, rotation, replay rejection,
   SNI partitioning, 0-RTT anti-replay, trust anchors, and the drive loop belong
   to you. The engine documents the seam; it does not enforce your policy.
-- **The hardware matrix.** AMD, Graviton3, and Intel Macs are not measured. The
-  claims cover the three captures named above.
+- **The hardware matrix.** AMD, Graviton4, and Intel Macs are not measured. The
+  claims cover the three captures named above (plus the `launchpad`
+  Neoverse-V3 re-take).
 - **The C ABI.** Client lifecycle only. Server shims, record-buffer access, and
   certificate verification do not exist in C yet.
 - **HTTP readiness client's dependency revision.** The caller-driven server

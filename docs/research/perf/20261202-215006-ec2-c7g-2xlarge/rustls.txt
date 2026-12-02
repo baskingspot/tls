@@ -1,0 +1,631 @@
+# rustls in-memory benchmark
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3292	    180322 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3330	    180198 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3327	    180125 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3330	    180145 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3328	    180022 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3327	    180182 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3332	    180141 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3330	    180068 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3332	    180158 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3331	    180135 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	       102.5 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	    100305 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	       143.6 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	     57158 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	      2674 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	       102.4 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	    100381 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	       145.0 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	     57167 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	      2681 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	       102.6 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	    100285 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	       143.2 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	     57164 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	      2677 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	       102.7 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	    100383 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	       143.4 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	     57152 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	      2679 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	       104.1 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	    100313 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	       145.0 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	     57136 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	      2679 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3326	       105.1 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3326	    100304 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3326	       143.4 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3326	     57183 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3326	      2684 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	       102.7 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	    100374 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	       143.4 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	     57147 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3324	      2673 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3326	       102.6 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3326	    100309 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3326	       143.2 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3326	     57135 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3326	      2683 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	       102.6 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	    100376 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	       150.0 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	     57144 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3325	      2674 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3327	       102.6 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3327	    100367 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3327	       151.3 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3327	     57126 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1	    3327	      2682 ns/op
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       585.6 ns/op	  27.32 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       586.0 ns/op	  27.30 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       585.1 ns/op	  27.34 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       586.5 ns/op	  27.28 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       585.7 ns/op	  27.32 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       586.2 ns/op	  27.30 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       586.6 ns/op	  27.28 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       585.2 ns/op	  27.34 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       585.5 ns/op	  27.33 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       586.7 ns/op	  27.27 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       590.9 ns/op	  27.08 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       590.8 ns/op	  27.08 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       590.9 ns/op	  27.08 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       591.0 ns/op	  27.07 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       590.3 ns/op	  27.10 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       591.0 ns/op	  27.07 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       591.5 ns/op	  27.05 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       590.8 ns/op	  27.08 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       591.4 ns/op	  27.06 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       590.6 ns/op	  27.09 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	  496717	      1208 ns/op	  26.49 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	  496839	      1208 ns/op	  26.50 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	  496027	      1208 ns/op	  26.48 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	  496767	      1207 ns/op	  26.51 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	  496851	      1207 ns/op	  26.51 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	  496684	      1208 ns/op	  26.50 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	  496934	      1208 ns/op	  26.50 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	  497161	      1207 ns/op	  26.50 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	  496357	      1209 ns/op	  26.47 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16	  496083	      1208 ns/op	  26.49 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  938560	       638.5 ns/op	 200.46 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  942172	       638.2 ns/op	 200.58 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  939621	       638.1 ns/op	 200.60 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  938654	       638.2 ns/op	 200.57 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  940044	       637.9 ns/op	 200.66 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  937258	       638.5 ns/op	 200.48 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  932646	       639.1 ns/op	 200.28 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  938942	       637.4 ns/op	 200.80 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  937288	       638.6 ns/op	 200.44 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  939692	       638.7 ns/op	 200.40 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  935395	       642.4 ns/op	 199.24 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  933627	       642.4 ns/op	 199.26 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  934254	       642.9 ns/op	 199.08 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  929622	       643.0 ns/op	 199.06 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  931766	       642.5 ns/op	 199.21 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  933436	       643.1 ns/op	 199.05 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  930970	       642.7 ns/op	 199.15 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  933586	       642.2 ns/op	 199.30 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  931587	       643.2 ns/op	 199.01 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  933945	       642.9 ns/op	 199.10 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  456051	      1314 ns/op	 194.85 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  456168	      1313 ns/op	 194.91 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  456933	      1314 ns/op	 194.82 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  456007	      1314 ns/op	 194.88 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  456525	      1313 ns/op	 194.92 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  456309	      1313 ns/op	 194.90 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  456819	      1314 ns/op	 194.85 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  456639	      1313 ns/op	 194.93 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  456248	      1313 ns/op	 195.01 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=128	  456320	      1314 ns/op	 194.89 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  428959	      1399 ns/op	 964.88 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  428720	      1398 ns/op	 965.63 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  429621	      1397 ns/op	 966.67 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  429692	      1395 ns/op	 967.42 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  429759	      1397 ns/op	 966.69 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  428886	      1398 ns/op	 965.75 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  447135	      1340 ns/op	1007.84 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  448190	      1340 ns/op	1007.83 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  447955	      1339 ns/op	1008.43 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  447398	      1340 ns/op	1007.67 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  447499	      1340 ns/op	1007.42 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  447619	      1340 ns/op	1007.54 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  447631	      1339 ns/op	1007.97 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  446943	      1340 ns/op	1007.24 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  447752	      1340 ns/op	1007.58 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  447709	      1340 ns/op	1007.69 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  447871	      1340 ns/op	1007.81 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  447955	      1339 ns/op	1008.00 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  447037	      1339 ns/op	1008.03 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  443556	      1340 ns/op	1007.71 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  222051	      2701 ns/op	 999.79 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  222051	      2701 ns/op	 999.59 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  222097	      2699 ns/op	1000.27 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  222123	      2701 ns/op	 999.61 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  222226	      2700 ns/op	 999.92 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  222168	      2702 ns/op	 999.37 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  222048	      2702 ns/op	 999.33 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  212553	      2822 ns/op	 956.73 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  212487	      2823 ns/op	 956.59 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=1350	  221892	      2700 ns/op	 999.95 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118520	      5063 ns/op	1617.91 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118602	      5058 ns/op	1619.72 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118551	      5059 ns/op	1619.14 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118598	      5059 ns/op	1619.42 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118594	      5058 ns/op	1619.48 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118566	      5059 ns/op	1619.18 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118474	      5064 ns/op	1617.77 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118608	      5057 ns/op	1619.77 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118545	      5062 ns/op	1618.25 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118590	      5059 ns/op	1619.38 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118562	      5061 ns/op	1618.68 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118474	      5062 ns/op	1618.37 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118575	      5059 ns/op	1619.14 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118422	      5064 ns/op	1617.76 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118322	      5058 ns/op	1619.58 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118388	      5069 ns/op	1616.20 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118513	      5062 ns/op	1618.29 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118411	      5068 ns/op	1616.27 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118612	      5058 ns/op	1619.62 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	  118508	      5063 ns/op	1618.00 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	   58510	     10253 ns/op	1597.94 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	   58516	     10260 ns/op	1596.80 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	   58503	     10247 ns/op	1598.84 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	   58333	     10273 ns/op	1594.91 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	   58515	     10255 ns/op	1597.72 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	   58474	     10258 ns/op	1597.23 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	   58510	     10252 ns/op	1598.14 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	   58510	     10255 ns/op	1597.73 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	   58566	     10244 ns/op	1599.45 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=8192	   58039	     10325 ns/op	1586.84 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62382	      9602 ns/op	1706.27 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62341	      9623 ns/op	1702.59 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62478	      9607 ns/op	1705.37 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62461	      9607 ns/op	1705.49 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62354	      9625 ns/op	1702.31 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62476	      9605 ns/op	1705.70 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62458	      9606 ns/op	1705.62 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62450	      9607 ns/op	1705.38 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62488	      9605 ns/op	1705.82 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62448	      9605 ns/op	1705.69 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62544	      9600 ns/op	1706.75 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62444	      9612 ns/op	1704.57 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62482	      9605 ns/op	1705.82 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62511	      9598 ns/op	1706.98 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62480	      9604 ns/op	1705.88 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62431	      9611 ns/op	1704.80 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62510	      9595 ns/op	1707.57 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62415	      9611 ns/op	1704.65 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62444	      9611 ns/op	1704.66 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   62491	      9597 ns/op	1707.14 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   30591	     19600 ns/op	1671.87 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   30574	     19626 ns/op	1669.63 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   30602	     19612 ns/op	1670.83 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   30411	     19736 ns/op	1660.34 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   30392	     19734 ns/op	1660.52 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   30448	     19688 ns/op	1664.33 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   30412	     19728 ns/op	1661.02 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   30448	     19704 ns/op	1663.04 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   30324	     19784 ns/op	1656.26 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_128_GCM_SHA256/size=16384	   30409	     19727 ns/op	1661.06 MB/s
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	    197826 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3033	    197827 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3032	    197780 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3032	    197848 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3031	    197807 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3032	    197800 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3032	    197787 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3032	    197737 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3032	    197800 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3033	    197757 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3030	       103.8 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3030	    107656 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3030	       143.4 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3030	     66325 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3030	      4798 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3026	       103.1 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3026	    107736 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3026	       141.9 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3026	     66335 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3026	      4797 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	       103.1 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	    107736 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	       141.9 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	     66282 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	      4826 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	       103.1 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	    107677 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	       141.6 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	     66352 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	      4797 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	       103.1 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	    107712 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	       141.8 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	     66290 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	      4809 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3026	       103.1 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3026	    107701 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3026	       141.7 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3026	     66310 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3026	      4808 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3027	       104.9 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3027	    107739 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3027	       141.7 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3027	     66391 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3027	      4793 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3024	       103.1 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3024	    107745 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3024	       141.7 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3024	     66342 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3024	      4789 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3027	       103.2 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3027	    107716 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3027	       141.7 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3027	     66322 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3027	      4803 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	       105.4 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	    107720 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	       141.7 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	     66367 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1	    3028	      4799 ns/op
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       582.7 ns/op	  27.46 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       583.3 ns/op	  27.43 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       583.0 ns/op	  27.44 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       582.2 ns/op	  27.48 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       582.7 ns/op	  27.46 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       582.4 ns/op	  27.47 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       582.8 ns/op	  27.45 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       582.7 ns/op	  27.46 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       582.5 ns/op	  27.47 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       582.6 ns/op	  27.46 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       587.5 ns/op	  27.24 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       587.4 ns/op	  27.24 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       587.4 ns/op	  27.24 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       587.3 ns/op	  27.24 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       587.4 ns/op	  27.24 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       586.9 ns/op	  27.26 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       587.7 ns/op	  27.22 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       587.0 ns/op	  27.26 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       587.5 ns/op	  27.24 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	 1000000	       587.1 ns/op	  27.25 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	  497787	      1206 ns/op	  26.54 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	  497683	      1206 ns/op	  26.54 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	  497053	      1205 ns/op	  26.55 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	  497296	      1206 ns/op	  26.53 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	  497460	      1207 ns/op	  26.52 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	  497068	      1206 ns/op	  26.54 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	  497355	      1206 ns/op	  26.54 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	  497384	      1206 ns/op	  26.53 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	  498110	      1206 ns/op	  26.54 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16	  497676	      1206 ns/op	  26.53 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  932756	       643.6 ns/op	 198.87 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  932211	       643.9 ns/op	 198.78 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  932752	       643.4 ns/op	 198.93 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  932000	       643.2 ns/op	 199.00 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  933196	       644.1 ns/op	 198.74 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  931448	       643.0 ns/op	 199.06 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  929083	       643.6 ns/op	 198.87 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  931041	       643.3 ns/op	 198.97 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  933526	       643.2 ns/op	 198.99 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  931330	       643.6 ns/op	 198.89 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  924062	       647.9 ns/op	 197.55 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  925041	       647.5 ns/op	 197.67 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  925948	       647.6 ns/op	 197.64 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  926841	       647.7 ns/op	 197.63 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  923595	       647.7 ns/op	 197.61 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  926978	       646.8 ns/op	 197.88 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  925296	       647.7 ns/op	 197.61 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  927584	       647.2 ns/op	 197.78 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  926769	       647.2 ns/op	 197.77 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  926677	       647.3 ns/op	 197.75 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  452655	      1325 ns/op	 193.15 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  452305	      1325 ns/op	 193.19 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  453246	      1325 ns/op	 193.17 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  453225	      1325 ns/op	 193.17 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  452522	      1325 ns/op	 193.18 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  453051	      1325 ns/op	 193.24 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  452821	      1326 ns/op	 193.13 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  452449	      1325 ns/op	 193.25 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  452437	      1325 ns/op	 193.27 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=128	  451850	      1326 ns/op	 193.08 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  407750	      1470 ns/op	 918.56 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  408573	      1469 ns/op	 918.82 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  408259	      1470 ns/op	 918.65 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  408669	      1469 ns/op	 918.80 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  408343	      1470 ns/op	 918.68 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  408660	      1468 ns/op	 919.39 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  407844	      1469 ns/op	 918.70 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  408523	      1469 ns/op	 918.76 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  408690	      1469 ns/op	 918.94 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  408416	      1468 ns/op	 919.44 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  406291	      1478 ns/op	 913.68 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  405704	      1477 ns/op	 913.71 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  405356	      1477 ns/op	 913.72 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  406441	      1478 ns/op	 913.51 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  406255	      1477 ns/op	 913.84 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  406178	      1477 ns/op	 914.19 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  406155	      1476 ns/op	 914.45 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  405889	      1477 ns/op	 913.87 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  406531	      1477 ns/op	 913.86 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  406566	      1476 ns/op	 914.48 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  201252	      2979 ns/op	 906.20 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  201265	      2979 ns/op	 906.19 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  201492	      2980 ns/op	 906.03 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  201232	      2980 ns/op	 906.03 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  201484	      2978 ns/op	 906.60 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  201220	      2980 ns/op	 905.96 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  201286	      2979 ns/op	 906.21 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  201481	      2978 ns/op	 906.63 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  201285	      2978 ns/op	 906.50 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=1350	  201279	      2979 ns/op	 906.26 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108192	      5543 ns/op	1478.00 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108315	      5539 ns/op	1478.91 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108091	      5551 ns/op	1475.77 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108244	      5542 ns/op	1478.15 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108331	      5539 ns/op	1478.98 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108086	      5551 ns/op	1475.74 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108218	      5543 ns/op	1478.01 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108284	      5540 ns/op	1478.78 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108102	      5550 ns/op	1476.13 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  107964	      5542 ns/op	1478.08 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  107932	      5559 ns/op	1473.71 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108326	      5538 ns/op	1479.13 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  107841	      5548 ns/op	1476.66 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108194	      5546 ns/op	1477.13 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108128	      5549 ns/op	1476.34 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108344	      5540 ns/op	1478.77 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  107931	      5558 ns/op	1473.78 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108291	      5538 ns/op	1479.29 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108139	      5550 ns/op	1476.01 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	  108212	      5545 ns/op	1477.27 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	   53710	     11166 ns/op	1467.32 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	   53740	     11150 ns/op	1469.45 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	   53745	     11161 ns/op	1468.01 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	   53820	     11149 ns/op	1469.52 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	   53785	     11153 ns/op	1468.98 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	   53820	     11150 ns/op	1469.35 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	   53766	     11163 ns/op	1467.67 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	   53806	     11144 ns/op	1470.23 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	   53706	     11156 ns/op	1468.61 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=8192	   53810	     11149 ns/op	1469.50 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56570	     10606 ns/op	1544.75 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56574	     10601 ns/op	1545.56 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56600	     10599 ns/op	1545.77 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56578	     10606 ns/op	1544.72 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56602	     10602 ns/op	1545.38 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56614	     10599 ns/op	1545.80 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56566	     10606 ns/op	1544.77 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56580	     10603 ns/op	1545.27 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56541	     10597 ns/op	1546.14 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56590	     10607 ns/op	1544.62 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56646	     10592 ns/op	1546.77 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56637	     10592 ns/op	1546.82 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56691	     10583 ns/op	1548.20 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56646	     10592 ns/op	1546.86 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56646	     10589 ns/op	1547.22 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56601	     10587 ns/op	1547.57 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56653	     10591 ns/op	1546.90 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56625	     10596 ns/op	1546.21 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56697	     10581 ns/op	1548.47 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   56656	     10593 ns/op	1546.75 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   27964	     21463 ns/op	1526.72 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   27975	     21450 ns/op	1527.63 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   27958	     21461 ns/op	1526.85 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   27962	     21446 ns/op	1527.95 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   27940	     21477 ns/op	1525.72 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   27985	     21445 ns/op	1527.98 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   27958	     21466 ns/op	1526.53 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   27975	     21444 ns/op	1528.05 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   27932	     21465 ns/op	1526.60 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_AES_256_GCM_SHA384/size=16384	   27963	     21448 ns/op	1527.79 MB/s
+BenchmarkHandshake/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3319	    180566 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3324	    180377 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3326	    180410 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3325	    180387 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3324	    180374 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3325	    180416 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3324	    180337 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3325	    180378 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3324	    180446 ns/op
+BenchmarkHandshake/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3325	    180381 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3324	       103.8 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3324	    100237 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3324	       155.3 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3324	     57309 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3324	      2734 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3322	       101.5 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3322	    100368 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3322	       155.3 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3322	     57265 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3322	      2739 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3316	       101.6 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3316	    100314 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3316	       155.2 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3316	     57296 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3316	      2748 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3318	       101.7 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3318	    100383 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3318	       155.1 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3318	     57266 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3318	      2738 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	       101.5 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	    100329 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	       152.2 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	     57285 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	      2736 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	       101.7 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	    100346 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	       142.4 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	     57278 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	      2742 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	       105.4 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	    100335 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	       142.5 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	     57288 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	      2753 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	       101.6 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	    100328 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	       142.6 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	     57291 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3320	      2742 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	       101.6 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	    100332 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	       144.2 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	     57310 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	      2744 ns/op
+BenchmarkHandshakeClientStart/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	       101.5 ns/op
+BenchmarkHandshakeServerAccept/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	    100300 ns/op
+BenchmarkHandshakeServerFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	       142.6 ns/op
+BenchmarkHandshakeClientFlight/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	     57291 ns/op
+BenchmarkHandshakeServerFinished/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1	    3321	      2757 ns/op
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  636375	       929.7 ns/op	  17.21 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  645646	       929.2 ns/op	  17.22 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  644962	       929.8 ns/op	  17.21 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  644745	       929.7 ns/op	  17.21 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  646099	       929.2 ns/op	  17.22 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  645975	       929.8 ns/op	  17.21 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  644317	       930.0 ns/op	  17.20 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  645405	       929.1 ns/op	  17.22 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  645302	       930.0 ns/op	  17.21 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  644823	       929.7 ns/op	  17.21 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  640500	       935.7 ns/op	  17.10 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  640664	       935.4 ns/op	  17.10 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  640089	       936.0 ns/op	  17.09 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  639943	       936.4 ns/op	  17.09 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  641013	       935.7 ns/op	  17.10 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  641011	       935.8 ns/op	  17.10 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  639601	       935.7 ns/op	  17.10 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  640518	       935.7 ns/op	  17.10 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  641600	       936.0 ns/op	  17.09 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  641044	       936.0 ns/op	  17.09 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  317635	      1887 ns/op	  16.95 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  317308	      1890 ns/op	  16.93 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  317934	      1886 ns/op	  16.97 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  317860	      1888 ns/op	  16.94 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  317413	      1890 ns/op	  16.93 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  317768	      1887 ns/op	  16.95 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  317820	      1888 ns/op	  16.95 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  317798	      1888 ns/op	  16.95 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  317730	      1887 ns/op	  16.96 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  317533	      1888 ns/op	  16.95 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  496219	      1208 ns/op	 105.98 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  496568	      1208 ns/op	 105.99 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  496366	      1208 ns/op	 105.99 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  496764	      1208 ns/op	 105.99 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  496676	      1208 ns/op	 105.98 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  496512	      1208 ns/op	 105.98 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  496190	      1208 ns/op	 105.98 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  496720	      1208 ns/op	 105.97 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  496594	      1208 ns/op	 105.97 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  496140	      1208 ns/op	 105.98 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  494049	      1215 ns/op	 105.39 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  493782	      1214 ns/op	 105.40 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  493459	      1214 ns/op	 105.47 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  494548	      1214 ns/op	 105.45 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  494224	      1214 ns/op	 105.46 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  494244	      1214 ns/op	 105.40 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  494403	      1214 ns/op	 105.42 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  493886	      1214 ns/op	 105.45 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  493411	      1214 ns/op	 105.46 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  494372	      1214 ns/op	 105.42 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  245468	      2444 ns/op	 104.76 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  245491	      2444 ns/op	 104.75 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  245540	      2443 ns/op	 104.78 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  245523	      2443 ns/op	 104.77 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  245407	      2444 ns/op	 104.76 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  245556	      2443 ns/op	 104.80 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  245511	      2443 ns/op	 104.78 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  243890	      2444 ns/op	 104.76 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  245625	      2443 ns/op	 104.77 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  245662	      2443 ns/op	 104.79 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168279	      3567 ns/op	 378.51 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168142	      3568 ns/op	 378.35 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168226	      3567 ns/op	 378.48 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168085	      3569 ns/op	 378.27 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168105	      3568 ns/op	 378.33 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168172	      3569 ns/op	 378.28 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168073	      3568 ns/op	 378.34 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168099	      3567 ns/op	 378.46 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168043	      3570 ns/op	 378.19 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168085	      3569 ns/op	 378.30 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168903	      3550 ns/op	 380.32 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168960	      3551 ns/op	 380.13 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168813	      3553 ns/op	 379.93 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168945	      3550 ns/op	 380.24 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  169004	      3550 ns/op	 380.26 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168856	      3553 ns/op	 379.99 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  169005	      3550 ns/op	 380.34 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168940	      3550 ns/op	 380.25 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  168838	      3553 ns/op	 379.94 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  169008	      3550 ns/op	 380.29 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   84064	      7135 ns/op	 378.44 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   84100	      7133 ns/op	 378.52 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   84064	      7137 ns/op	 378.29 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   84062	      7137 ns/op	 378.31 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   84052	      7137 ns/op	 378.32 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   83836	      7137 ns/op	 378.31 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   84100	      7137 ns/op	 378.31 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   84079	      7135 ns/op	 378.42 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   83912	      7138 ns/op	 378.28 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   84062	      7138 ns/op	 378.26 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39229	     15298 ns/op	 535.50 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39210	     15299 ns/op	 535.47 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39223	     15299 ns/op	 535.46 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39220	     15296 ns/op	 535.55 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39214	     15301 ns/op	 535.39 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39228	     15295 ns/op	 535.61 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39229	     15296 ns/op	 535.57 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39220	     15300 ns/op	 535.42 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39230	     15297 ns/op	 535.53 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39236	     15292 ns/op	 535.69 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39202	     15286 ns/op	 535.92 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39265	     15281 ns/op	 536.10 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39235	     15297 ns/op	 535.54 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39268	     15278 ns/op	 536.19 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39213	     15285 ns/op	 535.94 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39252	     15289 ns/op	 535.80 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39248	     15290 ns/op	 535.77 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39266	     15278 ns/op	 536.19 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39198	     15295 ns/op	 535.61 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   39268	     15283 ns/op	 536.02 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   19579	     30647 ns/op	 534.61 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   19582	     30647 ns/op	 534.60 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   19581	     30642 ns/op	 534.70 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   19582	     30642 ns/op	 534.69 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   19580	     30642 ns/op	 534.70 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   19575	     30633 ns/op	 534.85 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   19574	     30639 ns/op	 534.74 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   19576	     30637 ns/op	 534.78 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   19582	     30641 ns/op	 534.70 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   19585	     30639 ns/op	 534.74 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20179	     29736 ns/op	 550.98 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20184	     29731 ns/op	 551.07 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20178	     29746 ns/op	 550.79 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20176	     29735 ns/op	 551.00 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20184	     29733 ns/op	 551.04 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20178	     29734 ns/op	 551.02 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20174	     29729 ns/op	 551.12 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20175	     29723 ns/op	 551.22 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20178	     29741 ns/op	 550.89 MB/s
+BenchmarkAppClientToServer/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20179	     29734 ns/op	 551.01 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20181	     29734 ns/op	 551.01 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20190	     29724 ns/op	 551.20 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20184	     29731 ns/op	 551.08 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20187	     29726 ns/op	 551.17 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20184	     29724 ns/op	 551.20 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20181	     29718 ns/op	 551.32 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20174	     29728 ns/op	 551.14 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20184	     29713 ns/op	 551.41 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20175	     29725 ns/op	 551.19 MB/s
+BenchmarkAppServerToClient/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   20187	     29729 ns/op	 551.11 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     59543 ns/op	 550.32 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     59510 ns/op	 550.63 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     59540 ns/op	 550.35 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     59512 ns/op	 550.61 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     59539 ns/op	 550.36 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     59525 ns/op	 550.49 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     59524 ns/op	 550.50 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     59530 ns/op	 550.44 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     59528 ns/op	 550.47 MB/s
+BenchmarkAppPingPong/impl=rustls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     59519 ns/op	 550.54 MB/s

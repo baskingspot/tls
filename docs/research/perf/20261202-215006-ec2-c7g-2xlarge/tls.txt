@@ -1,0 +1,1483 @@
+target: aarch64-linux-gnu
+cpu: neoverse_v1
+mode: fast
+BenchmarkLastIndexNonZeroNoPadding16	334879471	         1.000 ns/op
+BenchmarkLastIndexNonZeroNoPadding16	334687320	         1.000 ns/op
+BenchmarkLastIndexNonZeroNoPadding16	333051739	         1.000 ns/op
+BenchmarkLastIndexNonZeroNoPadding16	333640522	         1.000 ns/op
+BenchmarkLastIndexNonZeroNoPadding16	336470312	         1.000 ns/op
+BenchmarkLastIndexNonZeroNoPadding16	334285948	         1.000 ns/op
+BenchmarkLastIndexNonZeroNoPadding16	336438986	         1.000 ns/op
+BenchmarkLastIndexNonZeroNoPadding16	337694883	         1.000 ns/op
+BenchmarkLastIndexNonZeroNoPadding16	336427191	         1.000 ns/op
+BenchmarkLastIndexNonZeroNoPadding16	336646360	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding1To16	337405555	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding1To16	337210800	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding1To16	339055507	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding1To16	342293308	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding1To16	341339449	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding1To16	369878233	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding1To16	366222363	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding1To16	364764618	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding1To16	341855739	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding1To16	341331266	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding16To128	334823563	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding16To128	333079833	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding16To128	338556873	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding16To128	334045339	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding16To128	335960284	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding16To128	337061697	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding16To128	335230718	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding16To128	334884746	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding16To128	334877822	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding16To128	334586380	         1.000 ns/op
+BenchmarkLastIndexNonZeroPadding128To1350	66673356	         8.000 ns/op
+BenchmarkLastIndexNonZeroPadding128To1350	66779434	         8.000 ns/op
+BenchmarkLastIndexNonZeroPadding128To1350	66692691	         8.000 ns/op
+BenchmarkLastIndexNonZeroPadding128To1350	66465078	         8.000 ns/op
+BenchmarkLastIndexNonZeroPadding128To1350	66970174	         9.000 ns/op
+BenchmarkLastIndexNonZeroPadding128To1350	66927355	         9.000 ns/op
+BenchmarkLastIndexNonZeroPadding128To1350	66928460	         9.000 ns/op
+BenchmarkLastIndexNonZeroPadding128To1350	66555488	         9.000 ns/op
+BenchmarkLastIndexNonZeroPadding128To1350	66952897	         8.000 ns/op
+BenchmarkLastIndexNonZeroPadding128To1350	66960622	         8.000 ns/op
+BenchmarkLastIndexNonZeroAllZero1350	 6925152	        86.00 ns/op
+BenchmarkLastIndexNonZeroAllZero1350	 6924403	        86.00 ns/op
+BenchmarkLastIndexNonZeroAllZero1350	 6923116	        86.00 ns/op
+BenchmarkLastIndexNonZeroAllZero1350	 6924925	        86.00 ns/op
+BenchmarkLastIndexNonZeroAllZero1350	 6924537	        86.00 ns/op
+BenchmarkLastIndexNonZeroAllZero1350	 6923892	        86.00 ns/op
+BenchmarkLastIndexNonZeroAllZero1350	 6924452	        86.00 ns/op
+BenchmarkLastIndexNonZeroAllZero1350	 6927217	        86.00 ns/op
+BenchmarkLastIndexNonZeroAllZero1350	 6925598	        86.00 ns/op
+BenchmarkLastIndexNonZeroAllZero1350	 6923841	        86.00 ns/op
+BenchmarkNonceConstructVector	178455342	         3.000 ns/op
+BenchmarkNonceConstructVector	179560872	         3.000 ns/op
+BenchmarkNonceConstructVector	179794002	         3.000 ns/op
+BenchmarkNonceConstructVector	177496503	         3.000 ns/op
+BenchmarkNonceConstructVector	176877084	         3.000 ns/op
+BenchmarkNonceConstructVector	183177525	         3.000 ns/op
+BenchmarkNonceConstructVector	188307048	         3.000 ns/op
+BenchmarkNonceConstructVector	179901343	         3.000 ns/op
+BenchmarkNonceConstructVector	181164914	         3.000 ns/op
+BenchmarkNonceConstructVector	181279108	         3.000 ns/op
+BenchmarkParseHeaderCurrent	297399392	         2.000 ns/op
+BenchmarkParseHeaderCurrent	295377188	         2.000 ns/op
+BenchmarkParseHeaderCurrent	300720699	         2.000 ns/op
+BenchmarkParseHeaderCurrent	300409324	         2.000 ns/op
+BenchmarkParseHeaderCurrent	298233922	         2.000 ns/op
+BenchmarkParseHeaderCurrent	297874719	         2.000 ns/op
+BenchmarkParseHeaderCurrent	300461484	         1.000 ns/op
+BenchmarkParseHeaderCurrent	299912209	         2.000 ns/op
+BenchmarkParseHeaderCurrent	298118230	         2.000 ns/op
+BenchmarkParseHeaderCurrent	297763515	         2.000 ns/op
+BenchmarkWireReaderU8	311326722	         1.000 ns/op
+BenchmarkWireReaderU8	311340446	         1.000 ns/op
+BenchmarkWireReaderU8	311355002	         1.000 ns/op
+BenchmarkWireReaderU8	311338179	         1.000 ns/op
+BenchmarkWireReaderU8	311229931	         1.000 ns/op
+BenchmarkWireReaderU8	311311258	         1.000 ns/op
+BenchmarkWireReaderU8	311356527	         1.000 ns/op
+BenchmarkWireReaderU8	311304956	         1.000 ns/op
+BenchmarkWireReaderU8	311336275	         1.000 ns/op
+BenchmarkWireReaderU8	311329198	         1.000 ns/op
+BenchmarkWireReaderU16	311414631	         1.000 ns/op
+BenchmarkWireReaderU16	311373529	         1.000 ns/op
+BenchmarkWireReaderU16	311369347	         1.000 ns/op
+BenchmarkWireReaderU16	311370367	         1.000 ns/op
+BenchmarkWireReaderU16	311290179	         1.000 ns/op
+BenchmarkWireReaderU16	311388470	         1.000 ns/op
+BenchmarkWireReaderU16	311400344	         1.000 ns/op
+BenchmarkWireReaderU16	311402703	         1.000 ns/op
+BenchmarkWireReaderU16	311237403	         1.000 ns/op
+BenchmarkWireReaderU16	311393882	         1.000 ns/op
+BenchmarkWireReaderU24	308674806	         1.000 ns/op
+BenchmarkWireReaderU24	308711544	         1.000 ns/op
+BenchmarkWireReaderU24	308809935	         1.000 ns/op
+BenchmarkWireReaderU24	308615923	         1.000 ns/op
+BenchmarkWireReaderU24	308803922	         1.000 ns/op
+BenchmarkWireReaderU24	308408667	         1.000 ns/op
+BenchmarkWireReaderU24	308800082	         1.000 ns/op
+BenchmarkWireReaderU24	308711307	         1.000 ns/op
+BenchmarkWireReaderU24	308812639	         1.000 ns/op
+BenchmarkWireReaderU24	308756578	         1.000 ns/op
+BenchmarkWireReaderSafeSequence	308460284	         1.000 ns/op
+BenchmarkWireReaderSafeSequence	308330154	         1.000 ns/op
+BenchmarkWireReaderSafeSequence	308486532	         1.000 ns/op
+BenchmarkWireReaderSafeSequence	308495985	         1.000 ns/op
+BenchmarkWireReaderSafeSequence	308520176	         1.000 ns/op
+BenchmarkWireReaderSafeSequence	308453724	         1.000 ns/op
+BenchmarkWireReaderSafeSequence	308502964	         1.000 ns/op
+BenchmarkWireReaderSafeSequence	308513714	         1.000 ns/op
+BenchmarkWireReaderSafeSequence	308437189	         1.000 ns/op
+BenchmarkWireReaderSafeSequence	308519748	         1.000 ns/op
+BenchmarkWireReaderAssumeSequence	308475753	         1.000 ns/op
+BenchmarkWireReaderAssumeSequence	308164851	         1.000 ns/op
+BenchmarkWireReaderAssumeSequence	308494532	         1.000 ns/op
+BenchmarkWireReaderAssumeSequence	308315002	         1.000 ns/op
+BenchmarkWireReaderAssumeSequence	308508061	         1.000 ns/op
+BenchmarkWireReaderAssumeSequence	308457318	         1.000 ns/op
+BenchmarkWireReaderAssumeSequence	308474047	         1.000 ns/op
+BenchmarkWireReaderAssumeSequence	308491712	         1.000 ns/op
+BenchmarkWireReaderAssumeSequence	308476335	         1.000 ns/op
+BenchmarkWireReaderAssumeSequence	308519960	         1.000 ns/op
+BenchmarkNewSessionTicketParseCurrent	24116596	        24.00 ns/op
+BenchmarkNewSessionTicketParseCurrent	24121816	        24.00 ns/op
+BenchmarkNewSessionTicketParseCurrent	24112500	        24.00 ns/op
+BenchmarkNewSessionTicketParseCurrent	24125437	        24.00 ns/op
+BenchmarkNewSessionTicketParseCurrent	24123894	        24.00 ns/op
+BenchmarkNewSessionTicketParseCurrent	24109803	        24.00 ns/op
+BenchmarkNewSessionTicketParseCurrent	24131337	        24.00 ns/op
+BenchmarkNewSessionTicketParseCurrent	24103300	        24.00 ns/op
+BenchmarkNewSessionTicketParseCurrent	24110498	        24.00 ns/op
+BenchmarkNewSessionTicketParseCurrent	24110367	        24.00 ns/op
+Benchmarkaes256/seal/4096	  600747	       997.0 ns/op	4104.81 MB/s
+Benchmarkaes256/seal/4096	  600548	       997.0 ns/op	4105.83 MB/s
+Benchmarkaes256/seal/4096	  600734	       997.0 ns/op	4104.85 MB/s
+Benchmarkaes256/seal/4096	  601246	       997.0 ns/op	4105.29 MB/s
+Benchmarkaes256/seal/4096	  600169	       997.0 ns/op	4104.29 MB/s
+Benchmarkaes256/seal/4096	  601910	       997.0 ns/op	4106.53 MB/s
+Benchmarkaes256/seal/4096	  601934	       997.0 ns/op	4104.65 MB/s
+Benchmarkaes256/seal/4096	  601318	       997.0 ns/op	4107.46 MB/s
+Benchmarkaes256/seal/4096	  595638	       998.0 ns/op	4101.95 MB/s
+Benchmarkaes256/seal/4096	  602319	       997.0 ns/op	4105.82 MB/s
+Benchmarkaes256/open/4096	  614908	       977.0 ns/op	4189.23 MB/s
+Benchmarkaes256/open/4096	  612646	       977.0 ns/op	4190.75 MB/s
+Benchmarkaes256/open/4096	  613958	       978.0 ns/op	4187.83 MB/s
+Benchmarkaes256/open/4096	  614311	       977.0 ns/op	4192.19 MB/s
+Benchmarkaes256/open/4096	  613917	       977.0 ns/op	4189.21 MB/s
+Benchmarkaes256/open/4096	  612614	       977.0 ns/op	4192.30 MB/s
+Benchmarkaes256/open/4096	  613599	       977.0 ns/op	4188.19 MB/s
+Benchmarkaes256/open/4096	  613640	       976.0 ns/op	4193.60 MB/s
+Benchmarkaes256/open/4096	  613424	       978.0 ns/op	4187.25 MB/s
+Benchmarkaes256/open/4096	  614463	       977.0 ns/op	4191.12 MB/s
+Benchmarkaes256/seal/16384	  189100	      3171 ns/op	5165.95 MB/s
+Benchmarkaes256/seal/16384	  189045	      3173 ns/op	5162.45 MB/s
+Benchmarkaes256/seal/16384	  189075	      3171 ns/op	5166.52 MB/s
+Benchmarkaes256/seal/16384	  189027	      3174 ns/op	5161.39 MB/s
+Benchmarkaes256/seal/16384	  189093	      3173 ns/op	5163.37 MB/s
+Benchmarkaes256/seal/16384	  189036	      3173 ns/op	5162.11 MB/s
+Benchmarkaes256/seal/16384	  189153	      3172 ns/op	5163.99 MB/s
+Benchmarkaes256/seal/16384	  189036	      3173 ns/op	5162.24 MB/s
+Benchmarkaes256/seal/16384	  189165	      3171 ns/op	5165.23 MB/s
+Benchmarkaes256/seal/16384	  189018	      3173 ns/op	5162.35 MB/s
+Benchmarkaes256/open/16384	  193003	      3108 ns/op	5270.84 MB/s
+Benchmarkaes256/open/16384	  193369	      3103 ns/op	5278.38 MB/s
+Benchmarkaes256/open/16384	  192960	      3108 ns/op	5271.08 MB/s
+Benchmarkaes256/open/16384	  193332	      3103 ns/op	5279.92 MB/s
+Benchmarkaes256/open/16384	  193028	      3108 ns/op	5270.63 MB/s
+Benchmarkaes256/open/16384	  193372	      3102 ns/op	5280.32 MB/s
+Benchmarkaes256/open/16384	  193011	      3109 ns/op	5269.71 MB/s
+Benchmarkaes256/open/16384	  193240	      3103 ns/op	5280.03 MB/s
+Benchmarkaes256/open/16384	  193071	      3108 ns/op	5270.74 MB/s
+Benchmarkaes256/open/16384	  193281	      3103 ns/op	5279.01 MB/s
+BenchmarkParseHeader	332846925	         1.000 ns/op
+BenchmarkParseHeader	334791114	         1.000 ns/op
+BenchmarkParseHeader	338500816	         1.000 ns/op
+BenchmarkParseHeader	333655450	         1.000 ns/op
+BenchmarkParseHeader	335277703	         1.000 ns/op
+BenchmarkParseHeader	336044942	         1.000 ns/op
+BenchmarkParseHeader	334937919	         1.000 ns/op
+BenchmarkParseHeader	355645765	         1.000 ns/op
+BenchmarkParseHeader	335176365	         1.000 ns/op
+BenchmarkParseHeader	358996921	         1.000 ns/op
+BenchmarkRecordBufferNext	311084600	         1.000 ns/op
+BenchmarkRecordBufferNext	311140803	         1.000 ns/op
+BenchmarkRecordBufferNext	311180961	         1.000 ns/op
+BenchmarkRecordBufferNext	311125542	         1.000 ns/op
+BenchmarkRecordBufferNext	311070028	         1.000 ns/op
+BenchmarkRecordBufferNext	311121958	         1.000 ns/op
+BenchmarkRecordBufferNext	311280110	         1.000 ns/op
+BenchmarkRecordBufferNext	311085310	         1.000 ns/op
+BenchmarkRecordBufferNext	310902714	         1.000 ns/op
+BenchmarkRecordBufferNext	311144853	         1.000 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_128_GCM_SHA256	    5665	    105320 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_256_GCM_SHA384	    5476	    109497 ns/op
+BenchmarkClientHandshakeReplay/TLS_CHACHA20_POLY1305_SHA256	    5701	    105110 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_128_GCM_SHA256	    5695	    105293 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_256_GCM_SHA384	    5479	    109464 ns/op
+BenchmarkClientHandshakeReplay/TLS_CHACHA20_POLY1305_SHA256	    5700	    105133 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_128_GCM_SHA256	    5698	    105294 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_256_GCM_SHA384	    5478	    109482 ns/op
+BenchmarkClientHandshakeReplay/TLS_CHACHA20_POLY1305_SHA256	    5703	    105142 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_128_GCM_SHA256	    5696	    105307 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_256_GCM_SHA384	    5478	    109470 ns/op
+BenchmarkClientHandshakeReplay/TLS_CHACHA20_POLY1305_SHA256	    5707	    105158 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_128_GCM_SHA256	    5697	    105287 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_256_GCM_SHA384	    5481	    109446 ns/op
+BenchmarkClientHandshakeReplay/TLS_CHACHA20_POLY1305_SHA256	    5707	    105137 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_128_GCM_SHA256	    5696	    105323 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_256_GCM_SHA384	    5468	    109455 ns/op
+BenchmarkClientHandshakeReplay/TLS_CHACHA20_POLY1305_SHA256	    5702	    105130 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_128_GCM_SHA256	    5689	    105337 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_256_GCM_SHA384	    5484	    109433 ns/op
+BenchmarkClientHandshakeReplay/TLS_CHACHA20_POLY1305_SHA256	    5707	    105147 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_128_GCM_SHA256	    5697	    105317 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_256_GCM_SHA384	    5484	    109429 ns/op
+BenchmarkClientHandshakeReplay/TLS_CHACHA20_POLY1305_SHA256	    5706	    105119 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_128_GCM_SHA256	    5694	    105265 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_256_GCM_SHA384	    5482	    109460 ns/op
+BenchmarkClientHandshakeReplay/TLS_CHACHA20_POLY1305_SHA256	    5706	    105126 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_128_GCM_SHA256	    5696	    105307 ns/op
+BenchmarkClientHandshakeReplay/TLS_AES_256_GCM_SHA384	    5481	    109475 ns/op
+BenchmarkClientHandshakeReplay/TLS_CHACHA20_POLY1305_SHA256	    5709	    105129 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_128_GCM_SHA256	     849	    704572 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_256_GCM_SHA384	     826	    724874 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256	     849	    704535 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_128_GCM_SHA256	     850	    704388 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_256_GCM_SHA384	     826	    724697 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256	     849	    705048 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_128_GCM_SHA256	     850	    704917 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_256_GCM_SHA384	     825	    725153 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256	     849	    705747 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_128_GCM_SHA256	     850	    704999 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_256_GCM_SHA384	     826	    724777 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256	     850	    704584 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_128_GCM_SHA256	     850	    704956 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_256_GCM_SHA384	     826	    724719 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256	     850	    704605 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_128_GCM_SHA256	     850	    704284 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_256_GCM_SHA384	     826	    724718 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256	     850	    704416 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_128_GCM_SHA256	     850	    704531 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_256_GCM_SHA384	     825	    725390 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256	     850	    704633 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_128_GCM_SHA256	     848	    704846 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_256_GCM_SHA384	     826	    725130 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256	     849	    705415 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_128_GCM_SHA256	     850	    705456 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_256_GCM_SHA384	     825	    726385 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256	     850	    704489 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_128_GCM_SHA256	     850	    703937 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_AES_256_GCM_SHA384	     826	    725113 ns/op
+BenchmarkHandshake/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256	     850	    704506 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_128_GCM_SHA256	   12666	     47363 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_256_GCM_SHA384	   12670	     47350 ns/op
+BenchmarkHandshakeClientStart/TLS_CHACHA20_POLY1305_SHA256	   12670	     47346 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_128_GCM_SHA256	   12674	     47336 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_256_GCM_SHA384	   12674	     47338 ns/op
+BenchmarkHandshakeClientStart/TLS_CHACHA20_POLY1305_SHA256	   12670	     47350 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_128_GCM_SHA256	   12672	     47346 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_256_GCM_SHA384	   12674	     47339 ns/op
+BenchmarkHandshakeClientStart/TLS_CHACHA20_POLY1305_SHA256	   12672	     47343 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_128_GCM_SHA256	   12670	     47346 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_256_GCM_SHA384	   12674	     47337 ns/op
+BenchmarkHandshakeClientStart/TLS_CHACHA20_POLY1305_SHA256	   12673	     47339 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_128_GCM_SHA256	   12672	     47343 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_256_GCM_SHA384	   12673	     47341 ns/op
+BenchmarkHandshakeClientStart/TLS_CHACHA20_POLY1305_SHA256	   12672	     47343 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_128_GCM_SHA256	   12669	     47353 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_256_GCM_SHA384	   12674	     47342 ns/op
+BenchmarkHandshakeClientStart/TLS_CHACHA20_POLY1305_SHA256	   12673	     47341 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_128_GCM_SHA256	   12672	     47350 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_256_GCM_SHA384	   12670	     47349 ns/op
+BenchmarkHandshakeClientStart/TLS_CHACHA20_POLY1305_SHA256	   12672	     47345 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_128_GCM_SHA256	   12667	     47368 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_256_GCM_SHA384	   12669	     47350 ns/op
+BenchmarkHandshakeClientStart/TLS_CHACHA20_POLY1305_SHA256	   12673	     47341 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_128_GCM_SHA256	   12673	     47341 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_256_GCM_SHA384	   12672	     47354 ns/op
+BenchmarkHandshakeClientStart/TLS_CHACHA20_POLY1305_SHA256	   12672	     47342 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_128_GCM_SHA256	   12675	     47333 ns/op
+BenchmarkHandshakeClientStart/TLS_AES_256_GCM_SHA384	   12672	     47344 ns/op
+BenchmarkHandshakeClientStart/TLS_CHACHA20_POLY1305_SHA256	   12673	     47342 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_128_GCM_SHA256	    4449	    134353 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_256_GCM_SHA384	    4320	    138731 ns/op
+BenchmarkHandshakeServerAccept/TLS_CHACHA20_POLY1305_SHA256	    4482	    133753 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_128_GCM_SHA256	    4462	    134382 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_256_GCM_SHA384	    4322	    138731 ns/op
+BenchmarkHandshakeServerAccept/TLS_CHACHA20_POLY1305_SHA256	    4483	    133734 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_128_GCM_SHA256	    4458	    134357 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_256_GCM_SHA384	    4317	    138742 ns/op
+BenchmarkHandshakeServerAccept/TLS_CHACHA20_POLY1305_SHA256	    4483	    133712 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_128_GCM_SHA256	    4464	    134357 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_256_GCM_SHA384	    4320	    138740 ns/op
+BenchmarkHandshakeServerAccept/TLS_CHACHA20_POLY1305_SHA256	    4478	    133734 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_128_GCM_SHA256	    4465	    134406 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_256_GCM_SHA384	    4318	    138825 ns/op
+BenchmarkHandshakeServerAccept/TLS_CHACHA20_POLY1305_SHA256	    4480	    133738 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_128_GCM_SHA256	    4459	    134376 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_256_GCM_SHA384	    4284	    138820 ns/op
+BenchmarkHandshakeServerAccept/TLS_CHACHA20_POLY1305_SHA256	    4474	    133704 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_128_GCM_SHA256	    4462	    134361 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_256_GCM_SHA384	    4318	    138809 ns/op
+BenchmarkHandshakeServerAccept/TLS_CHACHA20_POLY1305_SHA256	    4482	    133772 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_128_GCM_SHA256	    4461	    134350 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_256_GCM_SHA384	    4318	    138819 ns/op
+BenchmarkHandshakeServerAccept/TLS_CHACHA20_POLY1305_SHA256	    4480	    133743 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_128_GCM_SHA256	    4461	    134379 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_256_GCM_SHA384	    4321	    138790 ns/op
+BenchmarkHandshakeServerAccept/TLS_CHACHA20_POLY1305_SHA256	    4483	    133730 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_128_GCM_SHA256	    4455	    134356 ns/op
+BenchmarkHandshakeServerAccept/TLS_AES_256_GCM_SHA384	    4322	    138762 ns/op
+BenchmarkHandshakeServerAccept/TLS_CHACHA20_POLY1305_SHA256	    4479	    133762 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_128_GCM_SHA256	   12952	     46316 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_256_GCM_SHA384	   12954	     46312 ns/op
+BenchmarkHandshakeClientServerHello/TLS_CHACHA20_POLY1305_SHA256	   12954	     46324 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_128_GCM_SHA256	   12955	     46311 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_256_GCM_SHA384	   12954	     46316 ns/op
+BenchmarkHandshakeClientServerHello/TLS_CHACHA20_POLY1305_SHA256	   12954	     46318 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_128_GCM_SHA256	   12951	     46325 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_256_GCM_SHA384	   12954	     46317 ns/op
+BenchmarkHandshakeClientServerHello/TLS_CHACHA20_POLY1305_SHA256	   12952	     46316 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_128_GCM_SHA256	   12950	     46324 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_256_GCM_SHA384	   12951	     46322 ns/op
+BenchmarkHandshakeClientServerHello/TLS_CHACHA20_POLY1305_SHA256	   12950	     46326 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_128_GCM_SHA256	   12951	     46330 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_256_GCM_SHA384	   12951	     46322 ns/op
+BenchmarkHandshakeClientServerHello/TLS_CHACHA20_POLY1305_SHA256	   12951	     46322 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_128_GCM_SHA256	   12951	     46320 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_256_GCM_SHA384	   12950	     46324 ns/op
+BenchmarkHandshakeClientServerHello/TLS_CHACHA20_POLY1305_SHA256	   12954	     46317 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_128_GCM_SHA256	   12957	     46302 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_256_GCM_SHA384	   12948	     46332 ns/op
+BenchmarkHandshakeClientServerHello/TLS_CHACHA20_POLY1305_SHA256	   12951	     46320 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_128_GCM_SHA256	   12955	     46309 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_256_GCM_SHA384	   12955	     46321 ns/op
+BenchmarkHandshakeClientServerHello/TLS_CHACHA20_POLY1305_SHA256	   12950	     46329 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_128_GCM_SHA256	   12954	     46314 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_256_GCM_SHA384	   12956	     46310 ns/op
+BenchmarkHandshakeClientServerHello/TLS_CHACHA20_POLY1305_SHA256	   12954	     46312 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_128_GCM_SHA256	   12957	     46301 ns/op
+BenchmarkHandshakeClientServerHello/TLS_AES_256_GCM_SHA384	   12956	     46307 ns/op
+BenchmarkHandshakeClientServerHello/TLS_CHACHA20_POLY1305_SHA256	   12951	     46324 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_128_GCM_SHA256	    1857	    322305 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_256_GCM_SHA384	    1815	    329978 ns/op
+BenchmarkHandshakeServerFlight/TLS_CHACHA20_POLY1305_SHA256	    1860	    322133 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_128_GCM_SHA256	    1861	    322357 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_256_GCM_SHA384	    1818	    329909 ns/op
+BenchmarkHandshakeServerFlight/TLS_CHACHA20_POLY1305_SHA256	    1860	    321995 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_128_GCM_SHA256	    1861	    322165 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_256_GCM_SHA384	    1818	    329890 ns/op
+BenchmarkHandshakeServerFlight/TLS_CHACHA20_POLY1305_SHA256	    1861	    322072 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_128_GCM_SHA256	    1860	    322304 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_256_GCM_SHA384	    1815	    330113 ns/op
+BenchmarkHandshakeServerFlight/TLS_CHACHA20_POLY1305_SHA256	    1860	    322190 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_128_GCM_SHA256	    1861	    322125 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_256_GCM_SHA384	    1818	    329940 ns/op
+BenchmarkHandshakeServerFlight/TLS_CHACHA20_POLY1305_SHA256	    1860	    322138 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_128_GCM_SHA256	    1860	    322160 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_256_GCM_SHA384	    1815	    330095 ns/op
+BenchmarkHandshakeServerFlight/TLS_CHACHA20_POLY1305_SHA256	    1860	    322207 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_128_GCM_SHA256	    1860	    322296 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_256_GCM_SHA384	    1818	    330031 ns/op
+BenchmarkHandshakeServerFlight/TLS_CHACHA20_POLY1305_SHA256	    1861	    322045 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_128_GCM_SHA256	    1861	    322144 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_256_GCM_SHA384	    1816	    329943 ns/op
+BenchmarkHandshakeServerFlight/TLS_CHACHA20_POLY1305_SHA256	    1860	    322169 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_128_GCM_SHA256	    1861	    322134 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_256_GCM_SHA384	    1816	    329980 ns/op
+BenchmarkHandshakeServerFlight/TLS_CHACHA20_POLY1305_SHA256	    1861	    322263 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_128_GCM_SHA256	    1860	    322246 ns/op
+BenchmarkHandshakeServerFlight/TLS_AES_256_GCM_SHA384	    1818	    329992 ns/op
+BenchmarkHandshakeServerFlight/TLS_CHACHA20_POLY1305_SHA256	    1860	    322284 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_128_GCM_SHA256	   12915	     46457 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_256_GCM_SHA384	   12884	     46562 ns/op
+BenchmarkHandshakeClientFlight/TLS_CHACHA20_POLY1305_SHA256	   12896	     46520 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_128_GCM_SHA256	   12879	     46579 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_256_GCM_SHA384	   12903	     46494 ns/op
+BenchmarkHandshakeClientFlight/TLS_CHACHA20_POLY1305_SHA256	   12908	     46478 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_128_GCM_SHA256	   12884	     46562 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_256_GCM_SHA384	   12897	     46517 ns/op
+BenchmarkHandshakeClientFlight/TLS_CHACHA20_POLY1305_SHA256	   12890	     46548 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_128_GCM_SHA256	   12891	     46532 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_256_GCM_SHA384	   12889	     46546 ns/op
+BenchmarkHandshakeClientFlight/TLS_CHACHA20_POLY1305_SHA256	   12894	     46528 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_128_GCM_SHA256	   12902	     46501 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_256_GCM_SHA384	   12867	     46621 ns/op
+BenchmarkHandshakeClientFlight/TLS_CHACHA20_POLY1305_SHA256	   12897	     46515 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_128_GCM_SHA256	   12908	     46478 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_256_GCM_SHA384	   12908	     46480 ns/op
+BenchmarkHandshakeClientFlight/TLS_CHACHA20_POLY1305_SHA256	   12909	     46472 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_128_GCM_SHA256	   12898	     46509 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_256_GCM_SHA384	   12890	     46539 ns/op
+BenchmarkHandshakeClientFlight/TLS_CHACHA20_POLY1305_SHA256	   12886	     46553 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_128_GCM_SHA256	   12901	     46508 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_256_GCM_SHA384	   12897	     46515 ns/op
+BenchmarkHandshakeClientFlight/TLS_CHACHA20_POLY1305_SHA256	   12880	     46577 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_128_GCM_SHA256	   12879	     46580 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_256_GCM_SHA384	   12898	     46513 ns/op
+BenchmarkHandshakeClientFlight/TLS_CHACHA20_POLY1305_SHA256	   12896	     46529 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_128_GCM_SHA256	   12900	     46506 ns/op
+BenchmarkHandshakeClientFlight/TLS_AES_256_GCM_SHA384	   12897	     46516 ns/op
+BenchmarkHandshakeClientFlight/TLS_CHACHA20_POLY1305_SHA256	   12902	     46499 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_128_GCM_SHA256	  142686	      4204 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_256_GCM_SHA384	   87694	      6841 ns/op
+BenchmarkHandshakeServerFinished/TLS_CHACHA20_POLY1305_SHA256	  137968	      4341 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_128_GCM_SHA256	  142857	      4206 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_256_GCM_SHA384	   87622	      6841 ns/op
+BenchmarkHandshakeServerFinished/TLS_CHACHA20_POLY1305_SHA256	  138387	      4335 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_128_GCM_SHA256	  142792	      4205 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_256_GCM_SHA384	   87735	      6842 ns/op
+BenchmarkHandshakeServerFinished/TLS_CHACHA20_POLY1305_SHA256	  138366	      4336 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_128_GCM_SHA256	  142510	      4207 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_256_GCM_SHA384	   87684	      6843 ns/op
+BenchmarkHandshakeServerFinished/TLS_CHACHA20_POLY1305_SHA256	  138336	      4335 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_128_GCM_SHA256	  142702	      4207 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_256_GCM_SHA384	   87574	      6842 ns/op
+BenchmarkHandshakeServerFinished/TLS_CHACHA20_POLY1305_SHA256	  137982	      4336 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_128_GCM_SHA256	  142506	      4209 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_256_GCM_SHA384	   87709	      6845 ns/op
+BenchmarkHandshakeServerFinished/TLS_CHACHA20_POLY1305_SHA256	  138458	      4338 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_128_GCM_SHA256	  142491	      4209 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_256_GCM_SHA384	   87730	      6839 ns/op
+BenchmarkHandshakeServerFinished/TLS_CHACHA20_POLY1305_SHA256	  138321	      4338 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_128_GCM_SHA256	  142597	      4204 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_256_GCM_SHA384	   87810	      6837 ns/op
+BenchmarkHandshakeServerFinished/TLS_CHACHA20_POLY1305_SHA256	  138282	      4337 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_128_GCM_SHA256	  142550	      4208 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_256_GCM_SHA384	   87640	      6844 ns/op
+BenchmarkHandshakeServerFinished/TLS_CHACHA20_POLY1305_SHA256	  138460	      4340 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_128_GCM_SHA256	  142099	      4211 ns/op
+BenchmarkHandshakeServerFinished/TLS_AES_256_GCM_SHA384	   87666	      6842 ns/op
+BenchmarkHandshakeServerFinished/TLS_CHACHA20_POLY1305_SHA256	  138103	      4339 ns/op
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16	 2583663	       232.0 ns/op	  68.77 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/128	 2229459	       269.0 ns/op	 475.77 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       543.0 ns/op	2482.37 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/8192	  372693	      1610 ns/op	5086.48 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16384	  204372	      2936 ns/op	5579.61 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16	 2524989	       237.0 ns/op	  67.39 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/128	 2125957	       282.0 ns/op	 453.78 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       594.0 ns/op	2272.24 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/8192	  327042	      1834 ns/op	4465.78 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16384	  177226	      3384 ns/op	4841.51 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       513.0 ns/op	  31.14 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/128	  739534	       810.0 ns/op	 157.84 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  321650	      1866 ns/op	 723.44 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   83677	      7169 ns/op	1142.65 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43716	     13725 ns/op	1193.69 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16	 2575743	       233.0 ns/op	  68.64 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/128	 2228110	       269.0 ns/op	 475.22 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       543.0 ns/op	2483.29 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/8192	  372452	      1610 ns/op	5086.06 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16384	  204237	      2936 ns/op	5579.68 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16	 2523782	       237.0 ns/op	  67.34 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/128	 2130061	       281.0 ns/op	 454.42 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       594.0 ns/op	2271.92 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/8192	  327139	      1834 ns/op	4466.51 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16384	  177240	      3384 ns/op	4840.71 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       514.0 ns/op	  31.12 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/128	  740734	       810.0 ns/op	 157.98 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  321286	      1866 ns/op	 723.30 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   83641	      7173 ns/op	1141.97 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43712	     13723 ns/op	1193.84 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16	 2580156	       232.0 ns/op	  68.84 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/128	 2224680	       269.0 ns/op	 475.47 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       544.0 ns/op	2480.47 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/8192	  372154	      1611 ns/op	5082.92 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16384	  204297	      2936 ns/op	5579.16 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16	 2523339	       237.0 ns/op	  67.27 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/128	 2130985	       281.0 ns/op	 454.36 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       594.0 ns/op	2272.02 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/8192	  327127	      1834 ns/op	4464.89 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16384	  177391	      3384 ns/op	4841.41 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       513.0 ns/op	  31.14 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/128	  739683	       810.0 ns/op	 157.86 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  321686	      1866 ns/op	 723.37 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   83660	      7169 ns/op	1142.55 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43716	     13723 ns/op	1193.85 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16	 2582056	       232.0 ns/op	  68.85 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/128	 2224528	       269.0 ns/op	 474.48 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       544.0 ns/op	2481.21 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/8192	  372321	      1610 ns/op	5085.91 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16384	  203637	      2936 ns/op	5579.11 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16	 2520032	       237.0 ns/op	  67.31 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/128	 2129732	       281.0 ns/op	 454.64 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       594.0 ns/op	2271.10 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/8192	  327213	      1834 ns/op	4466.68 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16384	  177301	      3384 ns/op	4841.35 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       514.0 ns/op	  31.13 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/128	  741064	       810.0 ns/op	 157.97 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  321558	      1866 ns/op	 723.36 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   83742	      7166 ns/op	1143.17 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43713	     13726 ns/op	1193.59 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16	 2584339	       232.0 ns/op	  68.84 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/128	 2221506	       269.0 ns/op	 474.57 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       543.0 ns/op	2483.29 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/8192	  372457	      1610 ns/op	5085.90 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16384	  204170	      2937 ns/op	5577.52 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16	 2526019	       237.0 ns/op	  67.34 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/128	 2134329	       281.0 ns/op	 455.41 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       594.0 ns/op	2272.41 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/8192	  327067	      1834 ns/op	4466.13 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16384	  177270	      3385 ns/op	4839.84 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       513.0 ns/op	  31.13 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/128	  739900	       810.0 ns/op	 157.89 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  321508	      1866 ns/op	 723.35 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   83704	      7169 ns/op	1142.61 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43723	     13725 ns/op	1193.66 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16	 2587371	       232.0 ns/op	  68.87 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/128	 2231077	       268.0 ns/op	 475.84 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       543.0 ns/op	2481.73 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/8192	  372385	      1610 ns/op	5086.46 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16384	  204259	      2937 ns/op	5578.36 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16	 2523218	       237.0 ns/op	  67.30 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/128	 2138600	       280.0 ns/op	 455.81 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       594.0 ns/op	2271.94 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/8192	  327178	      1834 ns/op	4465.84 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16384	  177307	      3383 ns/op	4842.40 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       514.0 ns/op	  31.12 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/128	  739334	       810.0 ns/op	 157.99 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  321378	      1865 ns/op	 723.59 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   83638	      7174 ns/op	1141.88 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43717	     13726 ns/op	1193.65 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16	 2581635	       232.0 ns/op	  68.83 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/128	 2229656	       269.0 ns/op	 475.15 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       544.0 ns/op	2481.55 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/8192	  372555	      1611 ns/op	5084.91 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16384	  204264	      2936 ns/op	5579.19 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16	 2519899	       238.0 ns/op	  67.19 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/128	 2134770	       281.0 ns/op	 455.10 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       593.0 ns/op	2272.80 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/8192	  326949	      1833 ns/op	4467.53 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16384	  177234	      3384 ns/op	4841.44 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       513.0 ns/op	  31.14 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/128	  740020	       810.0 ns/op	 157.93 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  321897	      1865 ns/op	 723.61 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   83698	      7171 ns/op	1142.36 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43718	     13722 ns/op	1193.94 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16	 2590471	       232.0 ns/op	  68.94 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/128	 2227702	       269.0 ns/op	 475.08 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       544.0 ns/op	2480.86 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/8192	  372607	      1610 ns/op	5087.43 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16384	  204364	      2936 ns/op	5579.76 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16	 2520504	       237.0 ns/op	  67.25 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/128	 2129866	       281.0 ns/op	 454.79 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       593.0 ns/op	2273.08 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/8192	  327123	      1834 ns/op	4464.82 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16384	  177232	      3384 ns/op	4840.18 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       513.0 ns/op	  31.15 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/128	  741154	       809.0 ns/op	 158.04 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  321604	      1865 ns/op	 723.56 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   83676	      7169 ns/op	1142.61 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43712	     13724 ns/op	1193.81 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16	 2592075	       232.0 ns/op	  68.82 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/128	 2232050	       269.0 ns/op	 475.46 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       544.0 ns/op	2481.40 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/8192	  372595	      1610 ns/op	5086.65 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16384	  204314	      2936 ns/op	5579.42 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16	 2525816	       237.0 ns/op	  67.29 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/128	 2134057	       281.0 ns/op	 455.29 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       594.0 ns/op	2272.72 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/8192	  327079	      1833 ns/op	4466.79 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16384	  177312	      3384 ns/op	4841.27 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       513.0 ns/op	  31.14 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/128	  739132	       810.0 ns/op	 157.91 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  321584	      1865 ns/op	 723.54 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   83654	      7172 ns/op	1142.12 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43718	     13726 ns/op	1193.63 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16	 2582716	       232.0 ns/op	  68.91 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/128	 2229834	       269.0 ns/op	 475.08 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       544.0 ns/op	2481.36 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/8192	  372272	      1611 ns/op	5083.46 MB/s
+BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16384	  204325	      2935 ns/op	5580.40 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16	 2521669	       237.0 ns/op	  67.32 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/128	 2133585	       281.0 ns/op	 455.30 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       594.0 ns/op	2271.76 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/8192	  326904	      1834 ns/op	4465.55 MB/s
+BenchmarkRecordEncrypt/TLS_AES_256_GCM_SHA384/16384	  177321	      3384 ns/op	4840.79 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       513.0 ns/op	  31.13 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/128	  740516	       810.0 ns/op	 157.97 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  321278	      1866 ns/op	 723.41 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   83586	      7169 ns/op	1142.66 MB/s
+BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43713	     13724 ns/op	1193.81 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16	 2493849	       240.0 ns/op	  66.47 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/128	 2145956	       279.0 ns/op	 457.57 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       519.0 ns/op	2598.02 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/8192	  346144	      1737 ns/op	4715.43 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16384	  194427	      3150 ns/op	5200.61 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16	 2423304	       246.0 ns/op	  64.86 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/128	 2063864	       290.0 ns/op	 440.04 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       564.0 ns/op	2390.54 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/8192	  313470	      1945 ns/op	4211.55 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16384	  174339	      3512 ns/op	4664.92 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       527.0 ns/op	  30.35 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/128	  725565	       827.0 ns/op	 154.74 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  317906	      1890 ns/op	 714.03 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   82646	      7299 ns/op	1122.34 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43552	     13812 ns/op	1186.17 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16	 2481969	       241.0 ns/op	  66.20 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/128	 2144980	       279.0 ns/op	 457.37 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       520.0 ns/op	2595.41 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/8192	  344700	      1712 ns/op	4782.70 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16384	  194746	      3149 ns/op	5202.50 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16	 2434146	       246.0 ns/op	  64.88 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/128	 2059731	       290.0 ns/op	 440.23 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       565.0 ns/op	2386.59 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/8192	  316401	      1932 ns/op	4239.65 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16384	  172198	      3546 ns/op	4619.52 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       527.0 ns/op	  30.35 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/128	  723952	       828.0 ns/op	 154.57 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  317929	      1891 ns/op	 713.67 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   82414	      7287 ns/op	1124.08 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43603	     13791 ns/op	1188.01 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16	 2484478	       241.0 ns/op	  66.29 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/128	 2143526	       280.0 ns/op	 457.08 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       519.0 ns/op	2598.22 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/8192	  348980	      1714 ns/op	4777.96 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16384	  194818	      3162 ns/op	5180.95 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16	 2427604	       246.0 ns/op	  64.80 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/128	 2064764	       290.0 ns/op	 440.17 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       564.0 ns/op	2390.57 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/8192	  307377	      1944 ns/op	4212.05 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16384	  173191	      3507 ns/op	4671.14 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       526.0 ns/op	  30.39 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/128	  726108	       827.0 ns/op	 154.73 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  318032	      1891 ns/op	 713.73 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   82801	      7272 ns/op	1126.39 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43600	     13792 ns/op	1187.88 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16	 2480154	       241.0 ns/op	  66.16 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/128	 2145142	       279.0 ns/op	 457.31 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       519.0 ns/op	2598.91 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/8192	  347378	      1749 ns/op	4683.27 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16384	  193868	      3161 ns/op	5183.11 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16	 2429109	       246.0 ns/op	  64.81 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/128	 2062902	       291.0 ns/op	 439.80 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       565.0 ns/op	2387.35 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/8192	  316219	      1915 ns/op	4276.15 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16384	  172096	      3552 ns/op	4611.88 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       526.0 ns/op	  30.38 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/128	  724180	       827.0 ns/op	 154.62 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  318300	      1890 ns/op	 714.07 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   82460	      7294 ns/op	1122.98 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43563	     13800 ns/op	1187.20 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16	 2482561	       241.0 ns/op	  66.23 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/128	 2141667	       279.0 ns/op	 457.47 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       521.0 ns/op	2590.36 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/8192	  346965	      1713 ns/op	4780.35 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16384	  195855	      3143 ns/op	5211.23 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16	 2427232	       247.0 ns/op	  64.73 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/128	 2059593	       291.0 ns/op	 439.47 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       565.0 ns/op	2387.03 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/8192	  314056	      1934 ns/op	4234.98 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16384	  173764	      3511 ns/op	4665.71 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       527.0 ns/op	  30.35 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/128	  726860	       827.0 ns/op	 154.69 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  317768	      1891 ns/op	 713.71 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   82486	      7294 ns/op	1123.00 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43575	     13796 ns/op	1187.56 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16	 2490433	       240.0 ns/op	  66.41 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/128	 2146582	       279.0 ns/op	 457.24 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       519.0 ns/op	2599.80 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/8192	  350166	      1723 ns/op	4754.13 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16384	  194832	      3145 ns/op	5207.99 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16	 2424241	       246.0 ns/op	  64.80 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/128	 2062107	       291.0 ns/op	 439.55 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       565.0 ns/op	2388.49 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/8192	  314325	      1935 ns/op	4232.62 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16384	  172642	      3568 ns/op	4591.57 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       527.0 ns/op	  30.36 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/128	  725571	       827.0 ns/op	 154.74 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  318337	      1891 ns/op	 713.77 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   82474	      7302 ns/op	1121.77 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43572	     13795 ns/op	1187.61 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16	 2484237	       241.0 ns/op	  66.30 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/128	 2146603	       279.0 ns/op	 457.98 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       520.0 ns/op	2595.58 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/8192	  349486	      1738 ns/op	4711.89 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16384	  194288	      3171 ns/op	5166.02 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16	 2425460	       247.0 ns/op	  64.67 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/128	 2061820	       290.0 ns/op	 439.99 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       565.0 ns/op	2388.11 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/8192	  306682	      1932 ns/op	4239.81 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16384	  174613	      3510 ns/op	4667.08 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       527.0 ns/op	  30.34 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/128	  722972	       827.0 ns/op	 154.70 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  318127	      1890 ns/op	 713.98 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   82712	      7290 ns/op	1123.64 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43573	     13803 ns/op	1186.99 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16	 2482754	       241.0 ns/op	  66.23 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/128	 2144163	       279.0 ns/op	 457.42 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       519.0 ns/op	2596.74 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/8192	  343170	      1737 ns/op	4714.98 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16384	  195102	      3143 ns/op	5211.63 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16	 2422114	       247.0 ns/op	  64.70 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/128	 2064426	       290.0 ns/op	 440.28 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       564.0 ns/op	2390.03 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/8192	  311211	      1936 ns/op	4229.47 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16384	  173060	      3548 ns/op	4617.00 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       526.0 ns/op	  30.38 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/128	  726494	       827.0 ns/op	 154.69 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  318104	      1889 ns/op	 714.33 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   82588	      7295 ns/op	1122.93 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43551	     13800 ns/op	1187.23 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16	 2482698	       241.0 ns/op	  66.21 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/128	 2137898	       280.0 ns/op	 456.24 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       520.0 ns/op	2594.56 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/8192	  351366	      1711 ns/op	4786.28 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16384	  194910	      3145 ns/op	5208.07 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16	 2429114	       246.0 ns/op	  64.85 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/128	 2066162	       290.0 ns/op	 440.74 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       565.0 ns/op	2385.73 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/8192	  312823	      1935 ns/op	4231.49 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16384	  173766	      3528 ns/op	4643.02 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       527.0 ns/op	  30.35 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/128	  725332	       827.0 ns/op	 154.76 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  317936	      1891 ns/op	 713.68 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   82600	      7297 ns/op	1122.63 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43603	     13788 ns/op	1188.20 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16	 2478373	       241.0 ns/op	  66.26 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/128	 2148421	       279.0 ns/op	 457.68 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/1350	 1000000	       519.0 ns/op	2599.80 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/8192	  345871	      1725 ns/op	4748.05 MB/s
+BenchmarkRecordDecrypt/TLS_AES_128_GCM_SHA256/16384	  195133	      3159 ns/op	5186.33 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16	 2426592	       246.0 ns/op	  64.80 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/128	 2062383	       291.0 ns/op	 439.85 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/1350	 1000000	       565.0 ns/op	2388.87 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/8192	  312722	      1935 ns/op	4231.72 MB/s
+BenchmarkRecordDecrypt/TLS_AES_256_GCM_SHA384/16384	  171159	      3552 ns/op	4611.97 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       526.0 ns/op	  30.37 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/128	  726279	       827.0 ns/op	 154.61 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  318066	      1891 ns/op	 713.68 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/8192	   82627	      7279 ns/op	1125.37 MB/s
+BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16384	   43579	     13794 ns/op	1187.72 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16	 2584593	       232.0 ns/op	  68.91 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/128	 2239950	       268.0 ns/op	 477.46 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/1350	 1000000	       527.0 ns/op	2561.35 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/8192	  396624	      1513 ns/op	5413.35 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16384	  218175	      2738 ns/op	5982.78 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16	 2522032	       238.0 ns/op	  67.19 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/128	 2136682	       280.0 ns/op	 455.71 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/1350	 1000000	       574.0 ns/op	2351.67 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/8192	  345627	      1736 ns/op	4717.60 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16384	  188274	      3187 ns/op	5140.18 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       514.0 ns/op	  31.10 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/128	  741708	       809.0 ns/op	 158.03 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/1350	  324415	      1848 ns/op	 730.38 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/8192	   84928	      7069 ns/op	1158.76 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16384	   44764	     13403 ns/op	1222.32 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16	 2584290	       231.0 ns/op	  68.97 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/128	 2241074	       268.0 ns/op	 477.53 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/1350	 1000000	       527.0 ns/op	2559.05 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/8192	  396610	      1512 ns/op	5416.90 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16384	  219194	      2736 ns/op	5986.87 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16	 2516695	       238.0 ns/op	  67.17 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/128	 2138851	       280.0 ns/op	 456.14 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/1350	 1000000	       570.0 ns/op	2367.25 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/8192	  345709	      1736 ns/op	4717.44 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16384	  188252	      3188 ns/op	5139.10 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       514.0 ns/op	  31.10 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/128	  740174	       809.0 ns/op	 158.16 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/1350	  324550	      1847 ns/op	 730.62 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/8192	   84804	      7069 ns/op	1158.86 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16384	   44764	     13402 ns/op	1222.48 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16	 2569712	       232.0 ns/op	  68.73 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/128	 2234630	       268.0 ns/op	 476.71 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/1350	 1000000	       526.0 ns/op	2562.19 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/8192	  397226	      1512 ns/op	5416.05 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16384	  218931	      2739 ns/op	5981.26 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16	 2516818	       238.0 ns/op	  67.04 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/128	 2137987	       280.0 ns/op	 456.19 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/1350	 1000000	       567.0 ns/op	2377.70 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/8192	  345441	      1736 ns/op	4717.63 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16384	  188235	      3188 ns/op	5139.04 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       514.0 ns/op	  31.10 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/128	  740011	       809.0 ns/op	 158.10 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/1350	  324368	      1848 ns/op	 730.26 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/8192	   84908	      7064 ns/op	1159.55 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16384	   44775	     13401 ns/op	1222.54 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16	 2584500	       232.0 ns/op	  68.91 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/128	 2235128	       268.0 ns/op	 477.19 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/1350	 1000000	       526.0 ns/op	2563.19 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/8192	  396729	      1512 ns/op	5415.63 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16384	  219006	      2737 ns/op	5984.76 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16	 2527112	       237.0 ns/op	  67.30 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/128	 2138839	       280.0 ns/op	 455.77 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/1350	 1000000	       563.0 ns/op	2395.98 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/8192	  345582	      1735 ns/op	4719.75 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16384	  188215	      3187 ns/op	5140.30 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       514.0 ns/op	  31.11 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/128	  741715	       809.0 ns/op	 158.14 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/1350	  324664	      1848 ns/op	 730.47 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/8192	   84890	      7069 ns/op	1158.85 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16384	   44757	     13402 ns/op	1222.44 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16	 2580198	       232.0 ns/op	  68.69 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/128	 2239479	       268.0 ns/op	 477.14 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/1350	 1000000	       527.0 ns/op	2561.17 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/8192	  396411	      1512 ns/op	5416.63 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16384	  219056	      2738 ns/op	5983.51 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16	 2516016	       238.0 ns/op	  67.12 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/128	 2134792	       280.0 ns/op	 456.49 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/1350	 1000000	       564.0 ns/op	2393.23 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/8192	  345637	      1735 ns/op	4720.49 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16384	  188211	      3188 ns/op	5138.89 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       514.0 ns/op	  31.09 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/128	  741739	       809.0 ns/op	 158.04 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/1350	  324588	      1848 ns/op	 730.31 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/8192	   84877	      7068 ns/op	1158.99 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16384	   44775	     13403 ns/op	1222.35 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16	 2583494	       232.0 ns/op	  68.95 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/128	 2240080	       267.0 ns/op	 477.87 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/1350	 1000000	       527.0 ns/op	2560.76 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/8192	  396678	      1511 ns/op	5419.07 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16384	  219169	      2738 ns/op	5982.75 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16	 2521702	       238.0 ns/op	  67.22 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/128	 2139142	       280.0 ns/op	 456.30 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/1350	 1000000	       571.0 ns/op	2361.02 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/8192	  345528	      1736 ns/op	4718.14 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16384	  188197	      3187 ns/op	5139.53 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       514.0 ns/op	  31.09 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/128	  742851	       809.0 ns/op	 158.05 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/1350	  324591	      1848 ns/op	 730.38 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/8192	   84888	      7071 ns/op	1158.44 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16384	   44769	     13401 ns/op	1222.54 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16	 2589495	       231.0 ns/op	  69.07 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/128	 2234458	       268.0 ns/op	 476.81 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/1350	 1000000	       527.0 ns/op	2558.69 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/8192	  396726	      1512 ns/op	5416.43 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16384	  219038	      2737 ns/op	5985.04 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16	 2520610	       238.0 ns/op	  67.19 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/128	 2142942	       280.0 ns/op	 456.46 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/1350	 1000000	       572.0 ns/op	2357.72 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/8192	  345410	      1736 ns/op	4717.41 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16384	  188310	      3187 ns/op	5140.24 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       514.0 ns/op	  31.10 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/128	  741542	       809.0 ns/op	 158.10 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/1350	  324424	      1848 ns/op	 730.39 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/8192	   84846	      7073 ns/op	1158.13 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16384	   44784	     13395 ns/op	1223.08 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16	 2592010	       231.0 ns/op	  69.00 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/128	 2234152	       268.0 ns/op	 476.89 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/1350	 1000000	       526.0 ns/op	2562.29 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/8192	  396831	      1511 ns/op	5418.80 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16384	  218192	      2737 ns/op	5984.70 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16	 2518328	       237.0 ns/op	  67.24 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/128	 2141664	       280.0 ns/op	 456.43 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/1350	 1000000	       566.0 ns/op	2384.95 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/8192	  345682	      1735 ns/op	4719.91 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16384	  188295	      3187 ns/op	5140.01 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       514.0 ns/op	  31.13 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/128	  739580	       809.0 ns/op	 158.11 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/1350	  324596	      1848 ns/op	 730.37 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/8192	   84906	      7067 ns/op	1159.04 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16384	   44787	     13401 ns/op	1222.57 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16	 2583891	       232.0 ns/op	  68.84 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/128	 2240202	       268.0 ns/op	 477.15 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/1350	 1000000	       526.0 ns/op	2563.85 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/8192	  396687	      1512 ns/op	5417.66 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16384	  219265	      2738 ns/op	5983.81 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16	 2519200	       238.0 ns/op	  67.15 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/128	 2139759	       280.0 ns/op	 456.10 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/1350	 1000000	       570.0 ns/op	2368.27 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/8192	  345769	      1735 ns/op	4720.35 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16384	  188320	      3187 ns/op	5140.88 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       514.0 ns/op	  31.09 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/128	  740870	       809.0 ns/op	 158.12 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/1350	  324721	      1848 ns/op	 730.51 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/8192	   84859	      7069 ns/op	1158.78 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16384	   44755	     13407 ns/op	1221.96 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16	 2584008	       232.0 ns/op	  68.95 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/128	 2234696	       268.0 ns/op	 477.13 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/1350	 1000000	       527.0 ns/op	2559.15 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/8192	  395842	      1513 ns/op	5414.34 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_128_GCM_SHA256/16384	  219116	      2738 ns/op	5983.64 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16	 2512269	       238.0 ns/op	  67.03 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/128	 2137339	       280.0 ns/op	 456.22 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/1350	 1000000	       569.0 ns/op	2370.22 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/8192	  345196	      1735 ns/op	4718.91 MB/s
+BenchmarkRecordEncryptPrepared/TLS_AES_256_GCM_SHA384/16384	  188162	      3188 ns/op	5138.07 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16	 1000000	       514.0 ns/op	  31.12 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/128	  742412	       809.0 ns/op	 158.08 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/1350	  324823	      1847 ns/op	 730.58 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/8192	   84871	      7070 ns/op	1158.62 MB/s
+BenchmarkRecordEncryptPrepared/TLS_CHACHA20_POLY1305_SHA256/16384	   44748	     13405 ns/op	1222.21 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1263669	       474.0 ns/op	  33.69 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	 1000000	       547.0 ns/op	 233.68 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  558913	      1072 ns/op	1259.23 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  193266	      3102 ns/op	2640.04 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  106450	      5640 ns/op	2904.82 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	 1232175	       486.0 ns/op	  32.88 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	 1000000	       568.0 ns/op	 225.14 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  505957	      1184 ns/op	1139.64 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  169020	      3550 ns/op	2307.23 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   91954	      6522 ns/op	2512.06 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  572043	      1048 ns/op	  15.25 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  365588	      1641 ns/op	  77.98 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  160116	      3745 ns/op	 360.38 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   41812	     14344 ns/op	 571.10 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21672	     27686 ns/op	 591.77 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1262790	       474.0 ns/op	  33.69 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	 1000000	       546.0 ns/op	 234.11 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  559904	      1071 ns/op	1260.41 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  193207	      3103 ns/op	2639.25 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  106138	      5651 ns/op	2898.82 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	 1234926	       485.0 ns/op	  32.94 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	 1000000	       568.0 ns/op	 225.34 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  506104	      1184 ns/op	1139.79 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  168838	      3550 ns/op	2307.08 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   91959	      6521 ns/op	2512.23 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  571077	      1050 ns/op	  15.23 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  365442	      1641 ns/op	  77.95 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  160138	      3746 ns/op	 360.37 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   41827	     14338 ns/op	 571.33 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21674	     27678 ns/op	 591.94 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1265101	       474.0 ns/op	  33.74 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	 1000000	       547.0 ns/op	 233.84 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  559164	      1070 ns/op	1261.02 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  193380	      3103 ns/op	2639.43 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  106140	      5651 ns/op	2898.89 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	 1232761	       486.0 ns/op	  32.88 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	 1000000	       568.0 ns/op	 225.21 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  506100	      1184 ns/op	1139.50 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  169028	      3550 ns/op	2307.36 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   91988	      6520 ns/op	2512.74 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  570324	      1050 ns/op	  15.23 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  364956	      1641 ns/op	  77.96 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  160317	      3745 ns/op	 360.39 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   41828	     14345 ns/op	 571.06 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21674	     27679 ns/op	 591.92 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1260888	       475.0 ns/op	  33.64 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	 1000000	       546.0 ns/op	 234.14 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  559694	      1070 ns/op	1260.54 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  193192	      3103 ns/op	2639.61 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  106248	      5639 ns/op	2905.47 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	 1234465	       486.0 ns/op	  32.92 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	 1000000	       568.0 ns/op	 225.34 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  505845	      1184 ns/op	1139.90 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  168914	      3549 ns/op	2307.75 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   91988	      6522 ns/op	2511.78 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  572283	      1050 ns/op	  15.24 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  364680	      1641 ns/op	  77.97 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  160092	      3745 ns/op	 360.40 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   41822	     14346 ns/op	 571.01 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21664	     27688 ns/op	 591.72 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1261867	       475.0 ns/op	  33.64 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	 1000000	       547.0 ns/op	 233.87 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  557917	      1071 ns/op	1259.48 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  193210	      3103 ns/op	2639.45 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  106112	      5651 ns/op	2898.97 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	 1235151	       485.0 ns/op	  32.92 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	 1000000	       567.0 ns/op	 225.54 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  506091	      1184 ns/op	1139.75 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  169022	      3550 ns/op	2307.30 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   91992	      6523 ns/op	2511.53 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  570758	      1049 ns/op	  15.24 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  365564	      1642 ns/op	  77.95 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  160104	      3747 ns/op	 360.28 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   41785	     14349 ns/op	 570.90 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21673	     27684 ns/op	 591.81 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1263108	       475.0 ns/op	  33.68 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	 1000000	       546.0 ns/op	 234.07 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  559898	      1071 ns/op	1260.21 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  193234	      3102 ns/op	2640.07 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  106122	      5653 ns/op	2898.24 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	 1234759	       485.0 ns/op	  32.93 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	 1000000	       568.0 ns/op	 225.29 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  506010	      1184 ns/op	1139.43 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  169030	      3547 ns/op	2308.95 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   92004	      6519 ns/op	2512.89 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  571456	      1049 ns/op	  15.24 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  365518	      1640 ns/op	  78.00 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  160124	      3746 ns/op	 360.37 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   41791	     14357 ns/op	 570.59 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21668	     27694 ns/op	 591.60 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1263010	       475.0 ns/op	  33.67 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	 1000000	       547.0 ns/op	 233.64 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  560337	      1071 ns/op	1260.03 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  193240	      3104 ns/op	2638.63 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  106363	      5639 ns/op	2905.40 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	 1234140	       486.0 ns/op	  32.88 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	 1000000	       569.0 ns/op	 224.74 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  505971	      1182 ns/op	1141.25 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  169023	      3549 ns/op	2307.74 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   91954	      6524 ns/op	2511.24 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  571393	      1049 ns/op	  15.25 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  365638	      1642 ns/op	  77.95 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  160206	      3746 ns/op	 360.37 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   41746	     14363 ns/op	 570.34 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21664	     27693 ns/op	 591.62 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1262875	       475.0 ns/op	  33.66 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	 1000000	       547.0 ns/op	 233.84 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  559368	      1072 ns/op	1259.28 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  193182	      3103 ns/op	2639.52 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  106158	      5651 ns/op	2898.96 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	 1233507	       486.0 ns/op	  32.88 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	 1000000	       567.0 ns/op	 225.43 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  506157	      1184 ns/op	1139.73 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  168896	      3550 ns/op	2306.98 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   91951	      6522 ns/op	2511.93 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  571410	      1049 ns/op	  15.24 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  365650	      1641 ns/op	  77.97 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  160094	      3746 ns/op	 360.34 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   41859	     14343 ns/op	 571.14 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21676	     27679 ns/op	 591.91 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1265200	       474.0 ns/op	  33.71 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	 1000000	       546.0 ns/op	 234.04 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  560611	      1070 ns/op	1260.87 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  193173	      3104 ns/op	2638.99 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  106135	      5652 ns/op	2898.67 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	 1232610	       486.0 ns/op	  32.87 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	 1000000	       569.0 ns/op	 224.70 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  505934	      1184 ns/op	1139.55 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  168886	      3548 ns/op	2308.39 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   91999	      6520 ns/op	2512.82 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  570906	      1049 ns/op	  15.25 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  364988	      1641 ns/op	  77.99 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  160140	      3745 ns/op	 360.40 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   41758	     14369 ns/op	 570.10 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21668	     27685 ns/op	 591.79 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1262540	       475.0 ns/op	  33.67 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	 1000000	       547.0 ns/op	 233.66 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  558728	      1072 ns/op	1258.95 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  193192	      3104 ns/op	2638.94 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  106412	      5638 ns/op	2905.95 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	 1234129	       486.0 ns/op	  32.91 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	 1000000	       569.0 ns/op	 224.86 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  506166	      1183 ns/op	1140.35 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  169026	      3550 ns/op	2307.26 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   91989	      6521 ns/op	2512.13 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  571011	      1049 ns/op	  15.25 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  364118	      1643 ns/op	  77.89 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  160122	      3747 ns/op	 360.26 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   41804	     14346 ns/op	 571.00 MB/s
+BenchmarkAppClientToServer/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21674	     27682 ns/op	 591.86 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       594.0 ns/op	  26.90 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  896446	       667.0 ns/op	 191.68 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  505713	      1187 ns/op	1136.68 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  186684	      3213 ns/op	2549.62 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  103965	      5762 ns/op	2843.12 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  984745	       604.0 ns/op	  26.46 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  876115	       686.0 ns/op	 186.43 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  470816	      1251 ns/op	1078.30 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  163371	      3671 ns/op	2231.41 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   90553	      6625 ns/op	2472.89 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  511743	      1170 ns/op	  13.67 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  340333	      1763 ns/op	  72.59 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  155444	      3857 ns/op	 349.95 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   40569	     14784 ns/op	 554.09 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21507	     27890 ns/op	 587.44 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       595.0 ns/op	  26.88 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  900009	       667.0 ns/op	 191.64 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  505938	      1187 ns/op	1136.79 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  186606	      3212 ns/op	2549.83 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  104089	      5762 ns/op	2843.01 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  995270	       604.0 ns/op	  26.45 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  874600	       686.0 ns/op	 186.56 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  460911	      1287 ns/op	1048.78 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  163966	      3658 ns/op	2239.16 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   90486	      6631 ns/op	2470.78 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  512919	      1170 ns/op	  13.67 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  340261	      1762 ns/op	  72.61 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  155541	      3857 ns/op	 349.99 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   40533	     14799 ns/op	 553.54 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21520	     27879 ns/op	 587.67 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       595.0 ns/op	  26.86 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  900948	       666.0 ns/op	 191.97 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  504880	      1188 ns/op	1135.70 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  185383	      3235 ns/op	2531.95 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  103528	      5797 ns/op	2826.09 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  982713	       604.0 ns/op	  26.45 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  870194	       686.0 ns/op	 186.36 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  461778	      1277 ns/op	1056.70 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  163309	      3671 ns/op	2231.54 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   90435	      6632 ns/op	2470.12 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  512498	      1170 ns/op	  13.67 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  339940	      1762 ns/op	  72.62 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  155512	      3857 ns/op	 349.96 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   40680	     14765 ns/op	 554.79 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21505	     27890 ns/op	 587.44 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       594.0 ns/op	  26.89 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  895267	       667.0 ns/op	 191.80 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  503562	      1189 ns/op	1135.10 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  186781	      3212 ns/op	2550.29 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  104102	      5760 ns/op	2844.14 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  988546	       605.0 ns/op	  26.41 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  866935	       686.0 ns/op	 186.41 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  472681	      1243 ns/op	1085.37 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  163492	      3669 ns/op	2232.68 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   90501	      6627 ns/op	2472.26 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  511220	      1170 ns/op	  13.67 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  340028	      1762 ns/op	  72.62 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  155540	      3857 ns/op	 349.94 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   40596	     14759 ns/op	 555.03 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21520	     27878 ns/op	 587.69 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       594.0 ns/op	  26.91 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  896943	       667.0 ns/op	 191.66 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  504796	      1188 ns/op	1136.17 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  186691	      3213 ns/op	2549.54 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  104103	      5764 ns/op	2842.38 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  991472	       605.0 ns/op	  26.43 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  869965	       686.0 ns/op	 186.36 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  461188	      1278 ns/op	1056.00 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  163614	      3667 ns/op	2233.89 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   90463	      6629 ns/op	2471.32 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  513490	      1170 ns/op	  13.67 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  340132	      1765 ns/op	  72.51 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  155635	      3856 ns/op	 350.02 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   40420	     14836 ns/op	 552.16 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21508	     27896 ns/op	 587.31 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       595.0 ns/op	  26.86 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  893931	       667.0 ns/op	 191.73 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  504156	      1188 ns/op	1135.86 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  185293	      3235 ns/op	2531.63 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  103430	      5797 ns/op	2826.19 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  987421	       605.0 ns/op	  26.44 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  871412	       686.0 ns/op	 186.44 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  461682	      1278 ns/op	1055.56 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  163846	      3658 ns/op	2239.09 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   90420	      6633 ns/op	2469.81 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  512145	      1170 ns/op	  13.67 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  339297	      1762 ns/op	  72.63 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  155541	      3856 ns/op	 350.05 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   40456	     14822 ns/op	 552.66 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21520	     27879 ns/op	 587.66 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       595.0 ns/op	  26.87 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  897638	       667.0 ns/op	 191.65 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  505416	      1188 ns/op	1136.00 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  186720	      3213 ns/op	2549.58 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  104094	      5762 ns/op	2843.25 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  987624	       605.0 ns/op	  26.42 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  871837	       685.0 ns/op	 186.59 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  464774	      1238 ns/op	1089.91 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  163318	      3671 ns/op	2231.20 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   90498	      6627 ns/op	2472.15 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  512744	      1170 ns/op	  13.67 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  340000	      1763 ns/op	  72.59 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  155462	      3857 ns/op	 350.01 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   40593	     14781 ns/op	 554.20 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21514	     27894 ns/op	 587.35 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       594.0 ns/op	  26.90 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  901701	       667.0 ns/op	 191.73 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  504429	      1189 ns/op	1135.31 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  186619	      3213 ns/op	2549.23 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  104088	      5762 ns/op	2843.08 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  988845	       605.0 ns/op	  26.43 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  874106	       687.0 ns/op	 186.30 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  471483	      1279 ns/op	1055.25 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  163903	      3658 ns/op	2239.47 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   90478	      6631 ns/op	2470.57 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  512401	      1170 ns/op	  13.67 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  339222	      1765 ns/op	  72.51 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  155164	      3865 ns/op	 349.25 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   40611	     14787 ns/op	 553.99 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21518	     27884 ns/op	 587.58 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       595.0 ns/op	  26.89 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  897250	       668.0 ns/op	 191.51 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  504589	      1188 ns/op	1135.47 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  185251	      3236 ns/op	2531.34 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  103480	      5796 ns/op	2826.65 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  994413	       604.0 ns/op	  26.47 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  873674	       687.0 ns/op	 186.07 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  461743	      1281 ns/op	1053.41 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  163510	      3667 ns/op	2233.76 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   90471	      6634 ns/op	2469.54 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  512468	      1170 ns/op	  13.67 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  340130	      1764 ns/op	  72.54 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  155509	      3858 ns/op	 349.91 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   40690	     14730 ns/op	 556.13 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21510	     27892 ns/op	 587.39 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	 1000000	       595.0 ns/op	  26.89 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  895222	       667.0 ns/op	 191.77 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  503796	      1188 ns/op	1135.89 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	  186698	      3212 ns/op	2550.28 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	  104106	      5760 ns/op	2844.20 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  988189	       604.0 ns/op	  26.45 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  864811	       686.0 ns/op	 186.44 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  458059	      1270 ns/op	1062.71 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	  163471	      3668 ns/op	2232.77 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   90514	      6627 ns/op	2472.16 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  513404	      1170 ns/op	  13.67 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  339834	      1763 ns/op	  72.58 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	  155526	      3857 ns/op	 349.96 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   40528	     14795 ns/op	 553.68 MB/s
+BenchmarkAppServerToClient/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   21525	     27872 ns/op	 587.83 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16	 1265078	       474.0 ns/op	  33.72 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/128	 1000000	       545.0 ns/op	 234.84 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/1350	  565348	      1057 ns/op	1276.28 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/8192	  199428	      3006 ns/op	2724.73 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16384	  109930	      5457 ns/op	3002.28 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16	 1235200	       485.0 ns/op	  32.93 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/128	 1000000	       566.0 ns/op	 225.88 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/1350	  506500	      1145 ns/op	1178.76 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/8192	  173770	      3451 ns/op	2373.41 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16384	   94869	      6323 ns/op	2591.06 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16	  569786	      1050 ns/op	  15.23 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/128	  365611	      1641 ns/op	  77.97 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/1350	  161143	      3723 ns/op	 362.60 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/8192	   42063	     14256 ns/op	 574.61 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16384	   21828	     27487 ns/op	 596.06 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16	 1263151	       475.0 ns/op	  33.67 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/128	 1000000	       545.0 ns/op	 234.73 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/1350	  566232	      1058 ns/op	1275.70 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/8192	  199322	      3008 ns/op	2723.33 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16384	  110043	      5444 ns/op	3009.29 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16	 1236759	       485.0 ns/op	  32.97 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/128	 1000000	       567.0 ns/op	 225.53 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/1350	  506391	      1147 ns/op	1176.44 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/8192	  173793	      3453 ns/op	2372.21 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16384	   94834	      6327 ns/op	2589.17 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16	  570494	      1050 ns/op	  15.23 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/128	  365755	      1640 ns/op	  78.04 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/1350	  161192	      3722 ns/op	 362.65 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/8192	   42120	     14252 ns/op	 574.76 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16384	   21823	     27484 ns/op	 596.12 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16	 1260930	       475.0 ns/op	  33.63 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/128	 1000000	       545.0 ns/op	 234.51 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/1350	  566080	      1058 ns/op	1274.79 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/8192	  199471	      3007 ns/op	2723.75 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16384	  109936	      5457 ns/op	3002.33 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16	 1235967	       485.0 ns/op	  32.94 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/128	 1000000	       567.0 ns/op	 225.67 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/1350	  506473	      1159 ns/op	1164.22 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/8192	  173722	      3452 ns/op	2372.64 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16384	   94844	      6323 ns/op	2590.77 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16	  571400	      1049 ns/op	  15.24 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/128	  365466	      1640 ns/op	  78.01 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/1350	  161149	      3722 ns/op	 362.62 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/8192	   42070	     14261 ns/op	 574.40 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16384	   21835	     27476 ns/op	 596.29 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16	 1263830	       474.0 ns/op	  33.71 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/128	 1000000	       545.0 ns/op	 234.66 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/1350	  566950	      1057 ns/op	1276.39 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/8192	  199470	      3007 ns/op	2724.25 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16384	  109910	      5458 ns/op	3001.68 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16	 1234424	       486.0 ns/op	  32.91 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/128	 1000000	       567.0 ns/op	 225.55 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/1350	  542079	      1136 ns/op	1187.86 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/8192	  173749	      3450 ns/op	2374.16 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16384	   94884	      6322 ns/op	2591.49 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16	  571160	      1050 ns/op	  15.22 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/128	  365712	      1640 ns/op	  78.02 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/1350	  161103	      3722 ns/op	 362.64 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/8192	   42102	     14245 ns/op	 575.06 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16384	   21834	     27480 ns/op	 596.20 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16	 1260891	       475.0 ns/op	  33.64 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/128	 1000000	       546.0 ns/op	 234.26 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/1350	  568411	      1058 ns/op	1275.05 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/8192	  199316	      3010 ns/op	2721.11 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16384	  110218	      5444 ns/op	3009.38 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16	 1234987	       485.0 ns/op	  32.93 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/128	 1000000	       568.0 ns/op	 225.31 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/1350	  507166	      1160 ns/op	1163.44 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/8192	  173697	      3453 ns/op	2372.32 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16384	   94826	      6326 ns/op	2589.55 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16	  571513	      1050 ns/op	  15.23 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/128	  365626	      1640 ns/op	  78.03 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/1350	  161134	      3721 ns/op	 362.72 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/8192	   42045	     14281 ns/op	 573.63 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16384	   21832	     27478 ns/op	 596.25 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16	 1258256	       476.0 ns/op	  33.56 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/128	 1000000	       546.0 ns/op	 234.12 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/1350	  567374	      1058 ns/op	1275.59 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/8192	  199293	      3009 ns/op	2722.12 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16384	  109854	      5458 ns/op	3001.66 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16	 1233656	       486.0 ns/op	  32.90 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/128	 1000000	       566.0 ns/op	 225.77 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/1350	  506764	      1141 ns/op	1182.56 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/8192	  173782	      3453 ns/op	2371.86 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16384	   94874	      6323 ns/op	2590.83 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16	  570409	      1050 ns/op	  15.23 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/128	  365742	      1641 ns/op	  77.98 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/1350	  161176	      3721 ns/op	 362.78 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/8192	   42132	     14239 ns/op	 575.30 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16384	   21836	     27477 ns/op	 596.28 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16	 1260984	       475.0 ns/op	  33.63 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/128	 1000000	       545.0 ns/op	 234.67 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/1350	  568442	      1058 ns/op	1275.99 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/8192	  199490	      3007 ns/op	2723.85 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16384	  109918	      5457 ns/op	3001.86 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16	 1236194	       485.0 ns/op	  32.95 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/128	 1000000	       568.0 ns/op	 225.29 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/1350	  506466	      1148 ns/op	1175.94 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/8192	  173848	      3451 ns/op	2373.47 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16384	   94890	      6323 ns/op	2591.00 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16	  569985	      1050 ns/op	  15.22 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/128	  365666	      1640 ns/op	  78.05 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/1350	  161150	      3720 ns/op	 362.83 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/8192	   42085	     14259 ns/op	 574.50 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16384	   21834	     27481 ns/op	 596.19 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16	 1261933	       475.0 ns/op	  33.67 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/128	 1000000	       545.0 ns/op	 234.73 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/1350	  566821	      1059 ns/op	1274.42 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/8192	  199198	      3008 ns/op	2723.25 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16384	  110160	      5445 ns/op	3008.97 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16	 1233385	       486.0 ns/op	  32.90 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/128	 1000000	       567.0 ns/op	 225.69 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/1350	  506600	      1137 ns/op	1186.75 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/8192	  173674	      3452 ns/op	2372.81 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16384	   94648	      6326 ns/op	2589.55 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16	  570309	      1050 ns/op	  15.23 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/128	  365838	      1639 ns/op	  78.06 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/1350	  161097	      3722 ns/op	 362.65 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/8192	   42109	     14248 ns/op	 574.94 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16384	   21838	     27474 ns/op	 596.34 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16	 1260198	       476.0 ns/op	  33.59 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/128	 1000000	       546.0 ns/op	 234.43 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/1350	  565658	      1058 ns/op	1275.46 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/8192	  199399	      3008 ns/op	2722.72 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16384	  109929	      5457 ns/op	3001.91 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16	 1234626	       485.0 ns/op	  32.94 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/128	 1000000	       566.0 ns/op	 225.93 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/1350	  506330	      1152 ns/op	1171.73 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/8192	  173746	      3451 ns/op	2373.25 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16384	   94891	      6323 ns/op	2590.88 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16	  571965	      1049 ns/op	  15.25 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/128	  365552	      1639 ns/op	  78.09 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/1350	  161137	      3723 ns/op	 362.58 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/8192	   42112	     14241 ns/op	 575.23 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16384	   21817	     27486 ns/op	 596.08 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16	 1259792	       476.0 ns/op	  33.59 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/128	 1000000	       546.0 ns/op	 234.03 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/1350	  567768	      1058 ns/op	1275.52 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/8192	  199525	      3006 ns/op	2724.46 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_128_GCM_SHA256/16384	  109898	      5457 ns/op	3001.95 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16	 1235041	       485.0 ns/op	  32.93 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/128	 1000000	       568.0 ns/op	 225.11 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/1350	  506592	      1133 ns/op	1190.85 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/8192	  173739	      3450 ns/op	2374.02 MB/s
+BenchmarkAppPreparedClientToServer/TLS_AES_256_GCM_SHA384/16384	   94891	      6323 ns/op	2590.84 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16	  570859	      1049 ns/op	  15.24 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/128	  365121	      1640 ns/op	  78.02 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/1350	  161188	      3724 ns/op	 362.47 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/8192	   42070	     14251 ns/op	 574.80 MB/s
+BenchmarkAppPreparedClientToServer/TLS_CHACHA20_POLY1305_SHA256/16384	   21840	     27470 ns/op	 596.43 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	  561867	      1067 ns/op	  29.98 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  494480	      1210 ns/op	 211.52 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  265058	      2259 ns/op	1195.16 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	   95122	      6308 ns/op	2597.08 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	   52532	     11423 ns/op	2868.54 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  551394	      1087 ns/op	  29.44 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  478591	      1251 ns/op	 204.59 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  240146	      2495 ns/op	1081.82 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	   83089	      7210 ns/op	2272.34 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   45554	     13168 ns/op	2488.39 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  270355	      2221 ns/op	  14.40 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  176088	      3407 ns/op	  75.13 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   79026	      7592 ns/op	 355.62 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   20726	     28940 ns/op	 566.12 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     55664 ns/op	 588.66 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	  559557	      1067 ns/op	  29.98 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  493855	      1210 ns/op	 211.57 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  264676	      2259 ns/op	1195.17 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	   95080	      6312 ns/op	2595.44 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	   52498	     11427 ns/op	2867.59 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  552081	      1088 ns/op	  29.41 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  479188	      1252 ns/op	 204.40 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  240374	      2495 ns/op	1082.01 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	   83246	      7207 ns/op	2273.16 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   45567	     13167 ns/op	2488.64 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  270058	      2222 ns/op	  14.40 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  175618	      3409 ns/op	  75.07 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   78988	      7595 ns/op	 355.46 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   20638	     29039 ns/op	 564.20 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     55686 ns/op	 588.44 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	  562345	      1066 ns/op	  30.00 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  493146	      1210 ns/op	 211.53 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  265251	      2260 ns/op	1194.52 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	   94977	      6314 ns/op	2594.83 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	   52514	     11421 ns/op	2869.04 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  550629	      1087 ns/op	  29.43 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  480744	      1250 ns/op	 204.78 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  240582	      2491 ns/op	1083.47 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	   83269	      7203 ns/op	2274.52 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   45561	     13167 ns/op	2488.62 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  269757	      2219 ns/op	  14.42 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  175832	      3409 ns/op	  75.08 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   78978	      7599 ns/op	 355.29 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   20802	     28863 ns/op	 567.64 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     55690 ns/op	 588.40 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	  562500	      1067 ns/op	  29.97 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  495285	      1211 ns/op	 211.27 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  265192	      2260 ns/op	1194.66 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	   95061	      6310 ns/op	2596.45 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	   52522	     11423 ns/op	2868.57 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  553938	      1088 ns/op	  29.40 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  478533	      1250 ns/op	 204.64 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  240333	      2495 ns/op	1081.93 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	   83174	      7212 ns/op	2271.65 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   45534	     13173 ns/op	2487.47 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  270094	      2222 ns/op	  14.40 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  175888	      3409 ns/op	  75.08 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   78964	      7597 ns/op	 355.38 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   20666	     29050 ns/op	 563.98 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     55679 ns/op	 588.51 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	  561840	      1066 ns/op	  29.99 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  495415	      1210 ns/op	 211.49 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  264375	      2260 ns/op	1194.62 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	   95001	      6314 ns/op	2594.71 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	   52502	     11426 ns/op	2867.81 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  549367	      1089 ns/op	  29.38 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  479596	      1252 ns/op	 204.42 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  240385	      2494 ns/op	1082.25 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	   83256	      7206 ns/op	2273.42 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   45579	     13161 ns/op	2489.77 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  270277	      2221 ns/op	  14.40 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  175620	      3413 ns/op	  75.01 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   78865	      7596 ns/op	 355.43 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   20636	     29068 ns/op	 563.64 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     55653 ns/op	 588.79 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	  562290	      1066 ns/op	  30.00 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  496059	      1212 ns/op	 211.15 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  265650	      2259 ns/op	1194.88 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	   95020	      6310 ns/op	2596.32 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	   52532	     11421 ns/op	2869.08 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  550351	      1089 ns/op	  29.37 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  479997	      1252 ns/op	 204.41 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  240598	      2492 ns/op	1083.17 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	   83300	      7200 ns/op	2275.28 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   45560	     13168 ns/op	2488.44 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  269988	      2222 ns/op	  14.40 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  175929	      3407 ns/op	  75.13 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   79005	      7595 ns/op	 355.49 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   20629	     29127 ns/op	 562.49 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     55664 ns/op	 588.67 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	  561117	      1067 ns/op	  29.97 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  495494	      1210 ns/op	 211.45 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  265192	      2259 ns/op	1194.99 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	   95056	      6308 ns/op	2597.07 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	   52510	     11423 ns/op	2868.49 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  550881	      1089 ns/op	  29.38 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  479490	      1250 ns/op	 204.65 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  240409	      2495 ns/op	1082.11 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	   83221	      7210 ns/op	2272.37 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   45523	     13170 ns/op	2487.93 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  269828	      2220 ns/op	  14.41 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  175868	      3408 ns/op	  75.10 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   79004	      7595 ns/op	 355.45 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   20744	     28928 ns/op	 566.36 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     55668 ns/op	 588.63 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	  561836	      1067 ns/op	  29.99 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  495457	      1210 ns/op	 211.49 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  265316	      2259 ns/op	1195.13 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	   95016	      6311 ns/op	2596.08 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	   52503	     11428 ns/op	2867.22 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  551194	      1088 ns/op	  29.39 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  478842	      1252 ns/op	 204.42 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  240336	      2492 ns/op	1083.05 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	   83247	      7206 ns/op	2273.56 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   45570	     13165 ns/op	2489.00 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  269858	      2220 ns/op	  14.41 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  175902	      3410 ns/op	  75.06 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   79033	      7592 ns/op	 355.62 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   20640	     29062 ns/op	 563.75 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     55673 ns/op	 588.58 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	  562957	      1066 ns/op	  30.00 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  495102	      1211 ns/op	 211.29 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  265786	      2259 ns/op	1195.09 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	   94992	      6315 ns/op	2594.29 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	   52515	     11422 ns/op	2868.77 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  549681	      1088 ns/op	  29.41 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  479281	      1251 ns/op	 204.50 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  240770	      2492 ns/op	1083.41 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	   83312	      7201 ns/op	2275.18 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   45567	     13168 ns/op	2488.38 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  270295	      2220 ns/op	  14.41 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  176013	      3409 ns/op	  75.07 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   78990	      7595 ns/op	 355.48 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   20721	     28934 ns/op	 566.24 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     55672 ns/op	 588.58 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16	  562083	      1067 ns/op	  29.98 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=128	  495355	      1211 ns/op	 211.31 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=1350	  265005	      2260 ns/op	1194.35 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=8192	   95073	      6308 ns/op	2597.30 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_128_GCM_SHA256/size=16384	   52507	     11425 ns/op	2868.06 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16	  552122	      1087 ns/op	  29.43 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=128	  477890	      1250 ns/op	 204.70 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=1350	  240325	      2495 ns/op	1082.08 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=8192	   83186	      7212 ns/op	2271.64 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_AES_256_GCM_SHA384/size=16384	   45536	     13173 ns/op	2487.42 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16	  270087	      2221 ns/op	  14.41 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=128	  176072	      3409 ns/op	  75.08 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=1350	   79002	      7594 ns/op	 355.51 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=8192	   20629	     29072 ns/op	 563.57 MB/s
+BenchmarkAppPingPong/impl=tls/suite=TLS_CHACHA20_POLY1305_SHA256/size=16384	   10000	     55681 ns/op	 588.49 MB/s
