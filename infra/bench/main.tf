@@ -59,7 +59,7 @@ data "aws_subnets" "bench" {
 }
 
 module "bench" {
-  source = "git::https://github.com/baskingspot/infra//modules/bench-base?ref=cff88dc4c6f30a2ee314c60f55f49675bb4557f3"
+  source = "git::https://github.com/baskingspot/infra//modules/bench-base?ref=53f1034d41ee996b61493782bc7cd743af0e4f11"
 
   project    = local.project
   vpc_id     = data.aws_vpc.bench.id
