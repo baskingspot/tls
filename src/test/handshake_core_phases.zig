@@ -266,10 +266,11 @@ fn configureEarlyLookup(server: *Server, entry: *Server.PskEntry) void {
     server.usePskLookup(.{
         .context = entry,
         .lookup = struct {
-            fn get(ctx: *anyopaque, identity: []const u8) ?Server.PskEntry {
-                if (!mem.eql(u8, identity, "tkt1")) return null;
+            fn get(ctx: *anyopaque, query: *const Server.PskQuery, out: *Server.PskEntry) bool {
+                if (!mem.eql(u8, query.identity, "tkt1")) return false;
                 const configured: *Server.PskEntry = @ptrCast(@alignCast(ctx));
-                return configured.*;
+                out.* = configured.*;
+                return true;
             }
         }.get,
     });

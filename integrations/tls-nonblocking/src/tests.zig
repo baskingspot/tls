@@ -402,14 +402,16 @@ test "credential rotation: retired generation survives traffic and KeyUpdate" {
 // RFC 8446 §4.2.10, §4.5. Early data remains distinct from authenticated data.
 test "0-RTT: separate borrowed event and input backpressure before client Finished" {
     const Lookup = struct {
-        fn lookup(_: *anyopaque, id: []const u8) ?tls.ServerHandshake.PskEntry {
-            if (!std.mem.eql(u8, id, "early-ticket")) return null;
-            return .{
-                .psk = &(@as([32]u8, @splat(0x42))),
-                .cipher_suite = .aes_128_gcm_sha256,
-                .max_early_data_size = 1024,
-                .alpn = "h2",
-            };
+        fn lookup(
+            _: *anyopaque,
+            query: *const tls.ServerHandshake.PskQuery,
+            out: *tls.ServerHandshake.PskEntry,
+        ) bool {
+            if (!std.mem.eql(u8, query.identity, "early-ticket")) return false;
+            out.* = .init(&(@as([32]u8, @splat(0x42))), .aes_128_gcm_sha256);
+            out.max_early_data_size = 1024;
+            out.alpn = "h2";
+            return true;
         }
     };
     var pair: Pair = undefined;
@@ -428,8 +430,10 @@ test "0-RTT: separate borrowed event and input backpressure before client Finish
     ticket.identity.appendSliceAssumeCapacity("early-ticket");
     ticket.psk.appendSliceAssumeCapacity(&(@as([32]u8, @splat(0x42))));
     ticket.alpn_protocol.appendSliceAssumeCapacity("h2");
+    ticket.server_name.appendSliceAssumeCapacity("ztls.server.test");
     try pair.clientRecord(try pair.client.startWithPsk(&pair.client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } }));
     try pair.clientRecord(try pair.client.sendEarlyData("early", &pair.client_out));
@@ -1710,4 +1714,530 @@ test "server transport: partial consume keeps the tail" {
         },
         else => return error.UnexpectedServerEvent,
     }
+}
+
+const ResumptionLookup = struct {
+    ring: *const tls.ticket.KeyRing,
+    policy: tls.ticket.OpenPolicy,
+    calls: usize = 0,
+    hits: usize = 0,
+
+    fn pskLookup(self: *ResumptionLookup) tls.ServerHandshake.PskLookup {
+        return .{ .context = self, .lookup = lookup };
+    }
+
+    fn lookup(
+        context: *anyopaque,
+        query: *const tls.ServerHandshake.PskQuery,
+        out: *tls.ServerHandshake.PskEntry,
+    ) bool {
+        const self: *ResumptionLookup = @ptrCast(@alignCast(context));
+        self.calls += 1;
+        if (!self.ring.openEntry(query, self.policy, out)) return false;
+        self.hits += 1;
+        return true;
+    }
+};
+
+const ResumptionWire = struct {
+    client: TransportClient,
+    server: Server,
+    key: PrivateKey,
+    record: [tls.RecordBuffer.min_storage]u8,
+    out: [frame.max_wire_record_len]u8,
+    scratch: Server.HandshakeScratch,
+    client_record: [tls.RecordBuffer.min_storage]u8,
+    client_out: [frame.max_wire_record_len]u8,
+    client_reassembly: [tls.ClientHandshake.recommended_handshake_storage]u8,
+    client_peer_cert: [2048]u8,
+    server_wire_bytes: usize = 0,
+
+    const Config = struct {
+        resumption: ?TransportClient.Options.Resumption = null,
+        psk_lookup: ?tls.ServerHandshake.PskLookup = null,
+        issue_tickets: u8 = 0,
+        record_size_limit: ?u16 = null,
+    };
+
+    fn init(self: *ResumptionWire, cfg: Config) !void {
+        self.server_wire_bytes = 0;
+        self.key = try .fromP256Scalar(scalar);
+        errdefer self.key.deinit();
+        try self.client.init(&.{
+            .insecure_no_chain_anchor = true,
+            .host_name = "ztls.server.test",
+            .now_sec = 1_790_000_000,
+            .alpn = &.{"h2"},
+            .resumption = cfg.resumption,
+        }, .{
+            .keypairs = try .init(.generate()),
+            .host_name = "ztls.server.test",
+            .now_sec = 1_790_000_000,
+            .random = .init(@splat(0x31)),
+            .alpn_protocols = &.{"h2"},
+            .record_size_limit = cfg.record_size_limit,
+            .reassembly = &self.client_reassembly,
+            .peer_cert_buffer = &self.client_peer_cert,
+        }, .{ .record = &self.client_record, .out = &self.client_out });
+        errdefer self.client.deinit();
+        try self.server.init(&.{
+            .handshake = .{
+                .supported_suites = &.{.aes_128_gcm_sha256},
+                .alpn_protocols = &.{"h2"},
+                .credentials = .{ .single = try .init(.singleCert(cert), self.key.signer()) },
+                .psk_lookup = cfg.psk_lookup,
+                .record_size_limit = cfg.record_size_limit,
+            },
+            .issue_tickets = cfg.issue_tickets,
+        }, &self.scratch, .{
+            .keypairs = try .init(.generate()),
+            .random = .init(@splat(0x72)),
+        }, .{ .record = &self.record, .out = &self.out });
+    }
+
+    fn deinit(self: *ResumptionWire) void {
+        self.server.deinit();
+        self.client.deinit();
+        self.key.deinit();
+        self.* = undefined;
+    }
+
+    fn move(self: *ResumptionWire) void {
+        const cw = self.client.sendBuffer();
+        if (cw.len != 0) {
+            const dest = self.server.receiveBuffer();
+            const n = @min(cw.len, dest.len);
+            @memcpy(dest[0..n], cw[0..n]);
+            self.server.received(n);
+            self.client.sent(n);
+        }
+        const sw = self.server.sendBuffer();
+        if (sw.len != 0) {
+            const dest = self.client.receiveBuffer();
+            const n = @min(sw.len, dest.len);
+            @memcpy(dest[0..n], sw[0..n]);
+            self.client.received(n);
+            self.server.sent(n);
+            self.server_wire_bytes += n;
+        }
+    }
+
+    fn handshakeAndCollectTicket(
+        self: *ResumptionWire,
+        ring: ?*const tls.ticket.KeyRing,
+        issued_at_ms: i64,
+        lifetime_sec: u32,
+        age_add: u32,
+        expect_ticket: bool,
+    ) !?tls.ClientHandshake.SessionTicket {
+        var client_done = false;
+        var server_done = false;
+        var derived: ?tls.ClientHandshake.SessionTicket = null;
+        for (0..10_000) |_| {
+            self.move();
+            switch (try self.client.next()) {
+                .handshake_complete => client_done = true,
+                .new_session_ticket => |nst| {
+                    derived = try self.client.deriveSessionTicket(nst);
+                },
+                .need_input, .need_output, .progress => {},
+                else => return error.UnexpectedClientEvent,
+            }
+            if (!server_done) switch (try self.server.next()) {
+                .handshake_complete => server_done = true,
+                .issue_ticket => |info| {
+                    if (ring) |r| {
+                        var id_buf: [tls.ticket.max_sealed_len]u8 = undefined;
+                        const sealed = try r.seal(.{
+                            .psk = info.psk,
+                            .nonce = @splat(0x42),
+                            .ticket_age_add = age_add,
+                            .issued_at_ms = issued_at_ms,
+                            .lifetime_sec = lifetime_sec,
+                            .server_name = info.server_name,
+                            .alpn = info.alpn,
+                        }, &id_buf);
+                        const res = try self.server.sendSessionTicket(.{
+                            .ticket_lifetime = sealed.lifetime_sec,
+                            .ticket_age_add = age_add,
+                            .ticket = sealed.identity,
+                        });
+                        try testing.expectEqual(Server.TicketResult.queued, res);
+                    } else {
+                        self.server.skipSessionTicket();
+                    }
+                },
+                .need_input, .need_output, .progress => {},
+                else => return error.UnexpectedServerEvent,
+            };
+            if (client_done and server_done and (!expect_ticket or derived != null)) {
+                return derived;
+            }
+        }
+        return error.HandshakeStuck;
+    }
+
+    fn exchangePingPong(self: *ResumptionWire) !void {
+        try testing.expectEqual(@as(usize, 4), try self.client.write("ping"));
+        var got_ping = false;
+        for (0..10_000) |_| {
+            self.move();
+            switch (try self.server.next()) {
+                .application_data => |bytes| {
+                    try testing.expectEqualStrings("ping", bytes);
+                    self.server.consumeApplication(bytes.len);
+                    got_ping = true;
+                    break;
+                },
+                .need_input, .need_output, .progress => {},
+                else => return error.UnexpectedServerEvent,
+            }
+        }
+        try testing.expect(got_ping);
+        try testing.expectEqual(@as(usize, 4), try self.server.write("pong"));
+        var got_pong = false;
+        for (0..10_000) |_| {
+            self.move();
+            switch (try self.client.next()) {
+                .application_data => |bytes| {
+                    try testing.expectEqualStrings("pong", bytes);
+                    self.client.consumeApplication(bytes.len);
+                    got_pong = true;
+                    break;
+                },
+                .need_input, .need_output, .progress => {},
+                else => return error.UnexpectedClientEvent,
+            }
+        }
+        try testing.expect(got_pong);
+    }
+};
+
+// RFC 8446 §4.2.11, §4.6.1 — full handshake issues a stateless ticket; second
+// connection resumes with no server certificate, single lookup, and app data.
+test "resumption: full handshake issues ticket and second connection resumes" {
+    var ring: tls.ticket.KeyRing = .init(.{ .id = .{ 1, 2, 3, 4 }, .secret = @splat(0xaa) });
+    defer ring.secureZero();
+
+    var w1: ResumptionWire = undefined;
+    try w1.init(.{ .issue_tickets = 1 });
+    defer w1.deinit();
+    var ticket = (try w1.handshakeAndCollectTicket(&ring, 1_000_000, 3600, 0x11223344, true)).?;
+    defer ticket.secureZero();
+    try testing.expect(!w1.client.isResumed());
+    try testing.expect(!w1.server.isResumed());
+    try testing.expectEqual(@as(usize, 1), w1.client.hs.peerCertificateChain().len);
+    const full_server_bytes = w1.server_wire_bytes;
+
+    var lookup: ResumptionLookup = .{
+        .ring = &ring,
+        .policy = .{ .now_ms = 1_005_000, .age_window_ms = 2_000 },
+    };
+    var w2: ResumptionWire = undefined;
+    try w2.init(.{
+        .resumption = .{ .ticket = &ticket, .age_ms = 5_000 },
+        .psk_lookup = lookup.pskLookup(),
+    });
+    defer w2.deinit();
+    _ = try w2.handshakeAndCollectTicket(null, 1_005_000, 3600, 0, false);
+    try testing.expect(w2.client.isResumed());
+    try testing.expect(w2.server.isResumed());
+    try testing.expectEqual(@as(usize, 1), lookup.calls);
+    try testing.expectEqual(@as(usize, 1), lookup.hits);
+    try testing.expectEqual(@as(usize, 0), w2.client.hs.peerCertificateChain().len);
+    // Resumed server flight omits Certificate + CertificateVerify.
+    try testing.expect(w2.server_wire_bytes < full_server_bytes);
+    try testing.expectEqualStrings("h2", w2.client.selectedAlpn().?);
+    try testing.expectEqualStrings("h2", w2.server.selectedAlpn().?);
+    try w2.exchangePingPong();
+}
+
+// RFC 8446 §4.2.11 — a ticket sealed under an unknown key falls back cleanly
+// to a full certificate handshake with no error and no extra round trip.
+test "resumption: unknown server key falls back cleanly to full handshake" {
+    var ring1: tls.ticket.KeyRing = .init(.{ .id = .{ 1, 0, 0, 1 }, .secret = @splat(0x11) });
+    defer ring1.secureZero();
+    var ring2: tls.ticket.KeyRing = .init(.{ .id = .{ 2, 0, 0, 2 }, .secret = @splat(0x22) });
+    defer ring2.secureZero();
+
+    var w1: ResumptionWire = undefined;
+    try w1.init(.{ .issue_tickets = 1 });
+    defer w1.deinit();
+    var ticket = (try w1.handshakeAndCollectTicket(&ring1, 1_000_000, 3600, 99, true)).?;
+    defer ticket.secureZero();
+
+    var lookup: ResumptionLookup = .{
+        .ring = &ring2,
+        .policy = .{ .now_ms = 1_001_000 },
+    };
+    var w2: ResumptionWire = undefined;
+    try w2.init(.{
+        .resumption = .{ .ticket = &ticket, .age_ms = 1_000 },
+        .psk_lookup = lookup.pskLookup(),
+    });
+    defer w2.deinit();
+    _ = try w2.handshakeAndCollectTicket(null, 1_001_000, 3600, 0, false);
+    try testing.expect(!w2.client.isResumed());
+    try testing.expect(!w2.server.isResumed());
+    try testing.expectEqual(@as(usize, 1), lookup.calls);
+    try testing.expectEqual(@as(usize, 0), lookup.hits);
+    try w2.exchangePingPong();
+}
+
+// RFC 8446 §4.2.11, §4.6.1 — a ticket older than the server's accepted age or
+// outside the age window falls back cleanly; an expired client ticket skips
+// offering PSK entirely.
+test "resumption: expired ticket and stale age fall back cleanly" {
+    var ring: tls.ticket.KeyRing = .init(.{ .id = .{ 3, 3, 3, 3 }, .secret = @splat(0x33) });
+    defer ring.secureZero();
+
+    var w1: ResumptionWire = undefined;
+    try w1.init(.{ .issue_tickets = 1 });
+    defer w1.deinit();
+    var ticket = (try w1.handshakeAndCollectTicket(&ring, 1_000_000, 600, 0xabcdef01, true)).?;
+    defer ticket.secureZero();
+
+    // Server max_age_ms rejects a ticket that is still valid on the client.
+    var expired_lookup: ResumptionLookup = .{
+        .ring = &ring,
+        .policy = .{ .now_ms = 1_120_000, .max_age_ms = 60_000 },
+    };
+    var w2: ResumptionWire = undefined;
+    try w2.init(.{
+        .resumption = .{ .ticket = &ticket, .age_ms = 120_000 },
+        .psk_lookup = expired_lookup.pskLookup(),
+    });
+    defer w2.deinit();
+    _ = try w2.handshakeAndCollectTicket(null, 1_120_000, 600, 0, false);
+    try testing.expect(!w2.client.isResumed());
+    try testing.expect(!w2.server.isResumed());
+    try testing.expectEqual(@as(usize, 0), expired_lookup.hits);
+    try w2.exchangePingPong();
+
+    // Server age_window_ms rejects a mismatched client-reported age.
+    var stale_age_lookup: ResumptionLookup = .{
+        .ring = &ring,
+        .policy = .{ .now_ms = 1_030_000, .age_window_ms = 5_000 },
+    };
+    var w3: ResumptionWire = undefined;
+    try w3.init(.{
+        .resumption = .{ .ticket = &ticket, .age_ms = 1_000 },
+        .psk_lookup = stale_age_lookup.pskLookup(),
+    });
+    defer w3.deinit();
+    _ = try w3.handshakeAndCollectTicket(null, 1_030_000, 600, 0, false);
+    try testing.expect(!w3.client.isResumed());
+    try testing.expect(!w3.server.isResumed());
+    try testing.expectEqual(@as(usize, 0), stale_age_lookup.hits);
+
+    // Client-expired ticket skips offering PSK without contacting lookup.
+    var client_expired_lookup: ResumptionLookup = .{
+        .ring = &ring,
+        .policy = .{ .now_ms = 1_001_000 },
+    };
+    var w4: ResumptionWire = undefined;
+    try w4.init(.{
+        .resumption = .{ .ticket = &ticket, .age_ms = 600_000 },
+        .psk_lookup = client_expired_lookup.pskLookup(),
+    });
+    defer w4.deinit();
+    _ = try w4.handshakeAndCollectTicket(null, 1_001_000, 600, 0, false);
+    try testing.expect(!w4.client.isResumed());
+    try testing.expectEqual(@as(usize, 0), client_expired_lookup.calls);
+}
+
+// RFC 8446 §4.6.1 — rotating the server key ring keeps prior-key tickets
+// resumable until evicted, then falls back cleanly.
+test "resumption: key rotation between connections" {
+    var ring: tls.ticket.KeyRing = .init(.{ .id = .{ 0, 0, 0, 1 }, .secret = @splat(0x11) });
+    defer ring.secureZero();
+
+    var w1: ResumptionWire = undefined;
+    try w1.init(.{ .issue_tickets = 1 });
+    defer w1.deinit();
+    var ticket = (try w1.handshakeAndCollectTicket(&ring, 1_000_000, 3600, 77, true)).?;
+    defer ticket.secureZero();
+
+    // Rotate once: old key still accepted.
+    ring.rotate(.{ .id = .{ 0, 0, 0, 2 }, .secret = @splat(0x22) });
+    var lookup1: ResumptionLookup = .{ .ring = &ring, .policy = .{ .now_ms = 1_002_000 } };
+    var w2: ResumptionWire = undefined;
+    try w2.init(.{
+        .resumption = .{ .ticket = &ticket, .age_ms = 2_000 },
+        .psk_lookup = lookup1.pskLookup(),
+    });
+    defer w2.deinit();
+    _ = try w2.handshakeAndCollectTicket(null, 1_002_000, 3600, 0, false);
+    try testing.expect(w2.client.isResumed());
+    try testing.expect(w2.server.isResumed());
+    try testing.expectEqual(@as(usize, 1), lookup1.hits);
+
+    // Rotate past ring capacity: original key evicted -> full handshake fallback.
+    ring.rotate(.{ .id = .{ 0, 0, 0, 3 }, .secret = @splat(0x33) });
+    ring.rotate(.{ .id = .{ 0, 0, 0, 4 }, .secret = @splat(0x44) });
+    ring.rotate(.{ .id = .{ 0, 0, 0, 5 }, .secret = @splat(0x55) });
+    var lookup2: ResumptionLookup = .{ .ring = &ring, .policy = .{ .now_ms = 1_003_000 } };
+    var w3: ResumptionWire = undefined;
+    try w3.init(.{
+        .resumption = .{ .ticket = &ticket, .age_ms = 3_000 },
+        .psk_lookup = lookup2.pskLookup(),
+    });
+    defer w3.deinit();
+    _ = try w3.handshakeAndCollectTicket(null, 1_003_000, 3600, 0, false);
+    try testing.expect(!w3.client.isResumed());
+    try testing.expect(!w3.server.isResumed());
+    try testing.expectEqual(@as(usize, 0), lookup2.hits);
+}
+
+// Unanswered Event.issue_ticket must implicitly discard and wipe the prepared
+// TicketPsk on the next next() call rather than wedging or failing extraction.
+test "resumption: unanswered issue_ticket discards cleanly on next()" {
+    var w: ResumptionWire = undefined;
+    try w.init(.{ .issue_tickets = 1 });
+    defer w.deinit();
+
+    var saw_issue = false;
+    var client_done = false;
+    var server_done = false;
+    for (0..10_000) |_| {
+        w.move();
+        if (!client_done) switch (try w.client.next()) {
+            .handshake_complete => client_done = true,
+            .need_input, .need_output, .progress => {},
+            else => return error.UnexpectedClientEvent,
+        };
+        if (!server_done) switch (try w.server.next()) {
+            // Deliberately neither sendSessionTicket nor skipSessionTicket.
+            .issue_ticket => saw_issue = true,
+            .handshake_complete => server_done = true,
+            .need_input, .need_output, .progress => {},
+            else => return error.UnexpectedServerEvent,
+        };
+        if (client_done and server_done) break;
+    }
+    try testing.expect(saw_issue);
+    try testing.expect(client_done and server_done);
+    try w.exchangePingPong();
+}
+
+// RFC 8446 §4.6.1 — client application data pipelined behind Finished stays in
+// RecordBuffer until ticket issuance drains and handshake_complete fires.
+test "resumption: pipelined client app data does not overtake issue_ticket" {
+    var ring: tls.ticket.KeyRing = .init(.{ .id = .{ 5, 6, 7, 8 }, .secret = @splat(0x55) });
+    defer ring.secureZero();
+    var w: ResumptionWire = undefined;
+    try w.init(.{ .issue_tickets = 1 });
+    defer w.deinit();
+
+    var client_done = false;
+    var pipelined_sent = false;
+    var saw_issue = false;
+    var server_done = false;
+    var got_app = false;
+    var got_ticket = false;
+
+    for (0..10_000) |_| {
+        w.move();
+        switch (try w.client.next()) {
+            .handshake_complete => {
+                client_done = true;
+                // Pipeline application data immediately after Finished.
+                try testing.expectEqual(@as(usize, 5), try w.client.write("early"));
+                pipelined_sent = true;
+            },
+            .new_session_ticket => got_ticket = true,
+            .need_input, .need_output, .progress => {},
+            else => return error.UnexpectedClientEvent,
+        }
+        // Push client bytes (Finished + pipelined app record) into server RX.
+        w.move();
+        switch (try w.server.next()) {
+            .issue_ticket => |info| {
+                try testing.expect(!server_done);
+                try testing.expect(!got_app);
+                saw_issue = true;
+                var id_buf: [tls.ticket.max_sealed_len]u8 = undefined;
+                const sealed = try ring.seal(.{
+                    .psk = info.psk,
+                    .nonce = @splat(0x99),
+                    .ticket_age_add = 5,
+                    .issued_at_ms = 1_000_000,
+                    .lifetime_sec = 600,
+                    .server_name = info.server_name,
+                    .alpn = info.alpn,
+                }, &id_buf);
+                _ = try w.server.sendSessionTicket(.{
+                    .ticket_lifetime = sealed.lifetime_sec,
+                    .ticket_age_add = 5,
+                    .ticket = sealed.identity,
+                });
+            },
+            .handshake_complete => {
+                try testing.expect(saw_issue);
+                try testing.expect(!got_app);
+                server_done = true;
+            },
+            .application_data => |bytes| {
+                try testing.expect(server_done);
+                try testing.expectEqualStrings("early", bytes);
+                w.server.consumeApplication(bytes.len);
+                got_app = true;
+            },
+            .need_input, .need_output, .progress => {},
+            else => return error.UnexpectedServerEvent,
+        }
+        if (client_done and pipelined_sent and server_done and got_app and got_ticket) break;
+    }
+    try testing.expect(saw_issue and server_done and got_app and got_ticket);
+}
+
+// RFC 8449 §4 — when a peer negotiates record_size_limit=64, an unfragmented
+// stateless ticket (~92B) cannot fit in one record; sendSessionTicket skips
+// cleanly without failing the authenticated session or leaving pending state.
+test "resumption: record_size_limit=64 skips oversized ticket cleanly" {
+    var ring: tls.ticket.KeyRing = .init(.{ .id = .{ 9, 9, 9, 9 }, .secret = @splat(0x77) });
+    defer ring.secureZero();
+    var w: ResumptionWire = undefined;
+    try w.init(.{ .issue_tickets = 1, .record_size_limit = 64 });
+    defer w.deinit();
+
+    var saw_skipped = false;
+    var client_done = false;
+    var server_done = false;
+    for (0..20_000) |_| {
+        w.move();
+        if (!client_done) switch (try w.client.next()) {
+            .handshake_complete => client_done = true,
+            .need_input, .need_output, .progress => {},
+            else => return error.UnexpectedClientEvent,
+        };
+        if (!server_done) switch (try w.server.next()) {
+            .issue_ticket => |info| {
+                var id_buf: [tls.ticket.max_sealed_len]u8 = undefined;
+                const sealed = try ring.seal(.{
+                    .psk = info.psk,
+                    .nonce = @splat(0xaa),
+                    .ticket_age_add = 1,
+                    .issued_at_ms = 1_000_000,
+                    .lifetime_sec = 600,
+                    .server_name = info.server_name,
+                    .alpn = info.alpn,
+                }, &id_buf);
+                const result = try w.server.sendSessionTicket(.{
+                    .ticket_lifetime = sealed.lifetime_sec,
+                    .ticket_age_add = 1,
+                    .ticket = sealed.identity,
+                });
+                try testing.expectEqual(Server.TicketResult.skipped_record_limit, result);
+                saw_skipped = true;
+            },
+            .handshake_complete => server_done = true,
+            .need_input, .need_output, .progress => {},
+            else => return error.UnexpectedServerEvent,
+        };
+        if (client_done and server_done) break;
+    }
+    try testing.expect(saw_skipped);
+    try testing.expect(client_done and server_done);
+    try w.exchangePingPong();
 }

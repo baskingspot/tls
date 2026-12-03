@@ -39,19 +39,21 @@ const TicketState = struct {
     alpn: [255]u8 = @splat(0),
     alpn_len: u8 = 0,
 
-    fn lookup(context: *anyopaque, identity: []const u8) ?tls.ServerHandshake.PskEntry {
+    fn lookup(
+        context: *anyopaque,
+        query: *const tls.ServerHandshake.PskQuery,
+        out: *tls.ServerHandshake.PskEntry,
+    ) bool {
         const self: *TicketState = @ptrCast(@alignCast(context));
-        if (self.psk_len == 0) return null;
-        if (!mem.eql(u8, identity, ticket_identity)) return null;
-        return .{
-            .psk = self.psk[0..self.psk_len],
-            .cipher_suite = self.cipher_suite,
-            .max_early_data_size = switch (self.mode) {
-                .accept => ticket_early_data_limit,
-                .off, .decline => null,
-            },
-            .alpn = if (self.alpn_len == 0) null else self.alpn[0..self.alpn_len],
+        if (self.psk_len == 0) return false;
+        if (!mem.eql(u8, query.identity, ticket_identity)) return false;
+        out.* = .init(self.psk[0..self.psk_len], self.cipher_suite);
+        out.max_early_data_size = switch (self.mode) {
+            .accept => ticket_early_data_limit,
+            .off, .decline => null,
         };
+        out.alpn = if (self.alpn_len == 0) null else self.alpn[0..self.alpn_len];
+        return true;
     }
 };
 

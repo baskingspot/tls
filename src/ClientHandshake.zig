@@ -82,9 +82,14 @@ const ClientHandshake = @This();
 /// The caller stores these and offers them later in a pre_shared_key
 /// extension to resume a session. RFC 8446 §4.6.1, §4.2.11.
 pub const SessionTicket = struct {
+    /// Maximum ticket identity accepted from a server. Foreign servers
+    /// (such as OpenSSL) can emit tickets larger than this library's own
+    /// 256-byte server issuance cap.
+    pub const max_identity_len = 512;
+
     /// Opaque ticket identity bytes (copied from the NewSessionTicket). The
     /// caller owns this storage; tls copies into the fixed-capacity buffer.
-    identity: buffer.Array(u8, 256),
+    identity: buffer.Array(u8, max_identity_len),
     /// PSK derived from the resumption_master_secret and the ticket nonce
     /// (HKDF-Expand-Label(resumption_master_secret, "resumption", nonce,
     /// Hash.length)). RFC 8446 §4.6.1, §7.4/§7.5. Capacity covers SHA-384.
@@ -108,9 +113,12 @@ pub const SessionTicket = struct {
     /// means the issuing session negotiated no ALPN (ALPN protocols are never
     /// empty, so empty is unambiguous).
     alpn_protocol: buffer.Array(u8, 255),
+    /// SNI host name authenticated on the issuing connection (RFC 8446 §4.6.1).
+    /// Empty when the issuing connection sent no SNI.
+    server_name: buffer.Array(u8, 255),
 
-    /// A ticket with empty identity, PSK, and ALPN storage and the given
-    /// resumption metadata.
+    /// A ticket with empty identity, PSK, ALPN, and server_name storage and
+    /// the given resumption metadata.
     pub fn init(
         ticket_age_add: u32,
         ticket_lifetime: u32,
@@ -125,7 +133,24 @@ pub const SessionTicket = struct {
             .max_early_data_size = max_early_data_size,
             .cipher_suite = cipher_suite,
             .alpn_protocol = .empty,
+            .server_name = .empty,
         };
+    }
+
+    /// True once `age_ms` reaches the ticket's RFC 8446 §4.6.1 lifetime
+    /// (clamped to seven days). A zero-lifetime ticket is immediately expired.
+    pub fn isExpired(self: *const SessionTicket, age_ms: u32) bool {
+        if (self.ticket_lifetime == 0) return true;
+        const max_sec: u64 = @min(self.ticket_lifetime, NewSessionTicket.max_ticket_lifetime_sec);
+        return @as(u64, age_ms) >= max_sec * 1000;
+    }
+
+    /// RFC 8446 §4.6.1 — a ticket must only be offered to the server identity
+    /// that issued it. DNS names compare ASCII case-insensitively.
+    pub fn matchesServerName(self: *const SessionTicket, server_name: ?[]const u8) bool {
+        const stored = self.server_name.constSlice();
+        const candidate = server_name orelse "";
+        return std.ascii.eqlIgnoreCase(stored, candidate);
     }
 
     /// Erase the ticket identity, PSK capacity, and metadata.
@@ -318,7 +343,11 @@ pub const ConfigError = Config.ValidationError;
 pub const PskStart = union(enum) {
     // ast-grep-ignore: public-struct-field-default -- early data is an opt-in resumption option.
     pub const Resumption = struct {
+        /// Borrowed until the handshake reaches `.connected` or fails: the
+        /// engine retains slices into `ticket` for ServerHello and HRR retries.
         ticket: *const SessionTicket,
+        /// Elapsed milliseconds since this ticket was received (RFC 8446 §4.2.11.1).
+        age_ms: u32,
         /// Early data remains opt-in even when the ticket permits it.
         early_data: client_hello.EarlyDataOffer = .none,
     };
@@ -464,6 +493,13 @@ pub fn isConnected(self: *const ClientHandshake) bool {
     return self.core.isConnected();
 }
 
+/// True when the completed handshake resumed via a session ticket PSK
+/// (false for full certificate handshakes and external PSK handshakes).
+pub fn isResumed(self: *const ClientHandshake) bool {
+    assert(self.isConnected());
+    return self.core.isResumed();
+}
+
 pub fn hasPendingWrite(self: *const ClientHandshake) bool {
     return self.pending_write.isPending();
 }
@@ -502,7 +538,7 @@ pub fn cipherSuite(self: *const ClientHandshake) CipherSuite {
     return self.core.selectedSuite().?;
 }
 
-pub const StartError = CoreError;
+pub const StartError = CoreError || error{TicketServerNameMismatch};
 pub const ServerHelloError = CoreError;
 pub const HelloRetryRequestError = CoreError;
 pub const FlightError = CoreError;
@@ -593,12 +629,15 @@ fn startResumption(
     offer: PskStart.Resumption,
 ) StartError![]const u8 {
     const ticket = offer.ticket;
+    if (!ticket.matchesServerName(self.sniName())) return error.TicketServerNameMismatch;
     const early_data: client_hello.EarlyDataOffer = if (ticket.max_early_data_size == null)
         .none
     else
         offer.early_data;
     self.core.psk_suite = ticket.cipher_suite;
     self.core.psk_alpn = ticket.alpn_protocol.constSlice();
+    // RFC 8446 §4.2.11.1: obfuscated_ticket_age = (age_ms + ticket_age_add) mod 2^32.
+    const obfuscated_age = offer.age_ms +% ticket.ticket_age_add;
     const params = .{
         self.random,
         self.core.keypairs.?,
@@ -606,7 +645,7 @@ fn startResumption(
         self.core.alpn,
         ticket.psk.constSlice(),
         ticket.identity.constSlice(),
-        ticket.ticket_age_add,
+        obfuscated_age,
     };
     const msg = if (early_data == .offer)
         try self.core.startEncodedWithPskEarlyData(
@@ -906,7 +945,7 @@ pub fn deriveSessionTicket(
     nst: NewSessionTicket,
 ) error{ NoResumptionSecret, TicketIdentityTooLong }!SessionTicket {
     assert(self.isConnected());
-    if (nst.ticket.len > 256) return error.TicketIdentityTooLong;
+    if (nst.ticket.len > SessionTicket.max_identity_len) return error.TicketIdentityTooLong;
     const suite = self.core.selectedSuite().?;
     var ticket: SessionTicket = .init(
         nst.ticket_age_add,
@@ -916,6 +955,7 @@ pub fn deriveSessionTicket(
     );
     ticket.identity.appendSliceAssumeCapacity(nst.ticket);
     ticket.alpn_protocol.appendSliceAssumeCapacity(self.selected_alpn.constSlice());
+    if (self.sniName()) |name| ticket.server_name.appendSliceAssumeCapacity(name);
     var psk: [48]u8 = undefined;
     defer crypto.secureZero(u8, &psk);
     self.core.resumptionPsk(nst.ticket_nonce, &psk) catch return error.NoResumptionSecret;
@@ -3598,6 +3638,7 @@ test "processServerHello rejects selected PSK with incompatible cipher suite has
     var client_out: [1024]u8 = undefined;
     _ = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
 
     // The ServerHello repeats the group the client's first flight carried.
@@ -3656,6 +3697,7 @@ test "handleRecord: PSK-offering client rejects bare Finished unless server sele
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
     client.completeWrite();
     _ = ch_record;
@@ -3709,6 +3751,7 @@ test "handleRecord: PSK-offering client rejects bare Finished unless server sele
     var client2_out: [4096]u8 = undefined;
     const ch2_record = try client2.startWithPsk(&client2_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
     client2.completeWrite();
     const ch2 = ch2_record[frame.header_len..];
@@ -4049,6 +4092,7 @@ test "sendEarlyData: unacknowledged write blocks further early data" {
     var out: [1024]u8 = undefined;
     _ = try hs.startWithPsk(&out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     hs.completeWrite();
@@ -4509,6 +4553,7 @@ test "processHelloRetryRequest: removes PSK with incompatible hash" {
     var ch1_out: [4096]u8 = undefined;
     _ = try hs.startWithPsk(&ch1_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
     hs.completeWrite();
 

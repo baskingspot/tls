@@ -787,23 +787,21 @@ pub const PskEncodeResult = struct {
     binder_len: u8,
 };
 
-/// One pre_shared_key offer: the identity's opaque bytes paired with its
-/// binder entry. RFC 8446 §4.2.11: the binders list carries exactly one
-/// binder per identity, in offer order. `binder.len` is the hash output of
-/// the PSK's cipher suite (§4.2.11.2: the binder is an HMAC over the
-/// transcript hash, Finished-style), so 32 bytes claim SHA-256 and 48 claim
-/// SHA-384.
+/// One pre_shared_key offer: the identity's opaque bytes, its obfuscated
+/// ticket age, and its binder entry. RFC 8446 §4.2.11: the binders list
+/// carries exactly one binder per identity, in offer order. `binder.len` is
+/// the hash output of the PSK's cipher suite (§4.2.11.2: the binder is an
+/// HMAC over the transcript hash, Finished-style), so 32 bytes claim SHA-256
+/// and 48 claim SHA-384.
 pub const PskOffer = struct {
     identity: []const u8,
+    obfuscated_ticket_age: u32,
     binder: []const u8,
 };
 
 /// Iterator over the parallel (PskIdentity, binder) pairs of a
 /// pre_shared_key ext_data (identities list + binders list, RFC 8446
-/// §4.2.11). Yields each offer in offer order. Ages are skipped: after a
-/// HelloRetryRequest the client may recompute ages and binders (§4.1.2), so
-/// the identity bytes, their order, and the binder lengths carry the
-/// cross-flight information.
+/// §4.2.11). Yields each offer in offer order.
 ///
 /// Both readers are bounded to their own vectors: an entry-header read can
 /// never consume bytes past the identities-vector end into the binders
@@ -855,13 +853,17 @@ pub const PskOfferIter = struct {
         if (self.identities.remaining().len < @as(usize, identity_len) + 4)
             return error.InvalidVectorLength;
         const identity = try self.identities.readSlice(identity_len);
-        try self.identities.skip(4); // obfuscated_ticket_age
+        const obfuscated_ticket_age = try self.identities.read(u32);
         // Binder entry: 1-byte length + binder bytes.
         const binder_len = try self.binders.read(u8);
         if (self.binders.remaining().len < binder_len)
             return error.InvalidVectorLength;
         const binder = try self.binders.readSlice(binder_len);
-        return .{ .identity = identity, .binder = binder };
+        return .{
+            .identity = identity,
+            .obfuscated_ticket_age = obfuscated_ticket_age,
+            .binder = binder,
+        };
     }
 };
 
@@ -881,9 +883,11 @@ test "PskOfferIter: walks identity/binder pairs in offer order" {
     var iter = try PskOfferIter.init(&ext);
     const first = (try iter.next()).?;
     try testing.expectEqualSlices(u8, "abc", first.identity);
+    try testing.expectEqual(@as(u32, 42), first.obfuscated_ticket_age);
     try testing.expectEqualSlices(u8, &.{ 0xaa, 0xbb }, first.binder);
     const second = (try iter.next()).?;
     try testing.expectEqualSlices(u8, "z", second.identity);
+    try testing.expectEqual(@as(u32, std.math.maxInt(u32)), second.obfuscated_ticket_age);
     try testing.expectEqualSlices(u8, &.{ 0xcc, 0xdd }, second.binder);
     try testing.expect((try iter.next()) == null);
 }

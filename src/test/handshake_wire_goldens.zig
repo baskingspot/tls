@@ -312,6 +312,7 @@ fn runPskFlight(comptime profile: Profile) !void {
 
     const ch = try client.startWithPsk(&cbuf, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();

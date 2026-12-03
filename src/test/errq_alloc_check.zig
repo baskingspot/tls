@@ -173,20 +173,22 @@ fn abortEarlyClient() CheckError!void {
     var wire: [4096]u8 = undefined;
     _ = client.startWithPsk(&wire, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } }) catch return error.UnexpectedBackendResult;
     if (client.state() != .wait_sh or client.early_tx == null) return error.UnexpectedBackendResult;
 }
 
-fn lookupAbortPsk(context: *anyopaque, identity: []const u8) ?tls.ServerHandshake.PskEntry {
+fn lookupAbortPsk(
+    context: *anyopaque,
+    query: *const tls.ServerHandshake.PskQuery,
+    out: *tls.ServerHandshake.PskEntry,
+) bool {
     const ticket: *const tls.ClientHandshake.SessionTicket = @ptrCast(@alignCast(context));
-    if (!mem.eql(u8, identity, ticket.identity.constSlice())) return null;
-    return .{
-        .psk = ticket.psk.constSlice(),
-        .cipher_suite = ticket.cipher_suite,
-        .max_early_data_size = ticket.max_early_data_size,
-        .alpn = null,
-    };
+    if (!mem.eql(u8, query.identity, ticket.identity.constSlice())) return false;
+    out.* = .init(ticket.psk.constSlice(), ticket.cipher_suite);
+    out.max_early_data_size = ticket.max_early_data_size;
+    return true;
 }
 
 // RFC 8446 §4.2.10, §7.4.2 — reject an all-zero shared secret after PSK admission.
@@ -212,6 +214,7 @@ fn abortEarlyServer() CheckError!void {
     var client_wire: [4096]u8 = undefined;
     const hello = client.startWithPsk(&client_wire, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } }) catch
         return error.UnexpectedBackendResult;
@@ -269,6 +272,7 @@ fn abortClientFinished() CheckError!void {
     var server_wire: [4096]u8 = undefined;
     const hello = client.startWithPsk(&client_wire, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } }) catch
         return error.UnexpectedBackendResult;
     client.completeWrite();

@@ -88,6 +88,11 @@ pub fn HashArm(comptime Hkdf_: type, comptime Hash: type) type {
             self.server_hs_secret.secureZero();
         }
 
+        pub fn forgetResumptionMaster(self: *Self) void {
+            self.resumption_master.secureZero();
+            self.resumption_master_valid = false;
+        }
+
         pub fn ratchetClientKey(self: *Self) aead.Error!RecordLayer {
             var next_secret = Hkdf.nextTrafficSecret(self.client_app_secret);
             defer next_secret.secureZero();
@@ -140,6 +145,13 @@ pub const Suite = union(enum) {
         switch (self.*) {
             .buffering => {},
             inline .sha256, .sha384 => |*s| s.secureZero(),
+        }
+    }
+
+    pub fn forgetResumptionMaster(self: *Suite) void {
+        switch (self.*) {
+            .buffering => {},
+            inline .sha256, .sha384 => |*s| s.forgetResumptionMaster(),
         }
     }
 
@@ -200,6 +212,11 @@ test "secret lifecycle preserves live epochs and clears owned secret fields" {
         try testing.expect(arm.resumption_master_valid);
         try testing.expectEqual(parameters[2], arm.aead);
         try testing.expectEqualSlices(u8, &transcript, &arm.transcript.peek());
+        arm.forgetResumptionMaster();
+        try testing.expect(mem.allEqual(u8, &arm.resumption_master.data, 0));
+        try testing.expect(!arm.resumption_master_valid);
+        try testing.expect(mem.allEqual(u8, &arm.client_app_secret.data, 0xa5));
+        try testing.expect(mem.allEqual(u8, &arm.server_app_secret.data, 0xa5));
         arm.secureZero();
         inline for (obsolete ++ retained) |field|
             try testing.expect(mem.allEqual(u8, &@field(arm, field).data, 0));

@@ -19,6 +19,7 @@ const KeyUpdateRequest = ClientHandshake.KeyUpdateRequest;
 const NamedGroup = tls.kex.NamedGroup;
 const PendingWrite = @import("../pending_write.zig").PendingWrite;
 const PskEntry = ServerHandshake.PskEntry;
+const PskQuery = ServerHandshake.PskQuery;
 const RecordLayer = tls.RecordLayer;
 const ServerHandshake = tls.ServerHandshake;
 const SessionTicket = ClientHandshake.SessionTicket;
@@ -719,15 +720,17 @@ const TicketLookup = struct {
     suite: CipherSuite,
     alpn: ?[]const u8,
 
-    fn lookup(context: *anyopaque, identity: []const u8) ?PskEntry {
+    fn lookup(
+        context: *anyopaque,
+        query: *const PskQuery,
+        out: *PskEntry,
+    ) bool {
         const self: *TicketLookup = @ptrCast(@alignCast(context));
-        if (!mem.eql(u8, identity, self.ticket.identity.constSlice())) return null;
-        return .{
-            .psk = self.ticket.psk.constSlice(),
-            .cipher_suite = self.suite,
-            .max_early_data_size = self.ticket.max_early_data_size,
-            .alpn = self.alpn,
-        };
+        if (!mem.eql(u8, query.identity, self.ticket.identity.constSlice())) return false;
+        out.* = .init(self.ticket.psk.constSlice(), self.suite);
+        out.max_early_data_size = self.ticket.max_early_data_size;
+        out.alpn = self.alpn;
+        return true;
     }
 };
 
@@ -1004,6 +1007,7 @@ fn startClient(harness: *Harness) !void {
     const record = if (harness.oracle.scenario.offersEarlyData())
         harness.client.startWithPsk(&harness.client_out, .{ .resumption = .{
             .ticket = &harness.ticket,
+            .age_ms = 0,
             .early_data = .offer,
         } })
     else

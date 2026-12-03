@@ -193,6 +193,8 @@ pub fn classify(err: HandshakeError) Class {
         error.IdentityTooLong,
         error.EmptyIdentity,
         error.PskTooShort,
+        error.PskTooLong,
+        error.TicketServerNameMismatch,
         error.InvalidBinderLength,
         error.ClientHelloTooLarge,
         error.EmptyCertificateChain,

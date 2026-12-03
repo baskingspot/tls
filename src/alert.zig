@@ -273,6 +273,8 @@ pub fn alertForHandshakeError(err: HandshakeError) ?Description {
         error.IdentityTooLong,
         error.EmptyIdentity,
         error.PskTooShort,
+        error.PskTooLong,
+        error.TicketServerNameMismatch,
         error.InvalidBinderLength,
         error.ClientHelloTooLarge,
         error.TooManyAlpnBytes,

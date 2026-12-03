@@ -20,6 +20,10 @@ pub const Options = struct {
     /// Shared slow-path storage for legal records larger than a small RX ring.
     /// The pool and its slots remain caller-owned and must outlive every user.
     overflow_pool: ?*OverflowPool = null,
+    /// Number of NewSessionTicket opportunities to yield via `Event.issue_ticket`
+    /// after client Finished and before extraction releases `HandshakeScratch`.
+    /// Default 0 emits no tickets and keeps `handshake_complete` immediate.
+    issue_tickets: u8 = 0,
 };
 
 /// One slot per concurrent handshake, not per established connection. Server
@@ -31,6 +35,10 @@ pub const HandshakeScratch = struct {
     /// Worst-case fragmented flight storage lives in the handshake pool, not
     /// in an established connection's permanent TX allocation.
     out: [Handshake.max_fragmented_flight_out_len]u8 = undefined,
+    /// Remaining ticket issuance opportunities before extraction.
+    tickets_remaining: u8 = 0,
+    /// Prepared ticket PSK awaiting `sendSessionTicket` or `skipSessionTicket`.
+    pending_ticket: ?Handshake.TicketPsk = null,
 
     pub const init: HandshakeScratch = .{};
 };
@@ -78,8 +86,10 @@ pub const OverflowPool = struct {
 
 pub const Established = struct {
     session: tls.EstablishedSession,
-    /// EstablishedSession has no metadata storage, so capture ALPN first.
+    /// EstablishedSession has no metadata storage, so capture ALPN and
+    /// resumption status before extraction.
     alpn: ?[]const u8,
+    resumed: bool,
 };
 
 /// Only the active arm owns backend state. The handshaking arm is a borrowed
@@ -177,12 +187,29 @@ pub const InitError =
     Handshake.ConfigError ||
     Handshake.CredentialError ||
     error{ MissingCredentials, BufferTooSmall };
+pub const TicketError = Handshake.TicketSendError || error{ Closed, NoPendingTicket };
+pub const TicketResult = enum {
+    /// NewSessionTicket encrypted into scratch output; drain via `next()`.
+    queued,
+    /// Peer's RFC 8449 record_size_limit cannot fit the ticket in one record;
+    /// the prepared ticket was discarded cleanly without failing the session.
+    skipped_record_limit,
+};
 pub const Error = tls.errors.HandshakeError || RecordBuffer.NextError ||
     Handshake.SendError || Handshake.AlertError || error{ Closed, HandshakeIncomplete, WouldBlock };
 
 pub const State = enum { handshaking, connected, failed, closed };
 
 pub const Event = union(enum) {
+    /// Metadata for a pending NewSessionTicket opportunity. Borrowed until
+    /// `sendSessionTicket`, `skipSessionTicket`, or the next `next()` (which
+    /// implicitly discards and wipes the prepared `TicketPsk`).
+    pub const IssueTicket = struct {
+        psk: *const Handshake.TicketPsk,
+        server_name: ?[]const u8,
+        alpn: ?[]const u8,
+    };
+
     /// No complete input record remains. Output can still need a socket write.
     need_input,
     /// A legal record exceeds the small RX ring and every overflow slot is
@@ -192,7 +219,13 @@ pub const Event = union(enum) {
     need_output,
     /// One control or fragmented record advanced the protocol. Call next().
     progress,
-    /// The client Finished authenticated. Check selectedAlpn() before use.
+    /// Client Finished authenticated and `Options.issue_tickets` requested a
+    /// ticket before extraction. Seal into caller storage (disjoint from
+    /// `HandshakeScratch.out`) and call `sendSessionTicket()` or
+    /// `skipSessionTicket()`. Calling `next()` directly skips and wipes it.
+    issue_ticket: IssueTicket,
+    /// The client Finished authenticated and any requested tickets drained.
+    /// `HandshakeScratch` is released. Check selectedAlpn() before use.
     handshake_complete,
     /// Borrowed until consumeApplication() releases every byte.
     application_data: []const u8,
@@ -244,6 +277,8 @@ pub fn init(
     var handshake_config = config;
     handshake_config.reassembly = &scratch.reassembly;
     scratch.hs = .init(options.handshake, handshake_config);
+    scratch.tickets_remaining = options.issue_tickets;
+    scratch.pending_ticket = null;
     self.* = .{
         .engine = .{ .handshaking = scratch },
         .records = .initLimited(buffers.record),
@@ -266,6 +301,7 @@ pub fn init(
 // ziglint-ignore: Z030 -- closed is an initialized tombstone for idempotent teardown.
 pub fn deinit(self: *Server) void {
     if (self.state == .closed) return;
+    self.clearPendingTicket();
     self.engine.deinit();
     self.pending_send = &.{};
     self.pending_application = &.{};
@@ -364,6 +400,56 @@ pub fn isConnected(self: *const Server) bool {
     return self.state == .connected;
 }
 
+/// True when the authenticated handshake resumed via a session ticket PSK
+/// (false for full handshakes, external PSKs, or unauthenticated sessions).
+pub fn isResumed(self: *const Server) bool {
+    if (self.state == .closed or self.state == .failed) return false;
+    return switch (self.engine) {
+        .handshaking => |scratch| scratch.hs.isConnected() and scratch.hs.isResumed(),
+        .established => |established| established.resumed,
+    };
+}
+
+/// Queue a sealed NewSessionTicket for the active `Event.issue_ticket`.
+/// `params.ticket` must live in caller storage disjoint from `HandshakeScratch.out`.
+/// On `.queued`, call `next()` to drain output before extraction completes.
+pub fn sendSessionTicket(
+    self: *Server,
+    params: Handshake.TicketParams,
+) TicketError!TicketResult {
+    if (self.state == .closed or self.state == .failed) return error.Closed;
+    if (self.engine != .handshaking) return error.NoPendingTicket;
+    const scratch = self.engine.handshaking;
+    if (scratch.pending_ticket == null) return error.NoPendingTicket;
+    const prepared = &scratch.pending_ticket.?;
+    const record = scratch.hs.sendNewSessionTicket(prepared, params, &scratch.out) catch |err| {
+        if (err == error.PlaintextTooLarge) {
+            scratch.hs.discardTicketPsk(prepared) catch unreachable;
+            scratch.pending_ticket = null;
+            scratch.tickets_remaining = 0;
+            return .skipped_record_limit;
+        }
+        return err;
+    };
+    prepared.secureZero();
+    scratch.pending_ticket = null;
+    if (scratch.tickets_remaining > 0) scratch.tickets_remaining -= 1;
+    self.pending_send = record;
+    return .queued;
+}
+
+/// Decline the active `Event.issue_ticket` and wipe its prepared `TicketPsk`.
+pub fn skipSessionTicket(self: *Server) void {
+    if (self.state == .closed or self.state == .failed) return;
+    if (self.engine != .handshaking) return;
+    const scratch = self.engine.handshaking;
+    if (scratch.pending_ticket) |*prepared| {
+        scratch.hs.discardTicketPsk(prepared) catch prepared.secureZero();
+        scratch.pending_ticket = null;
+        if (scratch.tickets_remaining > 0) scratch.tickets_remaining -= 1;
+    }
+}
+
 /// Null before the authenticated handshake_complete event, or without ALPN.
 pub fn selectedAlpn(self: *const Server) ?[]const u8 {
     return if (self.isConnected()) self.engine.established.alpn else null;
@@ -390,7 +476,11 @@ pub fn next(self: *Server) Error!Event {
     if (self.state == .handshaking) {
         if (self.pending_send.len != 0) return .need_output;
         const scratch = self.engine.handshaking;
+        // Calling next() without answering issue_ticket explicitly discards and
+        // wipes the prepared TicketPsk so misuse cannot wedge or leak secrets.
+        if (scratch.pending_ticket != null) self.skipSessionTicket();
         const hs = &scratch.hs;
+        if (hs.isConnected()) return self.finishHandshake();
         if (hs.sendServerFlight(&scratch.out) catch |err| return self.fail(err)) |bytes| {
             self.pending_send = bytes;
             return .need_output;
@@ -480,10 +570,7 @@ fn handshakeRecord(self: *Server, record: []u8) Error!Event {
             break :blk .need_output;
         },
         .none => blk: {
-            if (hs.isConnected()) {
-                self.establish();
-                break :blk .handshake_complete;
-            }
+            if (hs.isConnected()) break :blk self.finishHandshake();
             break :blk .progress;
         },
         .application_data => |bytes| self.application(bytes, .early),
@@ -495,17 +582,52 @@ fn handshakeRecord(self: *Server, record: []u8) Error!Event {
     };
 }
 
-fn establish(self: *Server) void {
-    const hs = self.engine.handshake();
+fn finishHandshake(self: *Server) Event {
+    const scratch = self.engine.handshaking;
+    const hs = &scratch.hs;
     assert(hs.isConnected());
+    assert(scratch.pending_ticket == null);
+    if (scratch.tickets_remaining > 0 and hs.canIssueTicket()) {
+        if (hs.deriveTicketPsk()) |psk| {
+            scratch.pending_ticket = psk;
+            return .{ .issue_ticket = .{
+                .psk = &scratch.pending_ticket.?,
+                .server_name = hs.clientServerName(),
+                .alpn = hs.selectedAlpnProtocol(),
+            } };
+        } else |_| {
+            scratch.tickets_remaining = 0;
+        }
+    }
+    self.establish();
+    return .handshake_complete;
+}
+
+fn establish(self: *Server) void {
+    const scratch = self.engine.handshaking;
+    const hs = &scratch.hs;
+    assert(hs.isConnected());
+    assert(scratch.pending_ticket == null);
     const alpn = hs.selectedAlpnProtocol();
+    const resumed = hs.isResumed();
     // The authenticated husk must not retain the caller's trust bundle or a
     // credential generation after the compact session has moved the keys out.
     hs.core.client_auth.verification.bundle = null;
     const session = hs.extractEstablished();
     hs.deinit();
-    self.engine = .{ .established = .{ .session = session, .alpn = alpn } };
+    scratch.tickets_remaining = 0;
+    self.engine = .{ .established = .{ .session = session, .alpn = alpn, .resumed = resumed } };
     self.state = .connected;
+}
+
+fn clearPendingTicket(self: *Server) void {
+    if (self.engine != .handshaking) return;
+    const scratch = self.engine.handshaking;
+    if (scratch.pending_ticket) |*prepared| {
+        prepared.secureZero();
+        scratch.pending_ticket = null;
+    }
+    scratch.tickets_remaining = 0;
 }
 
 fn connectedRecord(self: *Server, record: []u8) Error!Event {
@@ -568,6 +690,7 @@ fn releaseOverflow(self: *Server) void {
 }
 
 fn fail(self: *Server, err: Error) Error {
+    self.clearPendingTicket();
     self.failure = err;
     self.state = .failed;
     self.pending_application = &.{};

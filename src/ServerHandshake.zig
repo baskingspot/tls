@@ -59,7 +59,9 @@ pub const KeyPairs = handshake_key_pairs.KeyPairs;
 pub const SignError = signature.SignError;
 pub const Signer = signature.Signer;
 pub const PskEntry = Core.PskEntry;
+pub const PskQuery = Core.PskQuery;
 pub const PskLookup = Core.PskLookup;
+pub const SelectedPsk = Core.SelectedPsk;
 pub const ClientAuthPolicy = Core.ClientAuthPolicy;
 pub const EarlyDataSkip = Core.EarlyDataSkip;
 pub const Credentials = handshake_core.Credentials;
@@ -306,6 +308,14 @@ pub fn isResumed(self: *const ServerHandshake) bool {
     return self.core.isResumed();
 }
 
+/// True when the connected handshake can still emit a NewSessionTicket over
+/// userspace TX (client offered psk_dhe_ke and kTLS TX is not active).
+pub fn canIssueTicket(self: *const ServerHandshake) bool {
+    return self.isConnected() and
+        self.tx_owner == .userspace and
+        self.core.ticketCompatibility() == .psk_dhe_ke;
+}
+
 pub fn completeWrite(self: *ServerHandshake) void {
     self.pending_write.clear();
 }
@@ -381,6 +391,9 @@ pub fn extractEstablished(self: *ServerHandshake) EstablishedSession {
     assert(self.early_rx == null);
     assert(!self.hasPendingTicket());
     var established = EstablishedSession.init(self.rx, self.tx, self.core.suite);
+    // EstablishedSession cannot issue NewSessionTickets, so the resumption
+    // master secret has no remaining consumer after extraction.
+    established.suite.forgetResumptionMaster();
     established.ku_frag = self.ku_frag;
     established.post_handshake_count = self.post_handshake_count;
     established.last_peer_alert = self.last_peer_alert;
@@ -733,7 +746,7 @@ pub fn selectPsk(
 fn configuredCredentials(
     self: *const ServerHandshake,
 ) (CredentialError || error{NoCommonSignatureScheme})!?Credentials {
-    if (self.core.isResumed()) return null;
+    if (self.core.selectedPsk() != null) return null;
     return switch (self.server_credentials) {
         .none => null,
         .single => |credentials| credentials,

@@ -1125,6 +1125,7 @@ fn clientInteropResume(stream: Stream, ticket: *const tls.ClientHandshake.Sessio
 
     try tls.io.writeAll(testing.io, stream, try hs.startWithPsk(&out, .{ .resumption = .{
         .ticket = ticket,
+        .age_ms = 0,
     } }));
     hs.completeWrite();
 
@@ -1204,6 +1205,7 @@ fn clientEarlyDataInterop(
     // Send the PSK ClientHello with early_data.
     try tls.io.writeAll(testing.io, stream, try hs.startWithPsk(&out, .{ .resumption = .{
         .ticket = ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } }));
     hs.completeWrite();
@@ -1280,10 +1282,15 @@ const ServerTicketState = struct {
     cipher_suite: tls.CipherSuite = .aes_128_gcm_sha256,
     did_resume: bool = false,
 
-    fn lookup(context: *anyopaque, identity: []const u8) ?tls.ServerHandshake.PskEntry {
+    fn lookup(
+        context: *anyopaque,
+        query: *const tls.ServerHandshake.PskQuery,
+        out: *tls.ServerHandshake.PskEntry,
+    ) bool {
         const self: *ServerTicketState = @ptrCast(@alignCast(context));
-        if (!mem.eql(u8, identity, server_ticket_identity)) return null;
-        return .init(self.psk[0..self.psk_len], self.cipher_suite);
+        if (!mem.eql(u8, query.identity, server_ticket_identity)) return false;
+        out.* = .init(self.psk[0..self.psk_len], self.cipher_suite);
+        return true;
     }
 };
 

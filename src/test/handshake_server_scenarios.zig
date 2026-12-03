@@ -65,6 +65,7 @@ const KeyPairs = ServerHandshake.KeyPairs;
 const KeyUpdateRequest = ServerHandshake.KeyUpdateRequest;
 const PrepareTicketError = ServerHandshake.PrepareTicketError;
 const PskEntry = ServerHandshake.PskEntry;
+const PskQuery = ServerHandshake.PskQuery;
 const PskLookup = ServerHandshake.PskLookup;
 const ReceiveEvent = ServerHandshake.ReceiveEvent;
 const ServerConfig = ServerHandshake.ServerConfig;
@@ -1130,14 +1131,11 @@ test "acceptClientHello: rejects early_data in ClientHello2 after HRR" {
     const psk: [32]u8 = @splat(0x5a);
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82 };
     const Lookup = struct {
-        fn lookup(_: *anyopaque, offered_identity: []const u8) ?PskEntry {
-            if (!mem.eql(u8, offered_identity, &identity)) return null;
-            return .{
-                .psk = &psk,
-                .cipher_suite = .aes_128_gcm_sha256,
-                .max_early_data_size = 16384,
-                .alpn = null,
-            };
+        fn lookup(_: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
+            if (!mem.eql(u8, query.identity, &identity)) return false;
+            out.* = .init(&psk, .aes_128_gcm_sha256);
+            out.max_early_data_size = 16384;
+            return true;
         }
     };
 
@@ -1440,13 +1438,15 @@ const RetryPskLookupEntry = struct {
 const RetryPskTable = struct {
     entries: []const RetryPskLookupEntry,
 
-    fn lookup(context: *anyopaque, identity: []const u8) ?PskEntry {
+    fn lookup(context: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
         const self: *RetryPskTable = @ptrCast(@alignCast(context));
         for (self.entries) |entry| {
-            if (mem.eql(u8, entry.identity, identity))
-                return PskEntry.init(entry.psk, entry.cipher_suite);
+            if (mem.eql(u8, entry.identity, query.identity)) {
+                out.* = .init(entry.psk, entry.cipher_suite);
+                return true;
+            }
         }
-        return null;
+        return false;
     }
 };
 
@@ -1665,7 +1665,7 @@ test "acceptClientHello: accepts permitted ClientHello2 PSK updates after HRR" {
         try testing.expect(server.core.selectedPsk() != null);
         // The retained identity is index 0 in ClientHello2's offer list.
         try testing.expectEqual(@as(u16, 0), server.core.selectedPskIndex().?);
-        try testing.expectEqualSlices(u8, &psk_compatible, server.core.selectedPsk().?.psk);
+        try testing.expectEqual(.aes_128_gcm_sha256, server.core.selectedPsk().?.cipher_suite);
     }
 }
 
@@ -3269,6 +3269,7 @@ test "server-issued NewSessionTicket resumes and can be renewed" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &session,
+        .age_ms = 0,
     } });
     client.completeWrite();
 
@@ -3278,10 +3279,11 @@ test "server-issued NewSessionTicket resumes and can be renewed" {
             psk: []const u8,
             cipher_suite: CipherSuite,
         };
-        fn lookup(context: *anyopaque, identity: []const u8) ?PskEntry {
+        fn lookup(context: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const ctx: *Context = @ptrCast(@alignCast(context));
-            if (!mem.eql(u8, identity, ctx.identity)) return null;
-            return PskEntry.init(ctx.psk, ctx.cipher_suite);
+            if (!mem.eql(u8, query.identity, ctx.identity)) return false;
+            out.* = .init(ctx.psk, ctx.cipher_suite);
+            return true;
         }
     };
     var lookup_context: Lookup.Context = .{
@@ -6599,16 +6601,12 @@ const ExternalPskTestLookup = struct {
     psk: []const u8,
     cipher_suite: CipherSuite,
 
-    fn get(context: *anyopaque, identity: []const u8) ?PskEntry {
+    fn get(context: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
         const self: *ExternalPskTestLookup = @ptrCast(@alignCast(context));
-        if (!mem.eql(u8, identity, self.identity)) return null;
-        return .{
-            .psk = self.psk,
-            .cipher_suite = self.cipher_suite,
-            .kind = .external,
-            .max_early_data_size = null,
-            .alpn = null,
-        };
+        if (!mem.eql(u8, query.identity, self.identity)) return false;
+        out.* = .init(self.psk, self.cipher_suite);
+        out.kind = .external;
+        return true;
     }
 
     fn pskLookup(self: *ExternalPskTestLookup) PskLookup {
@@ -6974,6 +6972,7 @@ test "selectPsk: verifies the binder for a matching PSK identity" {
     var out: [1024]u8 = undefined;
     const record = try client.startWithPsk(&out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
     const ch_msg = record[frame.header_len..];
     const parsed = try client_hello.parse(ch_msg, .{});
@@ -6982,11 +6981,11 @@ test "selectPsk: verifies the binder for a matching PSK identity" {
         const Self = @This();
         psk: []const u8,
         identity: []const u8,
-        fn l(ctx: *anyopaque, id: []const u8) ?PskEntry {
+        fn l(ctx: *anyopaque, query: *const PskQuery, entry: *PskEntry) bool {
             const self: *Self = @ptrCast(@alignCast(ctx));
-            if (mem.eql(u8, id, self.identity))
-                return PskEntry.init(self.psk, .aes_128_gcm_sha256);
-            return null;
+            if (!mem.eql(u8, query.identity, self.identity)) return false;
+            entry.* = .init(self.psk, .aes_128_gcm_sha256);
+            return true;
         }
     };
     var lookup_ctx: Lookup = .{ .psk = &psk.data, .identity = &identity };
@@ -7014,6 +7013,7 @@ test "selectPsk: rejects a PSK binder that does not verify" {
     var out: [1024]u8 = undefined;
     const record = try client.startWithPsk(&out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
     const ch_msg = record[frame.header_len..];
     const parsed = try client_hello.parse(ch_msg, .{});
@@ -7031,11 +7031,11 @@ test "selectPsk: rejects a PSK binder that does not verify" {
         const Self = @This();
         psk: []const u8,
         identity: []const u8,
-        fn l(ctx: *anyopaque, id: []const u8) ?PskEntry {
+        fn l(ctx: *anyopaque, query: *const PskQuery, entry: *PskEntry) bool {
             const self: *Self = @ptrCast(@alignCast(ctx));
-            if (mem.eql(u8, id, self.identity))
-                return PskEntry.init(self.psk, .aes_128_gcm_sha256);
-            return null;
+            if (!mem.eql(u8, query.identity, self.identity)) return false;
+            entry.* = .init(self.psk, .aes_128_gcm_sha256);
+            return true;
         }
     };
     var lookup_ctx: Lookup = .{ .psk = &right_psk.data, .identity = &identity };
@@ -7120,6 +7120,7 @@ test "selectPsk: oversized binders_len does not overflow" {
     var out: [1024]u8 = undefined;
     const record = try client.startWithPsk(&out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
     // Work on a mutable copy of the ClientHello body (skip the record header).
     var ch_msg: [1024]u8 = undefined;
@@ -7135,11 +7136,11 @@ test "selectPsk: oversized binders_len does not overflow" {
         const Self = @This();
         psk: []const u8,
         identity: []const u8,
-        fn l(ctx: *anyopaque, id: []const u8) ?PskEntry {
+        fn l(ctx: *anyopaque, query: *const PskQuery, entry: *PskEntry) bool {
             const self: *Self = @ptrCast(@alignCast(ctx));
-            if (mem.eql(u8, id, self.identity))
-                return PskEntry.init(self.psk, .aes_128_gcm_sha256);
-            return null;
+            if (!mem.eql(u8, query.identity, self.identity)) return false;
+            entry.* = .init(self.psk, .aes_128_gcm_sha256);
+            return true;
         }
     };
     var lookup_ctx: Lookup = .{ .psk = &psk.data, .identity = &identity };
@@ -7169,6 +7170,7 @@ test "PSK offer without psk_key_exchange_modes aborts" {
     var client_out: [1024]u8 = undefined;
     const record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
     const mode_extension = mem.find(
         u8,
@@ -7212,6 +7214,7 @@ test "PSK offer with only psk_ke disables resumption and ticket issuance" {
     var client_out: [1024]u8 = undefined;
     const record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
     const mode_extension = mem.find(
         u8,
@@ -7234,10 +7237,11 @@ test "PSK offer with only psk_ke disables resumption and ticket issuance" {
             psk: []const u8,
             identity: []const u8,
         };
-        fn lookup(context: *anyopaque, offered_identity: []const u8) ?PskEntry {
+        fn lookup(context: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const ctx: *Context = @ptrCast(@alignCast(context));
-            if (!mem.eql(u8, offered_identity, ctx.identity)) return null;
-            return PskEntry.init(ctx.psk, .aes_128_gcm_sha256);
+            if (!mem.eql(u8, query.identity, ctx.identity)) return false;
+            out.* = .init(ctx.psk, .aes_128_gcm_sha256);
+            return true;
         }
     };
     var lookup_context: Lookup.Context = .{ .psk = &psk, .identity = &identity };
@@ -7294,10 +7298,12 @@ test "client authentication policy declines PSK resumption" {
     var ticket: ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, null);
     ticket.identity.appendSliceAssumeCapacity(identity);
     ticket.psk.appendSliceAssumeCapacity(&psk);
+    ticket.server_name.appendSliceAssumeCapacity("ztls.server.test");
 
     var client_out: [4096]u8 = undefined;
     const record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
     client.completeWrite();
 
@@ -7306,10 +7312,11 @@ test "client authentication policy declines PSK resumption" {
             identity: []const u8,
             psk: []const u8,
         };
-        fn lookup(context: *anyopaque, offered_identity: []const u8) ?PskEntry {
+        fn lookup(context: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const ctx: *Context = @ptrCast(@alignCast(context));
-            if (!mem.eql(u8, offered_identity, ctx.identity)) return null;
-            return PskEntry.init(ctx.psk, .aes_128_gcm_sha256);
+            if (!mem.eql(u8, query.identity, ctx.identity)) return false;
+            out.* = .init(ctx.psk, .aes_128_gcm_sha256);
+            return true;
         }
     };
     var lookup_context: Lookup.Context = .{ .identity = identity, .psk = &psk };
@@ -7377,6 +7384,7 @@ fn expectIncompatiblePskNotSelected(
     var client_out: [1024]u8 = undefined;
     const record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
 
     const Lookup = struct {
@@ -7385,10 +7393,11 @@ fn expectIncompatiblePskNotSelected(
             identity: []const u8,
             suite: CipherSuite,
         };
-        fn lookup(context: *anyopaque, offered_identity: []const u8) ?PskEntry {
+        fn lookup(context: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const ctx: *Context = @ptrCast(@alignCast(context));
-            if (!mem.eql(u8, offered_identity, ctx.identity)) return null;
-            return PskEntry.init(ctx.psk, ctx.suite);
+            if (!mem.eql(u8, query.identity, ctx.identity)) return false;
+            out.* = .init(ctx.psk, ctx.suite);
+            return true;
         }
     };
     var lookup_context: Lookup.Context = .{
@@ -7504,10 +7513,11 @@ const PskLookupContext = struct {
     identity: []const u8,
     cipher_suite: CipherSuite,
 
-    fn lookup(context: *anyopaque, identity: []const u8) ?PskEntry {
+    fn lookup(context: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
         const self: *PskLookupContext = @ptrCast(@alignCast(context));
-        if (!mem.eql(u8, identity, self.identity)) return null;
-        return .init(self.psk, self.cipher_suite);
+        if (!mem.eql(u8, query.identity, self.identity)) return false;
+        out.* = .init(self.psk, self.cipher_suite);
+        return true;
     }
 };
 
@@ -7575,6 +7585,7 @@ fn expectInMemoryPskResumption(
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
     client.completeWrite();
     const parsed_ch1 = try client_hello.parse(ch_record[frame.header_len..], .{});
@@ -7726,6 +7737,7 @@ test "PSK fast-path rejects bare Finished when server did NOT select PSK" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
     client.completeWrite();
 
@@ -7794,6 +7806,7 @@ test "in-memory 0-RTT early data uses the resumption limit epoch" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -7809,16 +7822,12 @@ test "in-memory 0-RTT early data uses the resumption limit epoch" {
         const Self = @This();
         psk: []const u8,
         identity: []const u8,
-        fn l(ctx: *anyopaque, id: []const u8) ?PskEntry {
+        fn l(ctx: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const self: *Self = @ptrCast(@alignCast(ctx));
-            if (mem.eql(u8, id, self.identity))
-                return .{
-                    .psk = self.psk,
-                    .cipher_suite = .aes_128_gcm_sha256,
-                    .max_early_data_size = 16384,
-                    .alpn = null,
-                };
-            return null;
+            if (!mem.eql(u8, query.identity, self.identity)) return false;
+            out.* = .init(self.psk, .aes_128_gcm_sha256);
+            out.max_early_data_size = 16384;
+            return true;
         }
     };
     var lookup_ctx: Lookup = .{ .psk = &psk.data, .identity = &identity };
@@ -7919,14 +7928,11 @@ test "in-memory 0-RTT early data uses the resumption limit epoch" {
 // require bad_record_mac. Authenticated malformed EndOfEarlyData stays unexpected_message.
 test "0-RTT: accepted early data distinguishes authentication and handshake errors" {
     const Lookup = struct {
-        fn lookup(_: *anyopaque, identity: []const u8) ?PskEntry {
-            if (!mem.eql(u8, identity, "early-ticket")) return null;
-            return .{
-                .psk = &(@as([32]u8, @splat(0x42))),
-                .cipher_suite = .aes_128_gcm_sha256,
-                .max_early_data_size = 1024,
-                .alpn = null,
-            };
+        fn lookup(_: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
+            if (!mem.eql(u8, query.identity, "early-ticket")) return false;
+            out.* = .init(&(@as([32]u8, @splat(0x42))), .aes_128_gcm_sha256);
+            out.max_early_data_size = 1024;
+            return true;
         }
     };
     const Fault = enum { corrupt_tag, malformed_handshake };
@@ -7945,6 +7951,7 @@ test "0-RTT: accepted early data distinguishes authentication and handshake erro
         var client_out: [4096]u8 = undefined;
         const ch = try client.startWithPsk(&client_out, .{ .resumption = .{
             .ticket = &ticket,
+            .age_ms = 0,
             .early_data = .offer,
         } });
         client.completeWrite();
@@ -8031,6 +8038,7 @@ test "0-RTT: server rejects early data exceeding max_early_data_size" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -8039,16 +8047,12 @@ test "0-RTT: server rejects early data exceeding max_early_data_size" {
         const Self = @This();
         psk: []const u8,
         identity: []const u8,
-        fn l(ctx: *anyopaque, id: []const u8) ?PskEntry {
+        fn l(ctx: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const self: *Self = @ptrCast(@alignCast(ctx));
-            if (mem.eql(u8, id, self.identity))
-                return .{
-                    .psk = self.psk,
-                    .cipher_suite = .aes_128_gcm_sha256,
-                    .max_early_data_size = 10,
-                    .alpn = null,
-                };
-            return null;
+            if (!mem.eql(u8, query.identity, self.identity)) return false;
+            out.* = .init(self.psk, .aes_128_gcm_sha256);
+            out.max_early_data_size = 10;
+            return true;
         }
     };
     var lookup_ctx: Lookup = .{ .psk = &psk.data, .identity = &identity };
@@ -8097,6 +8101,7 @@ test "0-RTT: max u32 early-data limit rejects bytes beyond remaining budget" {
         .offered_signature_schemes = .empty,
         .offered_cert_signature_schemes = .empty,
         .selected_psk = null,
+        .pending_psk_secret = .empty,
         .psk_status = .not_selected,
         .client_hello_digest = @splat(0),
         .retry_psk = .none,
@@ -8143,14 +8148,15 @@ test "0-RTT: no PSK selected means early data is skipped and 1-RTT completes" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
 
     // Server with a PSK lookup that never matches — no PSK selected.
     const NoMatch = struct {
-        fn l(_: *anyopaque, _: []const u8) ?PskEntry {
-            return null;
+        fn l(_: *anyopaque, _: *const PskQuery, _: *PskEntry) bool {
+            return false;
         }
     };
     var no_match: NoMatch = .{};
@@ -8263,6 +8269,7 @@ test "0-RTT: failed ClientHello after PSK selection resets negotiation state" {
     var client1_out: [4096]u8 = undefined;
     const ch1_record = try client1.startWithPsk(&client1_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client1.completeWrite();
@@ -8276,16 +8283,12 @@ test "0-RTT: failed ClientHello after PSK selection resets negotiation state" {
         const Self = @This();
         psk: []const u8,
         identity: []const u8,
-        fn l(ctx: *anyopaque, id: []const u8) ?PskEntry {
+        fn l(ctx: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const self: *Self = @ptrCast(@alignCast(ctx));
-            if (mem.eql(u8, id, self.identity))
-                return .{
-                    .psk = self.psk,
-                    .cipher_suite = .aes_128_gcm_sha256,
-                    .max_early_data_size = 16384,
-                    .alpn = null,
-                };
-            return null;
+            if (!mem.eql(u8, query.identity, self.identity)) return false;
+            out.* = .init(self.psk, .aes_128_gcm_sha256);
+            out.max_early_data_size = 16384;
+            return true;
         }
     };
     var lookup_ctx: Lookup = .{ .psk = &psk.data, .identity = &identity };
@@ -8379,6 +8382,7 @@ test "0-RTT: ticket suite mismatch declines early data" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -8390,16 +8394,12 @@ test "0-RTT: ticket suite mismatch declines early data" {
         const Self = @This();
         psk: []const u8,
         identity: []const u8,
-        fn l(ctx: *anyopaque, id: []const u8) ?PskEntry {
+        fn l(ctx: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const self: *Self = @ptrCast(@alignCast(ctx));
-            if (mem.eql(u8, id, self.identity))
-                return .{
-                    .psk = self.psk,
-                    .cipher_suite = .chacha20_poly1305_sha256,
-                    .max_early_data_size = 16384,
-                    .alpn = null,
-                };
-            return null;
+            if (!mem.eql(u8, query.identity, self.identity)) return false;
+            out.* = .init(self.psk, .chacha20_poly1305_sha256);
+            out.max_early_data_size = 16384;
+            return true;
         }
     };
     var lookup_ctx: Lookup = .{ .psk = &psk.data, .identity = &identity };
@@ -8463,6 +8463,7 @@ test "0-RTT: ticket ALPN mismatch declines early data" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -8474,16 +8475,12 @@ test "0-RTT: ticket ALPN mismatch declines early data" {
         const Self = @This();
         psk: []const u8,
         identity: []const u8,
-        fn l(ctx: *anyopaque, id: []const u8) ?PskEntry {
+        fn l(ctx: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const self: *Self = @ptrCast(@alignCast(ctx));
-            if (mem.eql(u8, id, self.identity))
-                return .{
-                    .psk = self.psk,
-                    .cipher_suite = .aes_128_gcm_sha256,
-                    .max_early_data_size = 16384,
-                    .alpn = null,
-                };
-            return null;
+            if (!mem.eql(u8, query.identity, self.identity)) return false;
+            out.* = .init(self.psk, .aes_128_gcm_sha256);
+            out.max_early_data_size = 16384;
+            return true;
         }
     };
     var lookup_ctx: Lookup = .{ .psk = &psk.data, .identity = &identity };
@@ -8542,6 +8539,7 @@ test "0-RTT: matching suite, ALPN, and first identity accept early data" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -8553,16 +8551,13 @@ test "0-RTT: matching suite, ALPN, and first identity accept early data" {
         const Self = @This();
         psk: []const u8,
         identity: []const u8,
-        fn l(ctx: *anyopaque, id: []const u8) ?PskEntry {
+        fn l(ctx: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const self: *Self = @ptrCast(@alignCast(ctx));
-            if (mem.eql(u8, id, self.identity))
-                return .{
-                    .psk = self.psk,
-                    .cipher_suite = .aes_128_gcm_sha256,
-                    .max_early_data_size = 16384,
-                    .alpn = "proto-a",
-                };
-            return null;
+            if (!mem.eql(u8, query.identity, self.identity)) return false;
+            out.* = .init(self.psk, .aes_128_gcm_sha256);
+            out.max_early_data_size = 16384;
+            out.alpn = "proto-a";
+            return true;
         }
     };
     var lookup_ctx: Lookup = .{ .psk = &psk.data, .identity = &identity };
@@ -8689,6 +8684,7 @@ test "0-RTT: selected identity index above zero declines early data" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -8713,16 +8709,12 @@ test "0-RTT: selected identity index above zero declines early data" {
         const Self = @This();
         psk: []const u8,
         identity: []const u8,
-        fn l(ctx: *anyopaque, id: []const u8) ?PskEntry {
+        fn l(ctx: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const self: *Self = @ptrCast(@alignCast(ctx));
-            if (mem.eql(u8, id, self.identity))
-                return .{
-                    .psk = self.psk,
-                    .cipher_suite = .aes_128_gcm_sha256,
-                    .max_early_data_size = 16384,
-                    .alpn = null,
-                };
-            return null;
+            if (!mem.eql(u8, query.identity, self.identity)) return false;
+            out.* = .init(self.psk, .aes_128_gcm_sha256);
+            out.max_early_data_size = 16384;
+            return true;
         }
     };
     var lookup_ctx: Lookup = .{ .psk = &psk.data, .identity = &identity };
@@ -8788,6 +8780,7 @@ test "0-RTT: declined early records in flight are skipped and 1-RTT completes" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -8805,11 +8798,11 @@ test "0-RTT: declined early records in flight are skipped and 1-RTT completes" {
         const Self = @This();
         psk: []const u8,
         identity: []const u8,
-        fn l(ctx: *anyopaque, id: []const u8) ?PskEntry {
+        fn l(ctx: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const self: *Self = @ptrCast(@alignCast(ctx));
-            if (mem.eql(u8, id, self.identity))
-                return PskEntry.init(self.psk, .aes_128_gcm_sha256);
-            return null;
+            if (!mem.eql(u8, query.identity, self.identity)) return false;
+            out.* = .init(self.psk, .aes_128_gcm_sha256);
+            return true;
         }
     };
     var lookup_ctx: Lookup = .{ .psk = &psk.data, .identity = &identity };
@@ -8918,10 +8911,12 @@ test "0-RTT: required client auth declines PSK, skips early data, completes 1-RT
     var ticket: ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, 16384);
     ticket.identity.appendSliceAssumeCapacity(identity);
     ticket.psk.appendSliceAssumeCapacity(&psk);
+    ticket.server_name.appendSliceAssumeCapacity("ztls.server.test");
 
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -8936,10 +8931,11 @@ test "0-RTT: required client auth declines PSK, skips early data, completes 1-RT
             identity: []const u8,
             psk: []const u8,
         };
-        fn lookup(context: *anyopaque, offered_identity: []const u8) ?PskEntry {
+        fn lookup(context: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const ctx: *Context = @ptrCast(@alignCast(context));
-            if (!mem.eql(u8, offered_identity, ctx.identity)) return null;
-            return PskEntry.init(ctx.psk, .aes_128_gcm_sha256);
+            if (!mem.eql(u8, query.identity, ctx.identity)) return false;
+            out.* = .init(ctx.psk, .aes_128_gcm_sha256);
+            return true;
         }
     };
     var lookup_context: Lookup.Context = .{ .identity = identity, .psk = &psk };
@@ -9030,6 +9026,7 @@ test "0-RTT: decline skip budget exhaustion aborts the handshake" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -9101,6 +9098,7 @@ test "0-RTT: corrupted record after the skip window aborts" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -9208,6 +9206,7 @@ test "0-RTT: HRR decline skips in-flight early data and the retry handshake comp
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -9222,11 +9221,11 @@ test "0-RTT: HRR decline skips in-flight early data and the retry handshake comp
         const Self = @This();
         psk: []const u8,
         identity: []const u8,
-        fn l(ctx: *anyopaque, id: []const u8) ?PskEntry {
+        fn l(ctx: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const self: *Self = @ptrCast(@alignCast(ctx));
-            if (mem.eql(u8, id, self.identity))
-                return PskEntry.init(self.psk, .aes_128_gcm_sha256);
-            return null;
+            if (!mem.eql(u8, query.identity, self.identity)) return false;
+            out.* = .init(self.psk, .aes_128_gcm_sha256);
+            return true;
         }
     };
     var lookup_ctx: Lookup = .{ .psk = &psk.data, .identity = &identity };
@@ -9323,14 +9322,12 @@ const AcceptedHrrLookup = struct {
     psk: []const u8,
     identity: []const u8,
 
-    fn get(ctx: *anyopaque, identity: []const u8) ?PskEntry {
+    fn get(ctx: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
         const self: *AcceptedHrrLookup = @ptrCast(@alignCast(ctx));
-        if (!mem.eql(u8, identity, self.identity)) return null;
-        return .{
-            .psk = self.psk,
-            .cipher_suite = .aes_128_gcm_sha256,
-            .max_early_data_size = 16384,
-        };
+        if (!mem.eql(u8, query.identity, self.identity)) return false;
+        out.* = .init(self.psk, .aes_128_gcm_sha256);
+        out.max_early_data_size = 16384;
+        return true;
     }
 };
 
@@ -9356,6 +9353,7 @@ test "0-RTT: acceptable offer forcing HRR skips in-flight early data" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -9405,6 +9403,7 @@ test "0-RTT: default decline-skip budget covers a full max-size early record" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -9499,6 +9498,7 @@ fn setupHrrEarlyDataDecline(
     ticket.psk.appendSliceAssumeCapacity(&hrr_decline_psk);
     const ch_record = try client.startWithPsk(client_out, .{ .resumption = .{
         .ticket = ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -9774,6 +9774,7 @@ test "0-RTT: server declines, client sends no EndOfEarlyData" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -9783,11 +9784,11 @@ test "0-RTT: server declines, client sends no EndOfEarlyData" {
         const Self = @This();
         psk: []const u8,
         identity: []const u8,
-        fn l(ctx: *anyopaque, id: []const u8) ?PskEntry {
+        fn l(ctx: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const self: *Self = @ptrCast(@alignCast(ctx));
-            if (mem.eql(u8, id, self.identity))
-                return PskEntry.init(self.psk, .aes_128_gcm_sha256);
-            return null;
+            if (!mem.eql(u8, query.identity, self.identity)) return false;
+            out.* = .init(self.psk, .aes_128_gcm_sha256);
+            return true;
         }
     };
     var lookup_ctx: Lookup = .{ .psk = &psk.data, .identity = &identity };
@@ -9913,6 +9914,7 @@ test "0-RTT: processClientFinished rejects Finished before EndOfEarlyData" {
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     client.completeWrite();
@@ -9921,16 +9923,12 @@ test "0-RTT: processClientFinished rejects Finished before EndOfEarlyData" {
         const Self = @This();
         psk: []const u8,
         identity: []const u8,
-        fn l(ctx: *anyopaque, id: []const u8) ?PskEntry {
+        fn l(ctx: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
             const self: *Self = @ptrCast(@alignCast(ctx));
-            if (mem.eql(u8, id, self.identity))
-                return .{
-                    .psk = self.psk,
-                    .cipher_suite = .aes_128_gcm_sha256,
-                    .max_early_data_size = 16384,
-                    .alpn = null,
-                };
-            return null;
+            if (!mem.eql(u8, query.identity, self.identity)) return false;
+            out.* = .init(self.psk, .aes_128_gcm_sha256);
+            out.max_early_data_size = 16384;
+            return true;
         }
     };
     var lookup_ctx: Lookup = .{ .psk = &psk.data, .identity = &identity };
@@ -11559,4 +11557,134 @@ test "deinit leaves caller-owned buffers to the caller" {
     hs.deinit();
 
     try testing.expect(mem.allEqual(u8, &reassembly, 0xc7));
+}
+
+// RFC 8446 §4.1.2, §4.2.11 — non-HRR ClientHello acceptance invokes PskLookup
+// once per matching identity (not twice via retry capture) and wipes the
+// transient PSK bytes after ServerHello derivation; extractEstablished zeroes
+// the now-unusable resumption_master_secret.
+test "acceptClientHello: single PSK lookup and extractEstablished wipes resumption_master" {
+    const psk: [32]u8 = @splat(0x42);
+    const identity = "single-lookup-ticket";
+    var ticket: ClientHandshake.SessionTicket = .init(0x1000, 3600, .aes_128_gcm_sha256, null);
+    ticket.identity.appendSliceAssumeCapacity(identity);
+    ticket.psk.appendSliceAssumeCapacity(&psk);
+    ticket.server_name.appendSliceAssumeCapacity("ztls.server.test");
+
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = "ztls.server.test",
+        .now_sec = 0,
+        .random = .zero,
+        .insecure_no_chain_anchor = true,
+    });
+    defer client.deinit();
+    var client_out: [4096]u8 = undefined;
+    const ch = try client.startWithPsk(&client_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .age_ms = 500,
+    } });
+    client.completeWrite();
+
+    const CounterLookup = struct {
+        const Self = @This();
+        calls: usize = 0,
+        seen_age: u32 = 0,
+
+        fn get(ctx: *anyopaque, query: *const PskQuery, entry: *PskEntry) bool {
+            const self: *Self = @ptrCast(@alignCast(ctx));
+            self.calls += 1;
+            self.seen_age = query.obfuscated_ticket_age;
+            if (!mem.eql(u8, query.identity, identity)) return false;
+            if (query.server_name == null or !mem.eql(u8, query.server_name.?, "ztls.server.test"))
+                return false;
+            entry.* = .init(&psk, .aes_128_gcm_sha256);
+            return true;
+        }
+    };
+    var counter: CounterLookup = .{};
+    var server: ServerHandshake = .init(
+        .{ .psk_lookup = .{ .context = &counter, .lookup = CounterLookup.get } },
+        .{ .keypairs = try .init(.generate()), .random = .zero },
+    );
+    defer server.deinit();
+
+    var server_out: [4096]u8 = undefined;
+    const sh = try server.acceptClientHello(ch, &server_out);
+    server.completeWrite();
+    try testing.expectEqual(@as(usize, 1), counter.calls);
+    try testing.expectEqual(@as(u32, 0x1000 +% 500), counter.seen_age);
+    // Transient PSK bytes are zeroed once ServerHello derives handshake secrets.
+    try testing.expectEqual(@as(usize, 0), server.core.phase.wait_flight.pending_psk_secret.len);
+
+    _ = try client.handleRecord(server_out[0..sh.len], &client_out);
+    const flight = (try server.sendServerFlight(&server_out)).?;
+    server.completeWrite();
+    const fin = (try client.handleRecord(server_out[0..flight.len], &client_out)).write;
+    client.completeWrite();
+    _ = try server.handleRecord(client_out[0..fin.len], &server_out);
+
+    try testing.expect(client.isConnected());
+    try testing.expect(client.isResumed());
+    try testing.expect(server.isConnected());
+    try testing.expect(server.isResumed());
+
+    var established = server.extractEstablished();
+    defer established.deinit();
+    switch (established.suite) {
+        .buffering => unreachable,
+        inline .sha256, .sha384 => |*arm| {
+            try testing.expect(!arm.resumption_master_valid);
+            try testing.expect(mem.allEqual(u8, &arm.resumption_master.data, 0));
+        },
+    }
+}
+
+// RFC 9257 §6 — external PSK authentication is not session resumption: both
+// roles report isResumed() == false while still skipping server certificates.
+test "external PSK: both roles report isResumed() == false" {
+    const identity = "ext-not-resumed";
+    const psk: [32]u8 = @splat(0x73);
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer client.deinit();
+    var client_out: [4096]u8 = undefined;
+    const ch = try client.startWithPsk(&client_out, .{ .external = .{
+        .identity = identity,
+        .psk = &psk,
+        .cipher_suite = .aes_128_gcm_sha256,
+    } });
+    client.completeWrite();
+
+    var lookup: ExternalPskTestLookup = .{
+        .identity = identity,
+        .psk = &psk,
+        .cipher_suite = .aes_128_gcm_sha256,
+    };
+    var server: ServerHandshake = .init(
+        .{ .psk_lookup = lookup.pskLookup() },
+        .{ .keypairs = try .init(.generate()), .random = .zero },
+    );
+    defer server.deinit();
+
+    var server_out: [4096]u8 = undefined;
+    const sh = try server.acceptClientHello(ch, &server_out);
+    server.completeWrite();
+    _ = try client.handleRecord(server_out[0..sh.len], &client_out);
+    const flight = (try server.sendServerFlight(&server_out)).?;
+    server.completeWrite();
+    const fin = (try client.handleRecord(server_out[0..flight.len], &client_out)).write;
+    client.completeWrite();
+    _ = try server.handleRecord(client_out[0..fin.len], &server_out);
+
+    try testing.expect(client.isConnected());
+    try testing.expect(server.isConnected());
+    try testing.expect(client.core.serverSelectedPsk());
+    try testing.expect(server.core.selectedPsk() != null);
+    try testing.expect(!client.isResumed());
+    try testing.expect(!server.isResumed());
 }

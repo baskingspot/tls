@@ -131,6 +131,7 @@ test "startWithPsk: binder matches an independent HMAC over the prefix" {
     var out: [1024]u8 = undefined;
     const record = try hs.startWithPsk(&out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
     const ch = record[frame.header_len..];
 
@@ -182,6 +183,7 @@ test "startWithExternalPsk: shares the resumption ClientHello path" {
     var external_out: [1024]u8 = undefined;
     const expected = try resumption.startWithPsk(&resumption_out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
     const record = try external.startWithPsk(&external_out, .{ .external = .{
         .identity = identity,
@@ -407,6 +409,7 @@ test "startWithPsk: advertises configured RFC 10024 key share" {
     var out: [4096]u8 = undefined;
     const record = try hs.startWithPsk(&out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
     } });
     const parsed = try client_hello.parse(record[frame.header_len..], .{});
 
@@ -437,6 +440,7 @@ test "startWithPsk: ticket without early-data permission omits early_data" {
     var out: [1024]u8 = undefined;
     const record = try hs.startWithPsk(&out, .{ .resumption = .{
         .ticket = &ticket,
+        .age_ms = 0,
         .early_data = .offer,
     } });
     const parsed = try client_hello.parse(record[frame.header_len..], .{});
@@ -862,4 +866,53 @@ test "handleRecord: unknown NewSessionTicket extension is ignored midstream" {
         "after ticket",
         try server.receiveApplicationData(client_out[0..after.len]),
     );
+}
+
+// RFC 8446 §4.2.11.1 — obfuscated_ticket_age is (age_ms + ticket_age_add) mod 2^32.
+test "startWithPsk: encodes wrapping obfuscated_ticket_age" {
+    const psk: [32]u8 = @splat(0x42);
+    const age_add: u32 = 0xffff_ff00;
+    const age_ms: u32 = 0x0000_0234;
+    var ticket: SessionTicket = .init(age_add, 3600, .aes_128_gcm_sha256, null);
+    ticket.identity.appendSliceAssumeCapacity("aged-ticket");
+    ticket.psk.appendSliceAssumeCapacity(&psk);
+
+    var hs: ClientHandshake = .init(.{
+        .keypairs = try .init(x25519.KeyPair.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer hs.deinit();
+    var out: [1024]u8 = undefined;
+    const record = try hs.startWithPsk(&out, .{ .resumption = .{
+        .ticket = &ticket,
+        .age_ms = age_ms,
+    } });
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
+    var offers: client_hello.PskOfferIter = try .init(parsed.psk_ext.?);
+    const offer = (try offers.next()).?;
+    try testing.expectEqual(age_add +% age_ms, offer.obfuscated_ticket_age);
+}
+
+// RFC 8446 §4.6.1 — a ticket bound to one server identity must be rejected if
+// offered to a different host_name.
+test "startWithPsk: rejects ticket whose server_name disagrees with host_name" {
+    const psk: [32]u8 = @splat(0x42);
+    var ticket: SessionTicket = .init(1, 3600, .aes_128_gcm_sha256, null);
+    ticket.identity.appendSliceAssumeCapacity("host-bound");
+    ticket.psk.appendSliceAssumeCapacity(&psk);
+    ticket.server_name.appendSliceAssumeCapacity("a.example.test");
+
+    var hs: ClientHandshake = .init(.{
+        .keypairs = try .init(x25519.KeyPair.generate()),
+        .host_name = "b.example.test",
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer hs.deinit();
+    var out: [1024]u8 = undefined;
+    try testing.expectError(error.TicketServerNameMismatch, hs.startWithPsk(&out, .{
+        .resumption = .{ .ticket = &ticket, .age_ms = 10 },
+    }));
 }

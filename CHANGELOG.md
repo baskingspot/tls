@@ -5,6 +5,41 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `tls.ticket` (`src/ticket.zig`): allocation-free stateless session ticket
+  sealing, opening, and rotating `KeyRing` over `std.crypto` AES-256-GCM. Binds
+  SNI and ALPN in AAD, enforces expiry and optional age-window policy, clamps
+  re-issued tickets to the original `auth_not_after_ms`, and keeps 0-RTT
+  disabled (`max_early_data_size = null`) (#244).
+- `ClientHandshake.isResumed()`, `SessionTicket.isExpired()`,
+  `SessionTicket.matchesServerName()`, and `ServerHandshake.canIssueTicket()`.
+  `SessionTicket` records `server_name` and raises `max_identity_len` to 512
+  bytes for interop with foreign servers (#244).
+- `tls_nonblocking.Client`: `Options.resumption` (`ticket` + `age_ms`) and
+  `isResumed()`. Expired or mismatched-host tickets fall back silently to a
+  full handshake (#244).
+- `tls_nonblocking.Server`: opt-in `Options.issue_tickets` yielding
+  `Event.issue_ticket` before extraction, `sendSessionTicket()`,
+  `skipSessionTicket()`, and `isResumed()`. Unanswered ticket events discard
+  and wipe the prepared `TicketPsk` on the next `next()`, and small RFC 8449
+  record limits skip oversized tickets without failing the handshake (#244).
+
+### Changed
+
+- **Breaking:** `ServerHandshake.PskLookup.lookup` now takes
+  `(context, *const PskQuery, *PskEntry) bool` with `PskQuery` carrying
+  `identity`, `obfuscated_ticket_age`, `server_name`, and `selected_alpn`.
+  `PskEntry` owns its PSK bytes inline, wipes them after ServerHello key
+  derivation, and drops them from post-ServerHello phases. Non-HRR ClientHellos
+  call `PskLookup` once per matching identity instead of twice (#244).
+- **Breaking:** `ClientHandshake.PskStart.Resumption` now requires `age_ms: u32`
+  (encoded as `age_ms +% ticket.ticket_age_add`, RFC 8446 §4.2.11.1) and
+  rejects cross-host ticket offers with `error.TicketServerNameMismatch` (#244).
+- `ServerHandshake.isResumed()` and `ClientHandshake.isResumed()` return false
+  for external PSK handshakes (`kind == .external`). `extractEstablished()`
+  zeroes the unusable `resumption_master_secret` on the extracted session (#244).
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

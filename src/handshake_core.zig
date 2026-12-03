@@ -233,6 +233,7 @@ pub const Error = error{
         HandshakeBufferTooShort,
         EmptyIdentity,
         PskTooShort,
+        PskTooLong,
     };
 
 pub const Client = struct {
@@ -353,6 +354,7 @@ pub const Client = struct {
         key_update_count: u8,
         new_session_ticket_count: u8,
         early_data: EarlyData,
+        psk_kind: ?hkdf.PskKind,
         ticket: ?NewSessionTicket,
         ku_response: [5]u8,
     };
@@ -508,8 +510,16 @@ pub const Client = struct {
     }
 
     pub fn serverSelectedPsk(self: *const Client) bool {
+        if (self.phase == .connected) return self.phase.connected.psk_kind != null;
         const flight = self.serverFlight() orelse return false;
         return flight.psk != null;
+    }
+
+    pub fn isResumed(self: *const Client) bool {
+        if (self.phase == .connected) return self.phase.connected.psk_kind == .resumption;
+        const flight = self.serverFlight() orelse return false;
+        const psk = flight.psk orelse return false;
+        return psk.kind == .resumption;
     }
 
     pub fn retryGroup(self: *const Client) ?kex.NamedGroup {
@@ -1346,6 +1356,7 @@ pub const Client = struct {
             .key_update_count = 0,
             .new_session_ticket_count = 0,
             .early_data = flight.early_data,
+            .psk_kind = if (flight.psk) |offer| offer.kind else null,
             .ticket = null,
             .ku_response = undefined,
         } };
@@ -1946,32 +1957,78 @@ pub const Server = struct {
     };
 
     // ast-grep-ignore: public-struct-field-default -- existing literals remain resumption entries
+    /// Maximum PSK byte length carried inline by `PskEntry`. Covers both
+    /// TLS 1.3 resumption PSKs (32/48 bytes) and external PSKs up to 64 bytes.
+    pub const max_psk_len = 64;
+
     pub const PskEntry = struct {
-        psk: []const u8,
+        psk: buffer.Array(u8, max_psk_len),
         cipher_suite: CipherSuite,
-        kind: hkdf.PskKind = .resumption,
-        max_early_data_size: ?u32 = null,
-        alpn: ?[]const u8 = null,
+        kind: hkdf.PskKind,
+        max_early_data_size: ?u32,
+        alpn: ?[]const u8,
+
+        pub const empty: PskEntry = .{
+            .psk = .empty,
+            .cipher_suite = .aes_128_gcm_sha256,
+            .kind = .resumption,
+            .max_early_data_size = null,
+            .alpn = null,
+        };
 
         pub fn init(psk: []const u8, cipher_suite: CipherSuite) PskEntry {
-            return .{
-                .psk = psk,
-                .cipher_suite = cipher_suite,
-                .kind = .resumption,
-                .max_early_data_size = null,
-                .alpn = null,
-            };
+            assert(psk.len <= max_psk_len);
+            var entry: PskEntry = .empty;
+            entry.cipher_suite = cipher_suite;
+            entry.psk.appendSliceAssumeCapacity(psk);
+            return entry;
+        }
+
+        pub fn pskSlice(self: *const PskEntry) []const u8 {
+            return self.psk.constSlice();
+        }
+
+        pub fn secureZero(self: *PskEntry) void {
+            crypto.secureZero(u8, mem.asBytes(self));
         }
     };
 
+    /// Context passed to `PskLookup.lookup` for each offered identity.
+    /// `server_name` and `selected_alpn` come from the parsed ClientHello
+    /// (ALPN selection runs before PSK lookup) so stateless ticket openers can
+    /// authenticate both in AAD without storing them in the ticket payload.
+    pub const PskQuery = struct {
+        identity: []const u8,
+        obfuscated_ticket_age: u32,
+        server_name: ?[]const u8,
+        selected_alpn: ?[]const u8,
+    };
+
+    /// Pure, idempotent PSK resolution callback. Ticket identities travel in
+    /// cleartext in the ClientHello, so lookup must not consume single-use
+    /// state before the engine verifies the binder. Write the resolved entry
+    /// into `out` and return true, or return false for a miss.
     pub const PskLookup = struct {
         context: *anyopaque,
-        lookup: *const fn (context: *anyopaque, identity: []const u8) ?PskEntry,
+        lookup: *const fn (context: *anyopaque, query: *const PskQuery, out: *PskEntry) bool,
+    };
+
+    /// Secret-free PSK selection metadata retained after handshake secrets
+    /// are derived. The PSK bytes themselves are wiped at ServerHello.
+    pub const SelectedPsk = struct {
+        identity_index: u16,
+        kind: hkdf.PskKind,
+        cipher_suite: CipherSuite,
+        alpn: ?[]const u8,
     };
 
     pub const PskSelection = struct {
         entry: PskEntry,
         identity_index: u16,
+
+        pub fn secureZero(self: *PskSelection) void {
+            self.entry.secureZero();
+        }
     };
 
     pub const EarlyDataSkip = enum {
@@ -2050,7 +2107,10 @@ pub const Server = struct {
         offered_groups: client_hello.SupportedGroups,
         offered_signature_schemes: signature.OfferedSchemes,
         offered_cert_signature_schemes: signature.OfferedCertificateSchemes,
-        selected_psk: ?PskSelection,
+        selected_psk: ?SelectedPsk,
+        /// Transient PSK bytes held only from ClientHello acceptance until
+        /// `provideServerHelloParsed` derives handshake secrets, then wiped.
+        pending_psk_secret: buffer.Array(u8, max_psk_len),
         psk_status: PskOfferStatus,
         client_hello_digest: RetryClientHelloDigest,
         retry_psk: RetryPskCapture,
@@ -2064,7 +2124,7 @@ pub const Server = struct {
         selected_alpn: []const u8,
         ticket_compatibility: TicketCompatibility,
         selected_group: ?kex.NamedGroup,
-        selected_psk: ?PskSelection,
+        selected_psk: ?SelectedPsk,
         early_data: EarlyDataState,
 
         fn fromNegotiation(negotiation: Negotiation) ClientFlight {
@@ -2089,7 +2149,7 @@ pub const Server = struct {
     };
 
     const Connected = struct {
-        selected_psk: ?PskSelection,
+        selected_psk: ?SelectedPsk,
         selected_alpn: []const u8,
         ticket_compatibility: TicketCompatibility,
         client_certificate: []const u8,
@@ -2157,7 +2217,7 @@ pub const Server = struct {
     pub fn deinit(self: *Server) void {
         if (self.keypairs) |*keypairs| keypairs.secureZero();
         self.keypairs = null;
-        self.zeroEarlySecret();
+        self.zeroPhaseSecrets();
         self.peer_share_count = 0;
         self.peer_share_storage = &.{};
         self.suite.secureZero();
@@ -2328,36 +2388,25 @@ pub const Server = struct {
         return negotiation.selected_group;
     }
 
-    pub fn selectedPsk(self: *const Server) ?PskEntry {
+    pub fn selectedPsk(self: *const Server) ?SelectedPsk {
         if (self.phase == .connected) {
-            const selected = self.phase.connected.selected_psk orelse return null;
-            return selected.entry;
+            return self.phase.connected.selected_psk;
         }
         if (self.currentClientFlight()) |flight| {
-            const selected = flight.selected_psk orelse return null;
-            return selected.entry;
+            return flight.selected_psk;
         }
         const negotiation = self.currentNegotiation() orelse return null;
-        const selected = negotiation.selected_psk orelse return null;
-        return selected.entry;
+        return negotiation.selected_psk;
     }
 
     pub fn selectedPskIndex(self: *const Server) ?u16 {
-        if (self.phase == .connected) {
-            const selected = self.phase.connected.selected_psk orelse return null;
-            return selected.identity_index;
-        }
-        if (self.currentClientFlight()) |flight| {
-            const selected = flight.selected_psk orelse return null;
-            return selected.identity_index;
-        }
-        const negotiation = self.currentNegotiation() orelse return null;
-        const selected = negotiation.selected_psk orelse return null;
+        const selected = self.selectedPsk() orelse return null;
         return selected.identity_index;
     }
 
     pub fn isResumed(self: *const Server) bool {
-        return self.selectedPsk() != null;
+        const selected = self.selectedPsk() orelse return false;
+        return selected.kind == .resumption;
     }
 
     /// Select and verify the first known hash-compatible PSK. A known identity
@@ -2368,7 +2417,7 @@ pub const Server = struct {
         lookup: PskLookup,
         negotiated_suite: CipherSuite,
     ) Error!?PskSelection {
-        return selectPskWithTranscript(parsed, msg, lookup, negotiated_suite, null);
+        return selectPskWithTranscript(parsed, msg, lookup, negotiated_suite, null, null);
     }
 
     fn selectPskWithTranscript(
@@ -2376,21 +2425,38 @@ pub const Server = struct {
         msg: []const u8,
         lookup: PskLookup,
         negotiated_suite: CipherSuite,
+        selected_alpn: ?[]const u8,
         retry: ?*const suite_state.Suite,
     ) Error!?PskSelection {
         const psk_ext = parsed.psk_ext orelse return null;
+        const expected_binder_len: usize = switch (negotiated_suite.hash()) {
+            .sha256 => backend.sha2.Sha256.digest_length,
+            .sha384 => backend.sha2.Sha384.digest_length,
+        };
         var offers: client_hello.PskOfferIter = try .init(psk_ext);
         const prefix = msg[0..parsed.binders_offset];
         var index: u32 = 0;
         while (try offers.next()) |offer| : (index += 1) {
             const identity_index = try pskIdentityIndex(index);
-            const entry = lookup.lookup(lookup.context, offer.identity) orelse continue;
+            // Skip identities whose binder length cannot match the negotiated
+            // suite's hash without invoking the lookup (avoids wasted AEAD
+            // work on incompatible or bogus offers; RFC 8446 §4.2.11.2).
+            if (offer.binder.len != expected_binder_len) continue;
+            const query: PskQuery = .{
+                .identity = offer.identity,
+                .obfuscated_ticket_age = offer.obfuscated_ticket_age,
+                .server_name = parsed.server_name,
+                .selected_alpn = selected_alpn,
+            };
+            var entry: PskEntry = .empty;
+            defer entry.secureZero();
+            if (!lookup.lookup(lookup.context, &query, &entry)) continue;
             if (entry.cipher_suite.hash() != negotiated_suite.hash()) continue;
             const verified = switch (entry.cipher_suite) {
                 .aes_128_gcm_sha256, .chacha20_poly1305_sha256 => verifyBinderSha(
                     hkdf.HkdfSha256,
                     backend.sha2.Sha256,
-                    entry,
+                    &entry,
                     prefix,
                     offer.binder,
                     retry,
@@ -2398,7 +2464,7 @@ pub const Server = struct {
                 .aes_256_gcm_sha384 => verifyBinderSha(
                     hkdf.HkdfSha384,
                     backend.sha2.Sha384,
-                    entry,
+                    &entry,
                     prefix,
                     offer.binder,
                     retry,
@@ -2418,13 +2484,13 @@ pub const Server = struct {
     fn verifyBinderSha(
         comptime H: type,
         comptime Hash: type,
-        entry: PskEntry,
+        entry: *const PskEntry,
         prefix: []const u8,
         offered: []const u8,
         retry: ?*const suite_state.Suite,
     ) bool {
         if (offered.len != H.prk_len) return false;
-        var early = H.pskEarlySecret(entry.psk);
+        var early = H.pskEarlySecret(entry.pskSlice());
         defer early.secureZero();
         var binder_key = H.binderKey(early, entry.kind);
         defer binder_key.secureZero();
@@ -2474,6 +2540,7 @@ pub const Server = struct {
         cipher_suite: CipherSuite,
     ) Error!void {
         var staged = self.*;
+        defer staged.zeroPhaseSecrets();
         staged.provideClientHelloStaged(provided, client_hello_msg, cipher_suite) catch |err| {
             if (err == error.MissingRequiredExtension)
                 self.missing_extension = staged.missing_extension;
@@ -2566,19 +2633,20 @@ pub const Server = struct {
             .offered_signature_schemes = .empty,
             .offered_cert_signature_schemes = .empty,
             .selected_psk = null,
+            .pending_psk_secret = .empty,
             .psk_status = .not_selected,
             .client_hello_digest = retryClientHelloDigest(&parsed),
-            .retry_psk = try captureRetryPskIdentities(
-                parsed.psk_ext,
-                self.psk_lookup,
-                cipher_suite,
-            ),
+            .retry_psk = if (self.phase == .wait_client_hello2)
+                .none
+            else
+                try captureRetryPskIdentities(parsed.psk_ext, cipher_suite),
             .early_data = if (parsed.offered_early_data) .{ .declined = .{
                 .skip = .pending_decision,
                 .skipped = 0,
                 .limit = self.early_data_skip_limit,
             } } else .off,
         };
+        errdefer negotiation.pending_psk_secret.secureZero();
         negotiation.offered_signature_schemes.capture(parsed.signature_schemes);
         negotiation.offered_cert_signature_schemes.capture(parsed.certificateSignatureSchemes());
         try self.selectAlpnParsed(parsed, &negotiation);
@@ -2604,11 +2672,16 @@ pub const Server = struct {
             &self.suite
         else
             null;
+        const selected_alpn: ?[]const u8 = if (negotiation.selected_alpn.len == 0)
+            null
+        else
+            negotiation.selected_alpn;
         const selected = selectPskWithTranscript(
             parsed,
             msg,
             lookup,
             cipher_suite,
+            selected_alpn,
             retry,
         ) catch |err| {
             if (err == error.InvalidPskBinder) {
@@ -2617,14 +2690,22 @@ pub const Server = struct {
             }
             return err;
         };
-        if (selected) |selection| {
-            negotiation.selected_psk = selection;
+        if (selected) |selection_value| {
+            var selection = selection_value;
+            defer selection.secureZero();
+            negotiation.selected_psk = .{
+                .identity_index = selection.identity_index,
+                .kind = selection.entry.kind,
+                .cipher_suite = selection.entry.cipher_suite,
+                .alpn = selection.entry.alpn,
+            };
+            negotiation.pending_psk_secret = selection.entry.psk;
             negotiation.psk_status = .selected;
             try self.acceptSelectedEarlyData(
                 parsed,
                 msg,
                 cipher_suite,
-                selection,
+                &selection,
                 negotiation,
             );
         }
@@ -2635,7 +2716,7 @@ pub const Server = struct {
         parsed: client_hello.Parsed,
         msg: []const u8,
         cipher_suite: CipherSuite,
-        selection: PskSelection,
+        selection: *const PskSelection,
         negotiation: *Negotiation,
     ) Error!void {
         const limit = selection.entry.max_early_data_size orelse return;
@@ -2654,7 +2735,7 @@ pub const Server = struct {
             .end = .pending,
         } };
         try self.fillEarlySecretFromMessage(
-            selection.entry.psk,
+            selection.entry.pskSlice(),
             msg,
             &negotiation.early_data.accepted,
         );
@@ -2919,7 +3000,9 @@ pub const Server = struct {
         out: []u8,
     ) Error![]const u8 {
         var staged = self.*;
+        defer staged.zeroPhaseSecrets();
         const msg = try staged.sendServerHelloStaged(random, legacy_session_id, out);
+        self.zeroPhaseSecrets();
         self.* = staged;
         return msg;
     }
@@ -2985,7 +3068,9 @@ pub const Server = struct {
         server_hello_msg: []const u8,
     ) Error!void {
         var staged = self.*;
+        defer staged.zeroPhaseSecrets();
         try staged.provideServerHelloStaged(provided, server_hello_msg);
+        self.zeroPhaseSecrets();
         self.* = staged;
     }
 
@@ -3016,10 +3101,12 @@ pub const Server = struct {
         dhe: []const u8,
     ) Error!void {
         var staged = self.*;
+        defer staged.zeroPhaseSecrets();
         if (staged.phase != .wait_server_hello) return error.UnexpectedMessage;
         try level.check(.server_hello, provided);
         const parsed = try server_hello.parse(msg);
         try staged.provideServerHelloParsed(msg, dhe, parsed.selected_identity);
+        self.zeroPhaseSecrets();
         self.* = staged;
     }
 
@@ -3080,20 +3167,27 @@ pub const Server = struct {
         dhe: []const u8,
         selected_identity: ?u16,
     ) Error!void {
-        const negotiation = self.phase.wait_server_hello;
+        const negotiation = &self.phase.wait_server_hello;
         const selected_psk = negotiation.selected_psk;
         if (selected_identity) |index| {
             const selected = selected_psk orelse return error.UnexpectedExtension;
             if (selected.identity_index != index) return error.IllegalParameter;
         } else if (selected_psk != null) return error.IllegalParameter;
         self.suite.update(msg);
-        const psk: ?[]const u8 = if (selected_psk) |selection| selection.entry.psk else null;
+        const psk: ?[]const u8 = if (selected_psk != null)
+            negotiation.pending_psk_secret.constSlice()
+        else
+            null;
         try deriveHandshakeSecrets(&self.suite, dhe, psk);
+        // The PSK is never needed past handshake-secret derivation; wipe it
+        // before transitioning out of wait_server_hello.
+        negotiation.pending_psk_secret.secureZero();
+        negotiation.pending_psk_secret = .empty;
         try self.queue.push(.{ .message = .{ .level = .plaintext, .bytes = msg } });
         try self.queue.push(.{ .read_level = .handshake });
         try self.queue.push(.{ .write_level = .handshake });
         try self.queue.push(.{ .key_available = .handshake });
-        var next_negotiation = negotiation;
+        var next_negotiation = negotiation.*;
         if (next_negotiation.early_data == .declined)
             next_negotiation.early_data.declined.skip = .trial_decrypt;
         self.phase = .{ .wait_flight = next_negotiation };
@@ -3104,7 +3198,9 @@ pub const Server = struct {
     /// PSK policy is not represented by PskLookup. Automatic PSK selection uses
     /// the same derivation and accounting state.
     pub fn admitEarlyData(self: *Server, psk: []const u8) Error!void {
+        if (psk.len > max_psk_len) return error.PskTooLong;
         var staged = self.*;
+        defer staged.zeroPhaseSecrets();
         if (staged.phase != .wait_server_hello) return error.UnexpectedMessage;
         var accepted: AcceptedEarlyData = .{
             .secret = undefined,
@@ -3116,18 +3212,16 @@ pub const Server = struct {
         try staged.fillEarlySecretFromTranscript(psk, &accepted);
         staged.phase.wait_server_hello.early_data = .{ .accepted = accepted };
         staged.phase.wait_server_hello.selected_psk = .{
-            .entry = .{
-                .psk = psk,
-                .cipher_suite = staged.selectedSuite() orelse return error.UnexpectedMessage,
-                .kind = .resumption,
-                .max_early_data_size = null,
-                .alpn = if (staged.phase.wait_server_hello.selected_alpn.len == 0)
-                    null
-                else
-                    staged.phase.wait_server_hello.selected_alpn,
-            },
             .identity_index = 0,
+            .kind = .resumption,
+            .cipher_suite = staged.selectedSuite() orelse return error.UnexpectedMessage,
+            .alpn = if (staged.phase.wait_server_hello.selected_alpn.len == 0)
+                null
+            else
+                staged.phase.wait_server_hello.selected_alpn,
         };
+        staged.phase.wait_server_hello.pending_psk_secret = .empty;
+        staged.phase.wait_server_hello.pending_psk_secret.appendSliceAssumeCapacity(psk);
         staged.phase.wait_server_hello.psk_status = .selected;
         try staged.queue.push(.{ .key_available = .early });
         self.* = staged;
@@ -3679,6 +3773,14 @@ pub const Server = struct {
         if (early.* == .accepted) crypto.secureZero(u8, &early.accepted.secret);
     }
 
+    fn zeroPhaseSecrets(self: *Server) void {
+        self.zeroEarlySecret();
+        switch (self.phase) {
+            .wait_server_hello, .wait_flight => |*neg| neg.pending_psk_secret.secureZero(),
+            else => {},
+        }
+    }
+
     fn captureHandshakeSecrets(self: *Server) void {
         const keep = self.traffic_secret_storage orelse return;
         const secrets = copyHandshakeSecrets(&self.suite) orelse return;
@@ -3741,7 +3843,6 @@ pub const Server = struct {
 
     fn captureRetryPskIdentities(
         psk_ext: ?[]const u8,
-        lookup: ?PskLookup,
         suite: CipherSuite,
     ) Error!RetryPskCapture {
         const ext = psk_ext orelse return .none;
@@ -3750,7 +3851,7 @@ pub const Server = struct {
         while (try offers.next()) |offer| {
             const identity: RetryPskIdentity = .{
                 .fingerprint = retryPskFingerprint(offer.identity),
-                .retention = retryPskRetention(offer, lookup, suite),
+                .retention = retryPskRetention(offer, suite),
             };
             identities.append(identity) catch return .overflow;
         }
@@ -3759,14 +3860,10 @@ pub const Server = struct {
 
     fn retryPskRetention(
         offer: client_hello.PskOffer,
-        lookup: ?PskLookup,
         suite: CipherSuite,
     ) RetryPskRetention {
-        if (lookup) |configured| {
-            if (configured.lookup(configured.context, offer.identity)) |entry| {
-                return if (entry.cipher_suite.hash() == suite.hash()) .must_retain else .may_remove;
-            }
-        }
+        // RFC 8446 §4.2.11.2: each binder's length equals its PSK hash length,
+        // which is the exact compatibility predicate for HRR retention (§4.1.2).
         const hash_len: u16 = switch (suite.hash()) {
             .sha256 => backend.sha2.Sha256.digest_length,
             .sha384 => backend.sha2.Sha384.digest_length,
@@ -5679,10 +5776,11 @@ test "psk: the recorded resumption offer resolves and verifies" {
     var buf: [1024]u8 = undefined;
     const ch = try std.fmt.hexToBytes(&buf, psk_ch_hex);
     const Lookup = struct {
-        fn get(ctx: *anyopaque, identity: []const u8) ?Server.PskEntry {
+        fn get(ctx: *anyopaque, query: *const Server.PskQuery, out: *Server.PskEntry) bool {
             _ = ctx;
-            if (identity.len == 0) return null;
-            return .init(&rfc8448_resumption_psk, .aes_128_gcm_sha256);
+            if (query.identity.len == 0) return false;
+            out.* = .init(&rfc8448_resumption_psk, .aes_128_gcm_sha256);
+            return true;
         }
     };
     const parsed = try client_hello.parse(ch, .{});
@@ -5692,7 +5790,7 @@ test "psk: the recorded resumption offer resolves and verifies" {
     }, .aes_128_gcm_sha256);
     try testing.expect(selected != null);
     try testing.expectEqual(@as(u16, 0), selected.?.identity_index);
-    try testing.expectEqualSlices(u8, &rfc8448_resumption_psk, selected.?.entry.psk);
+    try testing.expectEqualSlices(u8, &rfc8448_resumption_psk, selected.?.entry.pskSlice());
 }
 
 // A binder that does not match the prefix must not select, even when the
@@ -5702,10 +5800,11 @@ test "psk: a tampered binder is refused" {
     const ch = try std.fmt.hexToBytes(&buf, psk_ch_hex);
     ch[ch.len - 1] ^= 0x01;
     const Lookup = struct {
-        fn get(ctx: *anyopaque, identity: []const u8) ?Server.PskEntry {
+        fn get(ctx: *anyopaque, query: *const Server.PskQuery, out: *Server.PskEntry) bool {
             _ = ctx;
-            if (identity.len == 0) return null;
-            return .init(&rfc8448_resumption_psk, .aes_128_gcm_sha256);
+            if (query.identity.len == 0) return false;
+            out.* = .init(&rfc8448_resumption_psk, .aes_128_gcm_sha256);
+            return true;
         }
     };
     const parsed = try client_hello.parse(ch, .{});
@@ -5882,10 +5981,11 @@ const binder_psk = [_]u8{
     0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
 };
 
-fn binderLookup(ctx: *anyopaque, identity: []const u8) ?Server.PskEntry {
+fn binderLookup(ctx: *anyopaque, query: *const Server.PskQuery, out: *Server.PskEntry) bool {
     _ = ctx;
-    if (identity.len != 4) return null;
-    return .init(&binder_psk, .aes_128_gcm_sha256);
+    if (query.identity.len != 4) return false;
+    out.* = .init(&binder_psk, .aes_128_gcm_sha256);
+    return true;
 }
 
 // The core encodes the offer, and the core's own verifier accepts it. That is
@@ -5932,7 +6032,7 @@ test "psk offer: encoded by the core, accepted by the core's verifier" {
     );
     try testing.expect(selected != null);
     try testing.expectEqual(@as(u16, 0), selected.?.identity_index);
-    try testing.expectEqualSlices(u8, &binder_psk, selected.?.entry.psk);
+    try testing.expectEqualSlices(u8, &binder_psk, selected.?.entry.pskSlice());
 }
 
 test "startEncoded: the core encodes what it then absorbs" {
@@ -6822,10 +6922,15 @@ test "core server: RFC 10024 hybrid key exchange completes without a synthetic s
     }
 }
 
-fn coreResumptionLookup(ctx: *anyopaque, identity: []const u8) ?Server.PskEntry {
-    if (!mem.eql(u8, identity, "tkt1")) return null;
+fn coreResumptionLookup(
+    ctx: *anyopaque,
+    query: *const Server.PskQuery,
+    out: *Server.PskEntry,
+) bool {
+    if (!mem.eql(u8, query.identity, "tkt1")) return false;
     const entry: *Server.PskEntry = @ptrCast(@alignCast(ctx));
-    return entry.*;
+    out.* = entry.*;
+    return true;
 }
 
 // RFC 8446 §4.2.11, §4.4.2 — a verified resumption PSK selects an EE + Finished
@@ -6891,6 +6996,8 @@ test "core server: PSK resumption selects a binder and sends a resumed flight" {
     try server.provideClientFlight(.handshake, fin);
     try testing.expect(server.isConnected());
     try testing.expect(server.isResumed());
+    try testing.expect(client.isConnected());
+    try testing.expect(client.isResumed());
     try testing.expect(secret_store.server_handshake != null);
     try testing.expect(secret_store.client_application != null);
 }
@@ -6916,16 +7023,12 @@ test "core server: external PSK selection verifies the external binder" {
         .aes_128_gcm_sha256,
     );
     const Lookup = struct {
-        fn get(ctx: *anyopaque, identity: []const u8) ?Server.PskEntry {
+        fn get(ctx: *anyopaque, query: *const Server.PskQuery, out: *Server.PskEntry) bool {
             _ = ctx;
-            if (!mem.eql(u8, identity, "external-id")) return null;
-            return .{
-                .psk = &psk,
-                .cipher_suite = .aes_128_gcm_sha256,
-                .kind = .external,
-                .max_early_data_size = null,
-                .alpn = null,
-            };
+            if (!mem.eql(u8, query.identity, "external-id")) return false;
+            out.* = .init(&psk, .aes_128_gcm_sha256);
+            out.kind = .external;
+            return true;
         }
     };
     const parsed = try client_hello.parse(ch, .{});
