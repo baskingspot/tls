@@ -5,6 +5,8 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-03
+
 ### Added
 
 - Client and server `record_size_limit` configuration negotiates and enforces
