@@ -131,7 +131,10 @@ pub const ServerConfig = struct {
     insecure_no_client_chain_anchor: bool = false,
     client_auth_now_sec: i64 = 0,
     psk_lookup: ?PskLookup = null,
-    hybrid_groups: []const NamedGroup = &.{},
+    /// RFC 10024 hybrid groups accepted, in server preference order.
+    /// Defaults to every group the backend implements; `&.{}` serves
+    /// classical key exchange only.
+    hybrid_groups: []const NamedGroup = capabilities.recommended_server_groups,
     early_data_skip_limit: u32 = default_early_data_skip_limit,
     /// RFC 8449 §4 — the TLSInnerPlaintext limit advertised to offering clients.
     record_size_limit: ?u16 = null,
@@ -369,6 +372,13 @@ pub fn selectedAlpnProtocol(self: *const ServerHandshake) ?[]const u8 {
 pub fn cipherSuite(self: *const ServerHandshake) CipherSuite {
     assert(self.state() != .wait_ch);
     return self.core.selectedSuite().?;
+}
+
+/// The key-exchange group the handshake settled on, or null before it has one.
+/// A server that must not serve classical key exchange checks this against
+/// `capabilities.hybrid_groups` and closes the connection otherwise.
+pub fn negotiatedGroup(self: *const ServerHandshake) ?NamedGroup {
+    return self.core.negotiatedGroup();
 }
 
 pub fn clientServerName(self: *const ServerHandshake) ?[]const u8 {

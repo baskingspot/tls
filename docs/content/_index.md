@@ -187,7 +187,7 @@ is not coming.
 | Cipher suites                            | Supported    | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305                                                                         |
 | Key exchange: X25519, P-256              | Supported    | ECDHE                                                                                                               |
 | Key exchange: P-384                      | Supported    | Opt-in; bidirectional OpenSSL 3.6 interop on every non-FIPS backend                                                 |
-| Post-quantum: RFC 10024 hybrid groups    | Supported    | X25519MLKEM768, SecP256r1MLKEM768, and SecP384r1MLKEM1024; opt-in, OpenSSL-interoperable, upstream tlsfuzzer matrix |
+| Post-quantum: RFC 10024 hybrid groups    | Supported    | X25519MLKEM768 by default on both roles, plus SecP256r1MLKEM768 and SecP384r1MLKEM1024; OpenSSL-interoperable, upstream tlsfuzzer matrix |
 | Server certificate auth                  | Supported    | Hostname verification, chain validation, leaf policy                                                                |
 | Client certificate auth                  | Supported    | Both roles, EKU and KU enforcement, OpenSSL interop                                                                 |
 | External PSK                             | Supported    | `startWithExternalPsk`, `psk_dhe_ke`, no certificates or early data; provisioning is a caller obligation           |
@@ -685,17 +685,13 @@ After the handshake, `selectedAlpnProtocol()` returns the negotiated protocol (o
 
 ## RFC 10024 hybrid key exchange
 
-Hybrid groups are opt-in. OpenSSL, AWS-LC, and BoringSSL support all three RFC 10024 groups. Native supports `x25519_mlkem768` and `secp256r1_mlkem768`, but not `secp384r1_mlkem1024`. A libcrypto provider supplies pure ML-KEM operations on libcrypto builds. The engine owns group negotiation and classical-secret composition. Approved-only builds advertise no hybrid groups and no X25519, so a client sends a P-256 first flight.
+Post-quantum key exchange is on by default. A client advertises and shares `x25519_mlkem768` without any configuration, and a server answers every hybrid group its backend implements. Set `hybrid = .empty` on a client, or `hybrid_groups = &.{}` on a server, to restrict it to classical key exchange. OpenSSL, AWS-LC, and BoringSSL support all three RFC 10024 groups. Native supports `x25519_mlkem768` and `secp256r1_mlkem768`, but not `secp384r1_mlkem1024`. A libcrypto provider supplies pure ML-KEM operations on libcrypto builds. The engine owns group negotiation and classical-secret composition. Approved-only builds advertise no hybrid groups and no X25519, so a client sends a P-256 first flight.
 
 `tls.capabilities.active_backend` identifies the selected backend and the build's algorithm policy. `tls.capabilities.approved_only` reports compile-time narrowing. It does not prove the provider runtime mode. `supportsGroup(role, group)`, `supportsHybridGroup(role, group)`, and `supportsCipherSuite(suite)` report what the build advertises. Provider operations can still fail at runtime.
 
-Start with one group:
+The defaults are the whole configuration:
 
 ```zig
-const hybrid_groups = [_]tls.kex.NamedGroup{.x25519_mlkem768};
-try tls.capabilities.validateHybridGroups(.client, &hybrid_groups);
-try tls.capabilities.validateHybridGroups(.server, &hybrid_groups);
-
 var client_keypairs: tls.ClientHandshake.KeyPairs = try .init(.generate());
 defer client_keypairs.secureZero();
 const client_config: tls.ClientHandshake.Config = .{
@@ -703,10 +699,7 @@ const client_config: tls.ClientHandshake.Config = .{
     .host_name = "example.com",
     .now_sec = std.time.timestamp(),
     .random = client_random,
-    .hybrid = .{
-        .supported_groups = &hybrid_groups,
-        .initial_key_share = .x25519_mlkem768,
-    },
+    // .hybrid defaults to .recommended: advertise and share X25519MLKEM768.
 };
 try client_config.validate();
 var client: tls.ClientHandshake = .init(client_config);
@@ -714,9 +707,8 @@ defer client.deinit();
 
 var server_keypairs: tls.ServerHandshake.KeyPairs = try .init(.generate());
 defer server_keypairs.secureZero();
-const server_config: tls.ServerHandshake.ServerConfig = .{
-    .hybrid_groups = &hybrid_groups,
-};
+// .hybrid_groups defaults to every hybrid group the backend implements.
+const server_config: tls.ServerHandshake.ServerConfig = .{};
 try server_config.validate(&server_keypairs);
 const connection_config: tls.ServerHandshake.Config = .{
     .keypairs = server_keypairs,
@@ -726,7 +718,17 @@ var server: tls.ServerHandshake = .init(server_config, connection_config);
 defer server.deinit();
 ```
 
+Name the groups explicitly to pick another one. `tls.capabilities.HybridPolicy.recommended` is the default client policy and `tls.capabilities.recommended_server_groups` the default server list, so a build can narrow or widen either:
+
+```zig
+const groups = [_]tls.kex.NamedGroup{.x25519_mlkem768};
+try tls.capabilities.validateHybridGroups(.client, &groups);
+try tls.capabilities.validateHybridGroups(.server, &groups);
+```
+
 Set `initial_key_share = null` to omit the hybrid share from ClientHello1. A compatible server can select the group through HelloRetryRequest.
+
+A server reads the group it settled on with `negotiatedGroup()`, so an application that must not serve classical key exchange can check it against `tls.capabilities.hybrid_groups` and close the connection.
 
 A hybrid offer still permits classical key exchange. Invalid explicit policy never causes a silent classical fallback. A failure after hybrid selection ends the handshake.
 

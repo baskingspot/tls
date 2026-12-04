@@ -7,6 +7,14 @@ All notable changes to tls are recorded here. The format follows
 
 ### Added
 
+- `ServerHandshake.negotiatedGroup()`: the key-exchange group the handshake
+  settled on, so an application that must not serve classical key exchange can
+  check it and close the connection.
+- `tls.capabilities.HybridPolicy.recommended` and
+  `capabilities.recommended_server_groups`: the shipped RFC 10024 policy, one
+  hybrid group on a client and every implemented group on a server. Both
+  resolve to the classical behaviour on an approved-only build, which has no
+  hybrid group.
 - `tls.ticket` (`src/ticket.zig`): allocation-free stateless session ticket
   sealing, opening, and rotating `KeyRing` over `std.crypto` AES-256-GCM. Binds
   SNI and ALPN in AAD, enforces expiry and optional age-window policy, clamps
@@ -27,6 +35,16 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** post-quantum key exchange is on by default. `ClientHandshake`
+  advertises and shares X25519MLKEM768, and `ServerConfig.hybrid_groups`
+  defaults to every hybrid group the backend implements. The client hello now
+  carries a 1216-byte ML-KEM share, so an out buffer sized for a classical
+  first flight fails with `error.BufferTooShort`. Set `hybrid = .empty` or
+  `hybrid_groups = &.{}` for classical key exchange only. `tls-std` client and
+  server options follow the same defaults.
+- Hybrid groups lead `supported_groups` and `key_share` in the client hello, so
+  a server that breaks ties by client order reaches the post-quantum group
+  first. A classical hello is byte-identical to before.
 - **Breaking:** `ServerHandshake.PskLookup.lookup` now takes
   `(context, *const PskQuery, *PskEntry) bool` with `PskQuery` carrying
   `identity`, `obfuscated_ticket_age`, `server_name`, and `selected_alpn`.

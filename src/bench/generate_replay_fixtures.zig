@@ -96,6 +96,9 @@ fn captureSuite(io: Io, arena: Allocator, suite: []const u8, port: u16) ![]u8 {
         .random = client_random,
         // Fixture capture replays bytes; the self-signed test cert has no anchor.
         .insecure_no_chain_anchor = true,
+        // Keep the capture classical so its transcript stays reproducible from
+        // fixed inputs: a hybrid hello draws its ML-KEM key from the RNG.
+        .hybrid = .empty,
     });
     defer hs.deinit();
     var out: [1024]u8 = undefined;

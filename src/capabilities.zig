@@ -365,6 +365,20 @@ pub const HybridPolicy = struct {
     /// Hybrid negotiation disabled: no advertised groups and no initial share.
     pub const empty: HybridPolicy = .{ .supported_groups = &.{}, .initial_key_share = null };
 
+    /// The default policy: advertise and share the one hybrid group this build
+    /// implements best. X25519MLKEM768 is the group every deployed stack
+    /// offers first (RFC 10024 §2), so a client that shares it costs a server
+    /// nothing to answer. Resolves to `.empty` only when the backend has no
+    /// hybrid group at all, which keeps an approved-only build's classical
+    /// first flight. A caller that wants classical-only key exchange writes
+    /// `.hybrid = .empty` explicitly.
+    pub const recommended: HybridPolicy = if (supportsHybridGroup(.client, .x25519_mlkem768))
+        .{ .supported_groups = &.{.x25519_mlkem768}, .initial_key_share = .x25519_mlkem768 }
+    else if (supportsHybridGroup(.client, .secp256r1_mlkem768))
+        .{ .supported_groups = &.{.secp256r1_mlkem768}, .initial_key_share = .secp256r1_mlkem768 }
+    else
+        .empty;
+
     /// Validate the compiled support, group list, and initial-share relation.
     pub fn validate(self: HybridPolicy) HybridPolicyError!void {
         if (self.initial_key_share) |group| {
@@ -389,6 +403,22 @@ pub fn requiresP384(groups: []const NamedGroup) bool {
     const policy: HybridPolicy = .{ .supported_groups = groups, .initial_key_share = null };
     return policy.requiresP384();
 }
+
+/// Hybrid groups a server of this build accepts by default, in server
+/// preference order. A server needs no extra keypair for any of them: it
+/// encapsulates to whatever share the client sent, so listing every group the
+/// backend implements can only turn a classical connection post-quantum. The
+/// order puts X25519MLKEM768 first because that is the group peers deploy.
+pub const recommended_server_groups: []const NamedGroup =
+    if (supportsHybridGroup(.server, .x25519_mlkem768) and
+    supportsHybridGroup(.server, .secp256r1_mlkem768))
+        &.{ .x25519_mlkem768, .secp256r1_mlkem768 }
+    else if (supportsHybridGroup(.server, .x25519_mlkem768))
+        &.{.x25519_mlkem768}
+    else if (supportsHybridGroup(.server, .secp256r1_mlkem768))
+        &.{.secp256r1_mlkem768}
+    else
+        &.{};
 
 test "active backend identity matches the crypto backend" {
     try testing.expectEqualStrings(@tagName(backend.active), @tagName(active_backend));
@@ -473,6 +503,41 @@ test "validateHybridGroups reports local policy faults" {
             validateHybridGroups(.client, &.{.x25519_mlkem768}),
         );
     }
+}
+
+// RFC 10024 §2 — the shipped default offers a hybrid group wherever the
+// backend implements one, and never advertises a group it cannot share.
+test "recommended policy tracks the backend's hybrid capability" {
+    try HybridPolicy.recommended.validate();
+    const available = supportsHybridGroup(.client, .x25519_mlkem768) or
+        supportsHybridGroup(.client, .secp256r1_mlkem768);
+    try testing.expectEqual(available, HybridPolicy.recommended.supported_groups.len != 0);
+    if (HybridPolicy.recommended.initial_key_share) |group| {
+        try testing.expectEqual(group, HybridPolicy.recommended.supported_groups[0]);
+        try testing.expect(supportsHybridGroup(.client, group));
+    }
+    const server_available = supportsHybridGroup(.server, .x25519_mlkem768) or
+        supportsHybridGroup(.server, .secp256r1_mlkem768);
+    try testing.expectEqual(server_available, recommended_server_groups.len != 0);
+    if (recommended_server_groups.len != 0) {
+        try validateHybridGroups(.server, recommended_server_groups);
+        try testing.expectEqual(.x25519_mlkem768, recommended_server_groups[0]);
+    }
+}
+
+// RFC 10024 §2 — X25519MLKEM768 leads every default where it exists; the
+// approved-only row stays classical because it has no hybrid group.
+test "default: recommended hybrid group is X25519MLKEM768" {
+    if (approved_only) {
+        try testing.expectEqual(0, HybridPolicy.recommended.supported_groups.len);
+        try testing.expectEqual(0, recommended_server_groups.len);
+        return;
+    }
+    try testing.expectEqual(.x25519_mlkem768, HybridPolicy.recommended.initial_key_share.?);
+    try testing.expectEqual(
+        .x25519_mlkem768,
+        recommended_server_groups[0],
+    );
 }
 
 test "requiresP384 identifies only P-384 hybrid policy" {

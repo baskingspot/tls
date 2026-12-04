@@ -128,7 +128,7 @@ test "startWithPsk: binder matches an independent HMAC over the prefix" {
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
-    var out: [1024]u8 = undefined;
+    var out: [2048]u8 = undefined;
     const record = try hs.startWithPsk(&out, .{ .resumption = .{
         .ticket = &ticket,
         .age_ms = 0,
@@ -161,11 +161,15 @@ test "startWithExternalPsk: shares the resumption ClientHello path" {
     const identity = "nvme0n1";
     const psk: [32]u8 = @splat(0x42);
     const keypairs: KeyPairs = .initWithP256(.generate(), try .generate());
+    // Two clients must produce the same prefix, and a default hybrid policy
+    // draws an ML-KEM keypair from the RNG per client. This test is about the
+    // PSK encoding path, so it pins the classical flight.
     var resumption: ClientHandshake = .init(.{
         .keypairs = keypairs,
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
+        .hybrid = .empty,
     });
     defer resumption.deinit();
     var external: ClientHandshake = .init(.{
@@ -173,14 +177,15 @@ test "startWithExternalPsk: shares the resumption ClientHello path" {
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
+        .hybrid = .empty,
     });
     defer external.deinit();
 
     var ticket: SessionTicket = .init(0, 0, .aes_128_gcm_sha256, 16384);
     ticket.identity.appendSliceAssumeCapacity(identity);
     ticket.psk.appendSliceAssumeCapacity(&psk);
-    var resumption_out: [1024]u8 = undefined;
-    var external_out: [1024]u8 = undefined;
+    var resumption_out: [2048]u8 = undefined;
+    var external_out: [2048]u8 = undefined;
     const expected = try resumption.startWithPsk(&resumption_out, .{ .resumption = .{
         .ticket = &ticket,
         .age_ms = 0,
@@ -261,7 +266,7 @@ test "startWithExternalPsk: rejects an empty identity and a short key" {
         .random = .zero,
     });
     defer hs.deinit();
-    var out: [1024]u8 = undefined;
+    var out: [2048]u8 = undefined;
     try testing.expectError(error.EmptyIdentity, hs.startWithPsk(&out, .{ .external = .{
         .identity = "",
         .psk = &psk,
@@ -299,7 +304,7 @@ fn startExternalForTest(identity: []const u8, psk: []const u8, out: []u8) StartE
 // extension vector also retains its u16 bound at larger caller input sizes.
 test "startWithExternalPsk: bounds the encoded ClientHello" {
     const psk: [32]u8 = @splat(0x42);
-    var probe_out: [1024]u8 = undefined;
+    var probe_out: [2048]u8 = undefined;
     const probe = try startExternalForTest("x", &psk, &probe_out);
     const overhead = probe.len - 1;
     const exact_identity_len = frame.max_plaintext_len + frame.header_len - overhead;
@@ -437,7 +442,7 @@ test "startWithPsk: ticket without early-data permission omits early_data" {
         .random = .zero,
     });
     defer hs.deinit();
-    var out: [1024]u8 = undefined;
+    var out: [2048]u8 = undefined;
     const record = try hs.startWithPsk(&out, .{ .resumption = .{
         .ticket = &ticket,
         .age_ms = 0,
@@ -483,7 +488,7 @@ test "start: uses Config host_name for SNI and policy" {
         .random = .{ .data = @splat(0xaa) },
     });
     defer hs.deinit();
-    var out: [256]u8 = undefined;
+    var out: [2048]u8 = undefined;
     const record = try hs.start(&out);
     try testing.expectEqualStrings("example.com", hs.policy.host_name.?);
     try testing.expect(hasServerNameExtension(record));
@@ -507,7 +512,7 @@ test "start: an address-literal host sends no SNI" {
             .random = .{ .data = @splat(0xaa) },
         });
         defer hs.deinit();
-        var out: [512]u8 = undefined;
+        var out: [2048]u8 = undefined;
         const record = try hs.start(&out);
         try testing.expect(!hasServerNameExtension(record));
         // Dropping SNI must not drop the check.
@@ -564,7 +569,7 @@ test "handleRecord: application_data before ServerHello is rejected" {
         .random = .zero,
     });
     defer hs.deinit();
-    var out: [512]u8 = undefined;
+    var out: [2048]u8 = undefined;
     _ = try hs.start(&out);
     hs.completeWrite();
     var rec = [_]u8{ 0x17, 0x03, 0x03, 0x00, 0x05 } ++ @as([5]u8, @splat(0));
@@ -884,7 +889,7 @@ test "startWithPsk: encodes wrapping obfuscated_ticket_age" {
         .random = .zero,
     });
     defer hs.deinit();
-    var out: [1024]u8 = undefined;
+    var out: [2048]u8 = undefined;
     const record = try hs.startWithPsk(&out, .{ .resumption = .{
         .ticket = &ticket,
         .age_ms = age_ms,
@@ -911,7 +916,7 @@ test "startWithPsk: rejects ticket whose server_name disagrees with host_name" {
         .random = .zero,
     });
     defer hs.deinit();
-    var out: [1024]u8 = undefined;
+    var out: [2048]u8 = undefined;
     try testing.expectError(error.TicketServerNameMismatch, hs.startWithPsk(&out, .{
         .resumption = .{ .ticket = &ticket, .age_ms = 10 },
     }));

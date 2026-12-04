@@ -234,8 +234,8 @@ pub const Client = /* ClientWith(.{}) */ struct {
         /// ALPN protocols to offer (e.g. &.{ "h2", "http/1.1" }). Borrowed.
         alpn: []const []const u8 = &.{},
         /// RFC 10024 hybrid supported-groups and initial key-share policy.
-        /// Disabled by default; borrowed slices must outlive the handshake.
-        hybrid: tls_core.ClientHandshake.HybridPolicy = .{},
+        /// Defaults to `.recommended`; borrowed slices must outlive the handshake.
+        hybrid: tls_core.ClientHandshake.HybridPolicy = .recommended,
         /// Present this chain + signer when the server sends a
         /// CertificateRequest. An empty chain is `InvalidOptions` before any
         /// wire I/O. Borrowed for the handshake. RFC 8446 §4.4.2, §4.4.3.
@@ -307,7 +307,8 @@ pub const Options = struct {
     /// ALPN protocols supported. Borrowed.
     alpn: []const []const u8 = &.{},
     /// RFC 10024 hybrid groups accepted in server preference order.
-    hybrid_groups: []const tls_core.kex.NamedGroup = &.{},
+    /// Defaults to every hybrid group the backend implements.
+    hybrid_groups: []const tls_core.kex.NamedGroup = tls_core.capabilities.recommended_server_groups,
     /// Client-certificate policy. Default `.none`. RFC 8446 §4.4.2.
     client_auth: ClientAuth = .none,
 };

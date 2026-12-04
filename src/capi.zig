@@ -397,7 +397,7 @@ test "capi: start twice returns invalid state" {
         &random.data,
     ));
     defer _ = clientDeinitImpl(&storage);
-    var out: [1024]u8 = undefined;
+    var out: [2048]u8 = undefined;
     var written: usize = 0;
     try testing.expectEqual(.ok, clientStartImpl(&storage, &out, out.len, &written));
     try testing.expectEqual(

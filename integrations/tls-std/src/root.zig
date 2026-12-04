@@ -511,8 +511,8 @@ pub const ClientOptions = struct {
     /// ALPN protocols to offer (e.g. &.{ "h2", "http/1.1" }). Borrowed.
     alpn: []const []const u8 = &.{},
     /// RFC 10024 hybrid supported-groups and initial key-share policy.
-    /// Disabled by default; borrowed slices must outlive the handshake.
-    hybrid: tls.ClientHandshake.HybridPolicy = .empty,
+    /// Defaults to `.recommended`; borrowed slices must outlive the handshake.
+    hybrid: tls.ClientHandshake.HybridPolicy = .recommended,
     /// Present this certificate chain (DER, leaf first) and sign
     /// CertificateVerify when the server sends a CertificateRequest. Without
     /// credentials the client sends an empty Certificate instead. An empty
@@ -544,9 +544,10 @@ pub const ServerOptions = struct {
     signer: tls.signature.Signer,
     /// ALPN protocols supported. Borrowed.
     alpn: []const []const u8 = &.{},
-    /// RFC 10024 hybrid groups accepted in server preference order. Empty
-    /// disables hybrid negotiation. Borrowed for the handshake.
-    hybrid_groups: []const tls.kex.NamedGroup = &.{},
+    /// RFC 10024 hybrid groups accepted in server preference order. Defaults
+    /// to every hybrid group the backend implements; `&.{}` disables hybrid
+    /// negotiation. Borrowed for the handshake.
+    hybrid_groups: []const tls.kex.NamedGroup = tls.capabilities.recommended_server_groups,
     /// Client-certificate authentication policy. Default `.none`. A non-none
     /// mode requires a `ClientTrust` decision — no system-bundle path, no
     /// separate insecure flag. RFC 8446 §4.4.2.

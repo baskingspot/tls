@@ -208,6 +208,11 @@ fn goldenClient(keypairs: tls.KeyPairs) tls.ClientHandshake {
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
+        // The pinned bytes need a keypair the test can reproduce. The
+        // default hybrid policy generates its ML-KEM key from the backend
+        // RNG inside `start`, so a post-quantum first flight is not
+        // byte-reproducible from fixed inputs and cannot be pinned here.
+        .hybrid = .empty,
     });
     // The pinned transcript is about the record path, not the trust store, and
     // `host_name = null` already disables the reference-identity check.

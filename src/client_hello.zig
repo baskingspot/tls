@@ -386,8 +386,11 @@ fn writeSupportedVersions(w: *wire.Writer) void {
     w.appendAssumeCapacity(ProtocolVersion, .tls_1_3);
 }
 
-/// supported_groups (RFC 8446 §4.2.7). X25519 leads where this build
-/// advertises it; an approved-only build drops it and lets P-256 lead.
+/// supported_groups (RFC 8446 §4.2.7). Hybrid groups lead: a server that
+/// breaks ties by client order (BoringSSL, and any stack reading the client's
+/// preference) then reaches the post-quantum group first instead of settling
+/// for X25519. X25519 follows where this build advertises it; an approved-only
+/// build drops it and lets P-256 lead.
 fn writeSupportedGroups(
     w: *wire.Writer,
     include_p256: bool,
@@ -398,10 +401,10 @@ fn writeSupportedGroups(
     w.appendAssumeCapacity(ExtensionType, .supported_groups);
     w.appendAssumeCapacity(u16, @intCast(2 + count * 2));
     w.appendAssumeCapacity(u16, @intCast(count * 2));
+    for (hybrid_groups) |group| w.appendAssumeCapacity(NamedGroup, group);
     if (comptime include_x25519) w.appendAssumeCapacity(NamedGroup, .x25519);
     if (include_p256) w.appendAssumeCapacity(NamedGroup, .secp256r1);
     if (include_p384) w.appendAssumeCapacity(NamedGroup, .secp384r1);
-    for (hybrid_groups) |group| w.appendAssumeCapacity(NamedGroup, group);
 }
 
 /// signature_algorithms and signature_algorithms_cert (RFC 8446 §4.2.3), both
@@ -431,7 +434,7 @@ fn writePskKeyExchangeModes(w: *wire.Writer, mode: PskKeyExchangeMode) void {
 }
 
 /// key_share (RFC 8446 §4.2.8) with one KeyShareEntry per supplied key, in
-/// the same order as supported_groups.
+/// the same order as supported_groups: the hybrid share leads.
 fn writeKeyShares(
     w: *wire.Writer,
     public_key: x25519.PublicKey,
@@ -447,6 +450,11 @@ fn writeKeyShares(
     w.appendAssumeCapacity(ExtensionType, .key_share);
     w.appendAssumeCapacity(u16, @intCast(2 + shares_len));
     w.appendAssumeCapacity(u16, @intCast(shares_len));
+    if (hybrid_share) |share| {
+        w.appendAssumeCapacity(NamedGroup, share.group);
+        w.appendAssumeCapacity(u16, @intCast(share.data.len));
+        w.appendSliceAssumeCapacity(share.data);
+    }
     if (comptime include_x25519) {
         w.appendAssumeCapacity(NamedGroup, .x25519);
         w.appendAssumeCapacity(u16, x25519.public_length); // key_exchange length
@@ -461,11 +469,6 @@ fn writeKeyShares(
         w.appendAssumeCapacity(NamedGroup, .secp384r1);
         w.appendAssumeCapacity(u16, p384.public_length); // key_exchange length
         w.appendSliceAssumeCapacity(&key.data);
-    }
-    if (hybrid_share) |share| {
-        w.appendAssumeCapacity(NamedGroup, share.group);
-        w.appendAssumeCapacity(u16, @intCast(share.data.len));
-        w.appendSliceAssumeCapacity(share.data);
     }
 }
 

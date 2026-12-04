@@ -94,6 +94,10 @@ fn replayHandshake(records: []const u8, out: []u8) !void {
         .host_name = rfc8448.replay_host_name,
         .now_sec = 0,
         .random = rfc8448.client_random,
+        // The capture pins a classical transcript: its ClientHello bytes, and
+        // therefore the Finished MACs, come from a hello with no hybrid share.
+        // A post-quantum hello would re-key the transcript and invalidate it.
+        .hybrid = .empty,
     });
     defer hs.deinit();
     _ = try hs.start(out);

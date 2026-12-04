@@ -781,7 +781,7 @@ test "acceptClientHello: emits ServerHello and installs handshake keys" {
     var hs: ServerHandshake = .init(.{}, try testConfig(server_keypair));
     defer hs.deinit();
     hs.core.alpn = &.{"http/1.1"};
-    var out: [256]u8 = undefined;
+    var out: [2048]u8 = undefined;
     const sh_record = try hs.acceptClientHello(record[0 .. frame.header_len + ch.len], &out);
     try testing.expectEqual(.wait_client_finished, hs.state());
     try testing.expectEqualStrings("http/1.1", hs.selectedAlpnProtocol().?);
@@ -1097,7 +1097,7 @@ test "acceptClientHello: rejects ClientHello2 with changed SNI or ALPN after HRR
         var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
         defer server.deinit();
         server.core.alpn = &.{ "h2", "http/1.1" };
-        var out: [512]u8 = undefined;
+        var out: [2048]u8 = undefined;
         _ = try server.acceptClientHello(ch1_record[0 .. frame.header_len + ch1.len], &out);
         try testing.expectEqualStrings("one.example", server.clientServerName().?);
         try testing.expectEqualStrings("h2", server.selectedAlpnProtocol().?);
@@ -1159,7 +1159,7 @@ test "acceptClientHello: rejects early_data in ClientHello2 after HRR" {
         },
     );
     defer server.deinit();
-    var out: [1024]u8 = undefined;
+    var out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch1_record[0 .. frame.header_len + ch1.len], &out);
     try testing.expect(server.early_rx == null);
 
@@ -1863,7 +1863,7 @@ test "acceptClientHello: rejects ClientHello2 that ignores HRR selected group" {
 
     var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
     defer server.deinit();
-    var out: [512]u8 = undefined;
+    var out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch1_record[0 .. frame.header_len + ch1.len], &out);
 
     const wrong_group: NamedGroup = if (first_group == .x25519) .secp256r1 else .secp384r1;
@@ -1914,7 +1914,7 @@ test "acceptClientHello: rejects ClientHello2 with extra key share" {
 
     var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
     defer server.deinit();
-    var out: [512]u8 = undefined;
+    var out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch1_record[0 .. frame.header_len + ch1.len], &out);
 
     var ch2_buf: [1024]u8 = undefined;
@@ -2135,7 +2135,7 @@ test "sendServerFlight: credentials and pending write are enforced" {
 
     var server_without_credentials: ServerHandshake = .init(.{}, try testConfig(.generate()));
     defer server_without_credentials.deinit();
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server_without_credentials.acceptClientHello(
         ch_record[0 .. frame.header_len + ch.len],
         &sh_out,
@@ -2182,7 +2182,7 @@ test "sendServerFlight: encryption failure rolls back the whole flight" {
     });
     defer client.deinit();
     client.policy.insecure_no_chain_anchor = true;
-    var client_out: [1024]u8 = undefined;
+    var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
 
@@ -2193,7 +2193,7 @@ test "sendServerFlight: encryption failure rolls back the whole flight" {
     var server: ServerHandshake = .init(.{}, try testConfig(server_keypair));
     defer server.deinit();
     try setScenarioCredentials(&server, &.{serverEcdsaCertDer()}, signer_api);
-    var server_sh: [256]u8 = undefined;
+    var server_sh: [2048]u8 = undefined;
     const sh_record = try server.acceptClientHello(ch_record, &server_sh);
     try client.processServerHello(sh_record[frame.header_len..]);
 
@@ -2454,7 +2454,7 @@ fn connectedTestServerConfigure(recognized_suite: ?CipherSuite) !ServerHandshake
 
     var server: ServerHandshake = .init(.{}, try testConfig(server_keypair));
     errdefer server.deinit();
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
@@ -2503,7 +2503,7 @@ test "traffic secrets: server retains handshake and application secrets on reque
     defer unrequested.deinit();
     try testing.expectError(error.NotRetained, unrequested.trafficSecrets());
 
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
     const after_ch = try server.trafficSecrets();
     try testing.expect(after_ch.client_handshake != null);
@@ -2561,7 +2561,7 @@ fn awaitingClientFinishedServer(
     config.traffic_secrets = keep;
     var server: ServerHandshake = .init(.{}, config);
     errdefer server.deinit();
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
@@ -2665,7 +2665,7 @@ test "extras: both directions carry an opaque extension end to end" {
     });
     defer client.deinit();
     client.policy.insecure_no_chain_anchor = true;
-    var client_out: [1024]u8 = undefined;
+    var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
 
@@ -2728,7 +2728,7 @@ test "required extension: a server that requires one refuses a ClientHello witho
     var server: ServerHandshake = .init(.{}, config);
     defer server.deinit();
 
-    var out: [256]u8 = undefined;
+    var out: [2048]u8 = undefined;
     try testing.expectError(
         error.MissingRequiredExtension,
         server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &out),
@@ -2751,7 +2751,7 @@ test "required extension: a client that requires one rejects a server that omits
     });
     defer client.deinit();
     client.policy.insecure_no_chain_anchor = true;
-    var client_out: [1024]u8 = undefined;
+    var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
 
@@ -2799,7 +2799,7 @@ fn connectedTestPairWithRecordLimit(
     });
     errdefer client.deinit();
     client.policy.insecure_no_chain_anchor = true;
-    var client_out: [1024]u8 = undefined;
+    var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
 
@@ -3014,7 +3014,7 @@ test "record_size_limit: large flight fragmentation and short-output retry" {
             .record_size_limit = limit,
         });
         defer client.deinit();
-        var client_out: [1024]u8 = undefined;
+        var client_out: [2048]u8 = undefined;
         const hello = try client.start(&client_out);
         client.completeWrite();
         var server: ServerHandshake = .init(
@@ -3022,7 +3022,7 @@ test "record_size_limit: large flight fragmentation and short-output retry" {
             try testConfig(.generate()),
         );
         defer server.deinit();
-        var hello_out: [256]u8 = undefined;
+        var hello_out: [2048]u8 = undefined;
         _ = try server.acceptClientHello(hello, &hello_out);
 
         if (limit == 64) {
@@ -3545,7 +3545,7 @@ test "processClientFinished: optional client auth accepts empty Certificate" {
     });
     defer client.deinit();
     client.policy.insecure_no_chain_anchor = true;
-    var client_out: [1024]u8 = undefined;
+    var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
 
@@ -3614,7 +3614,7 @@ test "processClientFinished: required client auth rejects empty Certificate" {
     });
     defer client.deinit();
     client.policy.insecure_no_chain_anchor = true;
-    var client_out: [1024]u8 = undefined;
+    var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
 
@@ -4441,7 +4441,7 @@ test "client accepts an RSASSA-PSS-signed server certificate by default" {
         .insecure_no_chain_anchor = true,
     });
     defer client.deinit();
-    var client_out: [1024]u8 = undefined;
+    var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
 
@@ -4651,7 +4651,7 @@ fn expectServerNameCredentialForTest(
     const header: frame.Header = .init(.handshake, @intCast(ch.len));
     header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..ch.len], ch);
-    var hello_out: [256]u8 = undefined;
+    var hello_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(record[0 .. frame.header_len + ch.len], &hello_out);
     // SNI must not borrow the caller's reusable ClientHello record storage.
     @memset(record[0 .. frame.header_len + ch.len], 0xaa);
@@ -4884,7 +4884,7 @@ test "processClientFinished: verifies Finished and installs app keys" {
 
     var server: ServerHandshake = .init(.{}, try testConfig(server_keypair));
     defer server.deinit();
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
@@ -4920,7 +4920,7 @@ fn advanceToClientFinishedForTest(server: *ServerHandshake) !void {
     const header: frame.Header = .init(.handshake, @intCast(ch.len));
     header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..ch.len], ch);
-    var out: [1024]u8 = undefined;
+    var out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(record[0 .. frame.header_len + ch.len], &out);
     _ = try sendTestFlight(server, &out);
 }
@@ -5098,7 +5098,7 @@ test "processClientFinished: rejects bad verify_data" {
 
     var server: ServerHandshake = .init(.{}, try testConfig(server_keypair));
     defer server.deinit();
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
@@ -5149,7 +5149,7 @@ test "processClientFinished: rejects EndOfEarlyData when 0-RTT was not accepted"
 
     var server: ServerHandshake = .init(.{}, try testConfig(server_keypair));
     defer server.deinit();
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
@@ -5181,7 +5181,7 @@ test "handleRecord: rejects second plaintext ClientHello before Finished" {
 
     var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
     defer server.deinit();
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
@@ -5245,7 +5245,7 @@ test "handleRecord: rejects client KeyUpdate before Finished" {
 
     var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
     defer server.deinit();
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
@@ -6422,7 +6422,7 @@ fn expectInMemoryAuthenticatedHandshake(suite: CipherSuite) !void {
     defer client.deinit();
     client.core.alpn = &.{"h2"};
     client.policy.insecure_no_chain_anchor = true;
-    var client_out: [1024]u8 = undefined;
+    var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
 
@@ -6969,7 +6969,7 @@ test "selectPsk: verifies the binder for a matching PSK identity" {
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
-    var out: [1024]u8 = undefined;
+    var out: [2048]u8 = undefined;
     const record = try client.startWithPsk(&out, .{ .resumption = .{
         .ticket = &ticket,
         .age_ms = 0,
@@ -7010,7 +7010,7 @@ test "selectPsk: rejects a PSK binder that does not verify" {
     var ticket: ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, null);
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(&wrong_psk);
-    var out: [1024]u8 = undefined;
+    var out: [2048]u8 = undefined;
     const record = try client.startWithPsk(&out, .{ .resumption = .{
         .ticket = &ticket,
         .age_ms = 0,
@@ -7117,13 +7117,13 @@ test "selectPsk: oversized binders_len does not overflow" {
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
 
-    var out: [1024]u8 = undefined;
+    var out: [2048]u8 = undefined;
     const record = try client.startWithPsk(&out, .{ .resumption = .{
         .ticket = &ticket,
         .age_ms = 0,
     } });
     // Work on a mutable copy of the ClientHello body (skip the record header).
-    var ch_msg: [1024]u8 = undefined;
+    var ch_msg: [2048]u8 = undefined;
     @memcpy(ch_msg[0 .. record.len - frame.header_len], record[frame.header_len..]);
     const ch_body = ch_msg[0 .. record.len - frame.header_len];
     const parsed = try client_hello.parse(ch_body, .{});
@@ -7167,7 +7167,7 @@ test "PSK offer without psk_key_exchange_modes aborts" {
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(&psk);
 
-    var client_out: [1024]u8 = undefined;
+    var client_out: [2048]u8 = undefined;
     const record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
         .age_ms = 0,
@@ -7187,7 +7187,7 @@ test "PSK offer without psk_key_exchange_modes aborts" {
         },
     );
     defer server.deinit();
-    var server_out: [1024]u8 = undefined;
+    var server_out: [2048]u8 = undefined;
     try testing.expectError(
         error.MissingExtension,
         server.acceptClientHello(record, &server_out),
@@ -7211,7 +7211,7 @@ test "PSK offer with only psk_ke disables resumption and ticket issuance" {
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(&psk);
 
-    var client_out: [1024]u8 = undefined;
+    var client_out: [2048]u8 = undefined;
     const record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
         .age_ms = 0,
@@ -7255,7 +7255,7 @@ test "PSK offer with only psk_ke disables resumption and ticket issuance" {
         },
     );
     defer server.deinit();
-    var server_out: [1024]u8 = undefined;
+    var server_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(record, &server_out);
     try testing.expect(server.core.selectedPsk() == null);
 
@@ -7381,7 +7381,7 @@ fn expectIncompatiblePskNotSelected(
     var ticket: ClientHandshake.SessionTicket = .init(0, 0, ticket_suite, null);
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(psk[0..psk_len]);
-    var client_out: [1024]u8 = undefined;
+    var client_out: [2048]u8 = undefined;
     const record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
         .age_ms = 0,
@@ -7416,7 +7416,7 @@ fn expectIncompatiblePskNotSelected(
     );
     defer server.deinit();
     server.supported_suites = &.{negotiated_suite};
-    var server_out: [1024]u8 = undefined;
+    var server_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(record, &server_out);
     try testing.expect(server.core.selectedPsk() == null);
 }
@@ -10064,6 +10064,35 @@ fn finishInMemoryHandshake(
     try testing.expectEqualStrings("pong", app_ev.application_data);
 }
 
+// RFC 10024 §2 — neither side configures anything here: the shipped client
+// policy shares X25519MLKEM768 and the shipped server policy answers it, so a
+// default handshake reaches application data over the hybrid group.
+test "default policies negotiate X25519MLKEM768 end to end" {
+    if (!capabilities.supportsHybridGroup(.client, .x25519_mlkem768) or
+        !capabilities.supportsHybridGroup(.server, .x25519_mlkem768))
+        return error.SkipZigTest;
+
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    client.policy.insecure_no_chain_anchor = true;
+    defer client.deinit();
+    var client_out: [4096]u8 = undefined;
+    const ch_record = try client.start(&client_out);
+    client.completeWrite();
+
+    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    defer server.deinit();
+    var server_out: [4096]u8 = undefined;
+    const sh_record = try server.acceptClientHello(ch_record, &server_out);
+    try testing.expectEqual(.x25519_mlkem768, server.negotiatedGroup().?);
+
+    try finishInMemoryHandshake(&client, &server, server_out[0..sh_record.len]);
+}
+
 // RFC 8446 §4.2.8, §7.4.2 — the server derives only the classical group the
 // client selected, and the handshake reaches application data on it.
 test "in-memory classical handshake on deferred keypairs reaches app data" {
@@ -10072,6 +10101,9 @@ test "in-memory classical handshake on deferred keypairs reaches app data" {
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
+        // This test is about the deferred classical keypair, so it pins a
+        // classical first flight instead of the post-quantum default.
+        .hybrid = .empty,
     });
     client.policy.insecure_no_chain_anchor = true;
     defer client.deinit();
@@ -10251,9 +10283,10 @@ test "RFC 10024 hybrid group matrix negotiates through HRR" {
     if (!tested) return error.SkipZigTest;
 }
 
-// RFC 8446 §4.2.7, RFC 10024 §4 — a server that has not enabled hybrid
-// groups may ignore a valid hybrid share and select an offered classical share.
-test "hybrid share requires explicit server policy" {
+// RFC 8446 §4.2.7, RFC 10024 §4 — the default server policy answers a hybrid
+// share, and only a server that sets `hybrid_groups = &.{}` ignores it and
+// falls back to an offered classical share.
+test "hybrid share follows server policy" {
     if (!capabilities.supportsHybridGroup(.client, .secp256r1_mlkem768))
         return error.SkipZigTest;
 
@@ -10286,14 +10319,25 @@ test "hybrid share requires explicit server policy" {
     ch_header.write(ch_record[0..frame.header_len]);
     @memcpy(ch_record[frame.header_len..][0..ch.len], ch);
 
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
-    defer server.deinit();
+    var default_server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    defer default_server.deinit();
     var server_out: [4096]u8 = undefined;
-    _ = try server.acceptClientHello(
+    _ = try default_server.acceptClientHello(
         ch_record[0 .. frame.header_len + ch.len],
         &server_out,
     );
-    try testing.expectEqual(NamedGroup.x25519, server.core.negotiatedGroup().?);
+    try testing.expectEqual(.secp256r1_mlkem768, default_server.core.negotiatedGroup().?);
+
+    var classical: ServerHandshake = .init(
+        .{ .hybrid_groups = &.{} },
+        try testConfig(.generate()),
+    );
+    defer classical.deinit();
+    _ = try classical.acceptClientHello(
+        ch_record[0 .. frame.header_len + ch.len],
+        &server_out,
+    );
+    try testing.expectEqual(NamedGroup.x25519, classical.core.negotiatedGroup().?);
 }
 
 // RFC 8446 §4.1.4 — full HelloRetryRequest round trip in memory: the client
@@ -10312,6 +10356,9 @@ test "in-memory HRR round trip reaches app data" {
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
+        // ClientHello1 is injected below and carries no hybrid group, and
+        // RFC 8446 §4.1.2 requires ClientHello2 to repeat it.
+        .hybrid = .empty,
     });
     defer client.deinit();
     client.policy.insecure_no_chain_anchor = true;
@@ -10446,7 +10493,7 @@ test "acceptClientHello: server suite preference" {
     defer hs.deinit();
     const suites = [_]CipherSuite{.aes_256_gcm_sha384};
     hs.supported_suites = &suites;
-    var out: [256]u8 = undefined;
+    var out: [2048]u8 = undefined;
     const sh_record = try hs.acceptClientHello(record[0 .. frame.header_len + ch.len], &out);
     const hdr = try frame.parseHeader(sh_record);
     const sh = try server_hello.parse(sh_record[frame.header_len..][0..hdr.length()]);
@@ -10471,7 +10518,7 @@ test "acceptClientHello: exposes SNI via clientServerName" {
 
     var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
     defer hs.deinit();
-    var out: [256]u8 = undefined;
+    var out: [2048]u8 = undefined;
     _ = try hs.acceptClientHello(record[0 .. frame.header_len + ch.len], &out);
     try testing.expectEqualStrings("example.com", hs.clientServerName().?);
 }
@@ -10488,7 +10535,7 @@ test "acceptClientHello: clientServerName is null when SNI absent" {
 
     var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
     defer hs.deinit();
-    var out: [256]u8 = undefined;
+    var out: [2048]u8 = undefined;
     _ = try hs.acceptClientHello(record[0 .. frame.header_len + ch.len], &out);
     try testing.expectEqual(null, hs.clientServerName());
 }
@@ -10504,7 +10551,7 @@ test "acceptClientHello: rejects unsupported suite" {
     @memcpy(record[frame.header_len..][0..ch.len], ch);
     var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
     defer hs.deinit();
-    var out: [256]u8 = undefined;
+    var out: [2048]u8 = undefined;
     try testing.expectError(
         error.UnsupportedCipherSuite,
         hs.acceptClientHello(record[0 .. frame.header_len + ch.len], &out),
@@ -10527,7 +10574,7 @@ test "acceptClientHello: ignores unknown cipher suites in mixed list" {
 
     var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
     defer hs.deinit();
-    var out: [256]u8 = undefined;
+    var out: [2048]u8 = undefined;
     const sh_record = try hs.acceptClientHello(record[0 .. frame.header_len + ch.len], &out);
     const sh_hdr = try frame.parseHeader(sh_record);
     const sh = try server_hello.parse(sh_record[frame.header_len..][0..sh_hdr.length()]);
@@ -10555,7 +10602,7 @@ test "acceptClientHello: rejects ClientHello with no shared group" {
 
     var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
     defer hs.deinit();
-    var out: [256]u8 = undefined;
+    var out: [2048]u8 = undefined;
     try testing.expectError(
         error.UnsupportedKeyShare,
         hs.acceptClientHello(record[0 .. frame.header_len + ch.len], &out),
@@ -10939,7 +10986,7 @@ test "handleRecord: reassembles fragmented client Finished across encrypted reco
 
     var server: ServerHandshake = .init(.{}, try testConfig(server_keypair));
     defer server.deinit();
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
@@ -10996,7 +11043,7 @@ test "handleRecord: rejects interleaved alert during Finished fragment reassembl
 
     var server: ServerHandshake = .init(.{}, try testConfig(server_keypair));
     defer server.deinit();
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
@@ -11054,7 +11101,7 @@ test "handleRecord: rejects plaintext alert during Finished fragment reassembly"
 
     var server: ServerHandshake = .init(.{}, try testConfig(server_keypair));
     defer server.deinit();
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
@@ -11098,7 +11145,7 @@ test "handleRecord: encrypted fatal alert while waiting for Finished records det
 
     var server: ServerHandshake = .init(.{}, try testConfig(server_keypair));
     defer server.deinit();
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
@@ -11133,7 +11180,7 @@ test "handleRecord: rejects plaintext alert while waiting for Finished" {
 
     var server: ServerHandshake = .init(.{}, try testConfig(server_keypair));
     defer server.deinit();
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
@@ -11157,7 +11204,7 @@ test "handleRecord: rejects zero-length encrypted handshake while waiting for Fi
 
     var server: ServerHandshake = .init(.{}, try testConfig(server_keypair));
     defer server.deinit();
-    var sh_out: [256]u8 = undefined;
+    var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);

@@ -259,6 +259,29 @@ test "start validates hybrid policy before key generation and output" {
     try testing.expect(mem.allEqual(u8, &out, 0xaa));
 }
 
+// RFC 8446 §4.2.8 — the default client sends a post-quantum key share without
+// any caller configuration.
+test "start: the default policy sends an X25519MLKEM768 share" {
+    if (comptime !capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
+        return error.SkipZigTest;
+
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    var client: ClientHandshake = .init(.{
+        .keypairs = keypairs,
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer client.deinit();
+
+    var out: [max_out_len]u8 = undefined;
+    const record = try client.start(&out);
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
+    try testing.expectEqual(@as(usize, 1), parsed.hybrid_key_shares.len);
+    try testing.expectEqual(.x25519_mlkem768, parsed.hybrid_key_shares.get(0).group);
+}
+
 // RFC 8446 §4.2.8 — every KeyShareEntry carries the sender's real public
 // key. A deferred server-side key is all zero, so init refuses it (#136).
 test "init refuses deferred X25519 or P-256 keypairs" {
@@ -315,7 +338,9 @@ pub const Config = struct {
     alpn_protocols: AlpnProtocols = &.{},
     /// RFC 8449 §4 — offer the largest TLSInnerPlaintext this client can receive.
     record_size_limit: ?u16 = null,
-    hybrid: HybridPolicy = .empty,
+    /// RFC 10024 hybrid key exchange. `.recommended` advertises and shares
+    /// X25519MLKEM768, or `.empty` for a classical first flight.
+    hybrid: HybridPolicy = .recommended,
     /// Caller-owned storage for handshake messages spanning records.
     reassembly: ?[]u8 = null,
     /// Optional retention of the verified peer chain, leaf first.
@@ -3635,7 +3660,7 @@ test "processServerHello rejects selected PSK with incompatible cipher suite has
     var ticket: SessionTicket = .init(0, 0, .aes_256_gcm_sha384, null);
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(&psk);
-    var client_out: [1024]u8 = undefined;
+    var client_out: [2048]u8 = undefined;
     _ = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &ticket,
         .age_ms = 0,
@@ -4089,7 +4114,7 @@ test "sendEarlyData: unacknowledged write blocks further early data" {
 
     var hs: ClientHandshake = .init(try testConfig(x25519.KeyPair.generate()));
     defer hs.deinit();
-    var out: [1024]u8 = undefined;
+    var out: [2048]u8 = undefined;
     _ = try hs.startWithPsk(&out, .{ .resumption = .{
         .ticket = &ticket,
         .age_ms = 0,
