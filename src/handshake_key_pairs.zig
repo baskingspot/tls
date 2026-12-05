@@ -20,9 +20,10 @@ pub const KeyPairs = struct {
     p256: p256.KeyPair,
     p384: ?p384.KeyPair,
     /// The public keys that hold their scalar's point. A server can defer
-    /// one: it stays all zero until `deriveFor` fills it. Every byte zero
-    /// reads as nothing derived, so a wiped keypair cannot pass for one
-    /// whose all-zero keys are real. P-384 is never deferred.
+    /// any of them: a deferred key stays all zero until `deriveFor` fills it.
+    /// Every byte zero reads as nothing derived, so a wiped keypair cannot
+    /// pass for one whose all-zero keys are real. A null `p384` has nothing
+    /// to derive and is never inserted.
     derived: std.EnumSet(Public),
 
     pub const Public = enum { x25519, p256, p384 };

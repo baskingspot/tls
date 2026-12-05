@@ -232,6 +232,9 @@ fn writeClassicalPublic(
             @memcpy(out, &keypairs.p256.public_key.data);
         },
         .secp384r1 => {
+            // Same tripwire as the other two: a deferred key is all zero
+            // until `deriveFor` fills it, and the wire must never carry that.
+            assert(keypairs.derived.contains(.p384));
             const keypair = if (keypairs.p384) |*pair| pair else return error.UnsupportedGroup;
             @memcpy(out, &keypair.public_key.data);
         },

@@ -119,6 +119,12 @@ fn clientAfterMessages(slots: []level.Output, wanted: u8) !Client {
     return client;
 }
 
+/// The group `startClient`'s first flight puts on the wire: X25519 where the
+/// build advertises it, P-256 in an approved-only row.
+fn firstFlightGroupForClient() kex.NamedGroup {
+    return if (capabilities.supportsGroup(.client, .x25519)) .x25519 else .secp256r1;
+}
+
 fn expectFinishedRefused(client: *Client) !void {
     var out: [128]u8 = undefined;
     try testing.expectError(error.UnexpectedMessage, client.sendClientFinished(&out));
@@ -188,6 +194,55 @@ test "handshake core phases: rejected HelloRetryRequest is retry-safe" {
     hrr_buf[3] -%= 1;
     _ = try client.acceptHelloRetryRequest(.plaintext, hrr);
     try testing.expectEqual(Client.State.wait_client_hello2, client.state());
+}
+
+// RFC 8446 §4.1.4 — the core client itself rejects an HRR for a group it
+// already keyed, and one it never advertised. The record adapter has its own
+// checks; these assert the core, which is public, does not rely on them.
+test "handshake core phases: HRR for an already-shared group is rejected" {
+    var slots: [16]level.Output = undefined;
+    var ch_buf: [2048]u8 = undefined;
+    var ch_len: u32 = 0;
+    var client = try startClient(&slots, &ch_buf, &ch_len);
+    defer client.deinit();
+    // The classical first flight shares exactly the groups it advertises, so
+    // any classical retry is a retry to an already-shared group.
+    const shared = firstFlightGroupForClient();
+    var hrr_buf: [128]u8 = undefined;
+    const hrr = try server_hello.encodeHelloRetryRequest(
+        &hrr_buf,
+        &.{},
+        .aes_128_gcm_sha256,
+        shared,
+    );
+    try testing.expectError(
+        error.IllegalParameter,
+        client.acceptHelloRetryRequest(.plaintext, hrr),
+    );
+    try testing.expectEqual(Client.State.wait_server_hello, client.state());
+}
+
+// RFC 8446 §4.1.4 — and it rejects a group the ClientHello never advertised.
+test "handshake core phases: HRR for an unadvertised group is rejected" {
+    if (!hrrOfferable()) return error.SkipZigTest;
+    var slots: [16]level.Output = undefined;
+    var ch_buf: [2048]u8 = undefined;
+    var ch_len: u32 = 0;
+    var client = try startHrrClient(&slots, &ch_buf, &ch_len);
+    defer client.deinit();
+    // The advertised-only hybrid is legal; a P-384 retry is not advertised.
+    var hrr_buf: [128]u8 = undefined;
+    const hrr = try server_hello.encodeHelloRetryRequest(
+        &hrr_buf,
+        &.{},
+        .aes_128_gcm_sha256,
+        .secp384r1,
+    );
+    try testing.expectError(
+        error.UnsupportedKeyShareGroup,
+        client.acceptHelloRetryRequest(.plaintext, hrr),
+    );
+    try testing.expectEqual(Client.State.wait_server_hello, client.state());
 }
 
 // RFC 8446 §4.3.1 — malformed EncryptedExtensions neither advances the phase
