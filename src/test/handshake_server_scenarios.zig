@@ -7545,7 +7545,7 @@ fn pskClientConfig(
     path: PskHandshakePath,
 ) !ClientHandshake.Config {
     var keypairs: KeyPairs = try .init(.generate());
-    if (hybrid_group == .secp384r1_mlkem1024) keypairs.p384 = try .generate();
+    if (hybrid_group == .secp384r1_mlkem1024) keypairs.useP384(try .generate());
     var config: ClientHandshake.Config = .{
         .keypairs = keypairs,
         .host_name = null,
@@ -7600,7 +7600,7 @@ fn expectInMemoryPskResumption(
     };
 
     var server_keypairs: KeyPairs = try .init(.generate());
-    if (hybrid_group == .secp384r1_mlkem1024) server_keypairs.p384 = try .generate();
+    if (hybrid_group == .secp384r1_mlkem1024) server_keypairs.useP384(try .generate());
     var server: ServerHandshake = .init(
         .{
             .psk_lookup = .{ .context = &lookup_ctx, .lookup = PskLookupContext.lookup },
@@ -10204,7 +10204,7 @@ test "in-memory RFC 10024 hybrid group matrix reaches app data" {
 
         const enabled_groups = [_]NamedGroup{group};
         var client_keys: KeyPairs = try .init(.generate());
-        if (group == .secp384r1_mlkem1024) client_keys.p384 = try .generate();
+        if (group == .secp384r1_mlkem1024) client_keys.useP384(try .generate());
         var client: ClientHandshake = .init(.{
             .keypairs = client_keys,
             .host_name = null,
@@ -10222,17 +10222,17 @@ test "in-memory RFC 10024 hybrid group matrix reaches app data" {
         const ch_record = try client.start(&client_out);
         client.completeWrite();
 
-        // The feature under test: a configured P-384 keypair costs nothing
-        // unless the selected group puts it on the wire.
+        // Every case configures a P-384 secret, so the derived set proves two
+        // things at once: the selected group's component is derived, and the
+        // P-384 component is not derived for a group that does not use it
+        // (#247). Swap in `deferredTestKeyPairs()` here and the P-384
+        // assertion below goes vacuous.
         const config: Config = .{
-            .keypairs = if (group == .secp384r1_mlkem1024)
-                KeyPairs.initDeferredWithP384(
-                    .init(test_x25519_seed),
-                    .init(test_p256_seed_b),
-                    .init(test_p384_seed_a),
-                )
-            else
-                deferredTestKeyPairs(),
+            .keypairs = KeyPairs.initDeferredWithP384(
+                .init(test_x25519_seed),
+                .init(test_p256_seed_b),
+                .init(test_p384_seed_a),
+            ),
             .random = .zero,
         };
         var server: ServerHandshake = .init(.{ .hybrid_groups = &enabled_groups }, config);
@@ -10264,7 +10264,7 @@ test "RFC 10024 hybrid group matrix negotiates through HRR" {
 
         const enabled_groups = [_]NamedGroup{group};
         var client_keys: KeyPairs = try .init(.generate());
-        if (group == .secp384r1_mlkem1024) client_keys.p384 = try .generate();
+        if (group == .secp384r1_mlkem1024) client_keys.useP384(try .generate());
         var client: ClientHandshake = .init(.{
             .keypairs = client_keys,
             .host_name = null,
@@ -10285,17 +10285,17 @@ test "RFC 10024 hybrid group matrix negotiates through HRR" {
         const ch1 = try client_hello.parse(ch1_body, .{});
         try testing.expect(ch1.public_key != null and ch1.public_key_p256 != null);
 
-        // The feature under test: a configured P-384 keypair costs nothing
-        // unless the selected group puts it on the wire.
+        // Every case configures a P-384 secret, so the derived set proves two
+        // things at once: the selected group's component is derived, and the
+        // P-384 component is not derived for a group that does not use it
+        // (#247). Swap in `deferredTestKeyPairs()` here and the P-384
+        // assertion below goes vacuous.
         const config: Config = .{
-            .keypairs = if (group == .secp384r1_mlkem1024)
-                KeyPairs.initDeferredWithP384(
-                    .init(test_x25519_seed),
-                    .init(test_p256_seed_b),
-                    .init(test_p384_seed_a),
-                )
-            else
-                deferredTestKeyPairs(),
+            .keypairs = KeyPairs.initDeferredWithP384(
+                .init(test_x25519_seed),
+                .init(test_p256_seed_b),
+                .init(test_p384_seed_a),
+            ),
             .random = .zero,
         };
         var server: ServerHandshake = .init(.{ .hybrid_groups = &enabled_groups }, config);

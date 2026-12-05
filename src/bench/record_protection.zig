@@ -91,7 +91,7 @@ pub fn benchmarkRecordBufferNext(b: *testingx.B) !void {
 fn benchClientHandshakeReplay(comptime suite: Suite) testingx.Function {
     return struct {
         pub fn benchFn(b: *testingx.B) !void {
-            if (!replay_fixture.captureMatchesBackend()) return error.SkipZigTest;
+            if (!replay_fixture.captureMatchesBackend()) return b.skip();
             var records_buf: [2048]u8 = undefined;
             const name = comptime suite.fixtureName();
             const records = replay_fixture.section(name, &records_buf) catch |err| {

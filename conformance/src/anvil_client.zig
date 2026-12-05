@@ -95,7 +95,7 @@ pub fn main(init: std.process.Init) !void {
     var keypairs: tls.ClientHandshake.KeyPairs = try .init(kp);
     defer keypairs.secureZero();
     if (selected_group == .secp384r1 or selected_group == .secp384r1_mlkem1024)
-        keypairs.p384 = try .generate();
+        keypairs.useP384(try .generate());
     const hybrid_groups = [_]tls.kex.NamedGroup{selected_group orelse .x25519_mlkem768};
     var config: tls.ClientHandshake.Config = .{
         .keypairs = keypairs,

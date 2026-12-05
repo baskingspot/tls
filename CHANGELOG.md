@@ -18,10 +18,10 @@ All notable changes to tls are recorded here. The format follows
   SecP384r1MLKEM1024 now computes the P-384 public key only when a connection
   selects a group that uses it (#247).
 - `tls.capabilities.HybridPolicy.recommended` and
-  `capabilities.recommended_server_groups`: the shipped RFC 10024 policy, one
-  hybrid group on a client and every implemented group on a server. Both
-  resolve to the classical behaviour on an approved-only build, which has no
-  hybrid group.
+  `capabilities.recommended_server_groups`: the shipped RFC 10024 policy —
+  X25519MLKEM768 on a client, both ML-KEM-768 hybrids on a server. Both resolve
+  to the classical behaviour on an approved-only build, which has no hybrid
+  group.
 - `tls.ticket` (`src/ticket.zig`): allocation-free stateless session ticket
   sealing, opening, and rotating `KeyRing` over `std.crypto` AES-256-GCM. Binds
   SNI and ALPN in AAD, enforces expiry and optional age-window policy, clamps
@@ -45,16 +45,27 @@ All notable changes to tls are recorded here. The format follows
 - **Breaking:** post-quantum key exchange is on by default. `ClientHandshake`
   advertises and shares X25519MLKEM768, and `ServerConfig.hybrid_groups`
   defaults to both ML-KEM-768 hybrids. SecP384r1MLKEM1024 stays opt-in: it
-  requires a P-384 keypair on every connection. Buffers grow on both roles: the
-  client hello carries a 1216-byte key_share (1222 bytes more record than a
-  classical hello), and a server answering it emits a ServerHello with an
-  1120-byte share (1088 bytes more). An out buffer sized for the classical
-  flight fails with `error.BufferTooShort`. Set `hybrid = .empty` or
+  requires a configured P-384 keypair, which `initDeferredWithP384` derives
+  only when a group needs it. Buffers grow on both roles: the client hello
+  carries a 1216-byte key_exchange (1184-byte ML-KEM key plus a 32-byte X25519
+  share), 1222 bytes more record than a classical hello, and a server answering
+  it emits a ServerHello with an 1120-byte share, 1088 bytes more. An out
+  buffer sized for the classical flight fails with `error.BufferTooShort`. Set `hybrid = .empty` or
   `hybrid_groups = &.{}` for classical key exchange only. `tls-std` client and
   server options follow the same defaults.
 - Hybrid groups lead `supported_groups` and `key_share` in the client hello, so
   a server that breaks ties by client order reaches the post-quantum group
   first. A classical hello is byte-identical to before.
+- **Breaking:** `handshake_core.Client.acceptHelloRetryRequest` now rejects an
+  HRR that names a group the ClientHello did not advertise
+  (`error.UnsupportedKeyShareGroup`) or one it already shared
+  (`error.IllegalParameter`), per RFC 8446 §4.1.4. The record adapter always
+  enforced both; a caller driving the core directly now gets them there.
+- **Breaking:** `EstablishedSession.init` takes the negotiated group as a
+  fourth argument, `KeyPairs.Public` gains `.p384` (exhaustive switches over it
+  must add the arm), and `KeyPairs.useP384()` replaces assigning `p384`
+  directly so `derived` keeps meaning "every present key is derived". The
+  client refuses a deferred P-384 keypair like the other two.
 - **Breaking:** `ServerHandshake.PskLookup.lookup` now takes
   `(context, *const PskQuery, *PskEntry) bool` with `PskQuery` carrying
   `identity`, `obfuscated_ticket_age`, `server_name`, and `selected_alpn`.

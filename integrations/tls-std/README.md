@@ -323,6 +323,7 @@ handshake state:
 ```zig
 pub const Info = struct {
     cipher_suite: tls_core.CipherSuite,
+    group: tls_core.kex.NamedGroup, // key-exchange group, e.g. .x25519_mlkem768
     alpn: ?[]const u8,
     peer_chain: []const []const u8, // client-side verified DER; see Config
     client_identity: ?[]const u8,   // server-side verified client leaf DER

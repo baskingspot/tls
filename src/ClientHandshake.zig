@@ -289,6 +289,7 @@ test "init refuses deferred X25519 or P-256 keypairs" {
         try .init(.generate()),
         .initDeferredP256(.generate(), .init(@splat(0x42))),
         .initDeferred(.init(@splat(0x11)), .init(@splat(0x42))),
+        .initDeferredWithP384(.init(@splat(0x11)), .init(@splat(0x42)), .init(@splat(0x43))),
     };
     // No constructor defers X25519 alone; the check must not depend on one.
     deferred[0].derived.remove(.x25519);
@@ -423,7 +424,7 @@ peer_extensions: ?*encrypted_extensions.ExtensionSink,
 key_update_obligation: handshake.KeyUpdateObligation,
 
 fn requireDerivedKeyPairs(keypairs: *const KeyPairs) error{DeferredKeyPair}!void {
-    if (!keypairs.derived.eql(.full)) return error.DeferredKeyPair;
+    if (!keypairs.allPublicKeysDerived()) return error.DeferredKeyPair;
 }
 
 pub fn init(config: Config) ClientHandshake {

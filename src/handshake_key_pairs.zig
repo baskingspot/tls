@@ -6,6 +6,7 @@ const std = @import("std");
 const stdx = @import("stdx");
 const mem = std.mem;
 const testing = std.testing;
+const assert = std.debug.assert;
 
 const NamedGroup = @import("kex.zig").NamedGroup;
 const ec_kex = @import("ec_kex.zig");
@@ -38,7 +39,10 @@ pub const KeyPairs = struct {
             .x25519 = x25519_keypair,
             .p256 = try .generate(),
             .p384 = null,
-            .derived = .full,
+            // Every key this pair has is eager. `.full` would claim a P-384
+            // key that does not exist, and `allPublicKeysDerived` is the
+            // question callers actually ask.
+            .derived = .init(.{ .x25519 = true, .p256 = true }),
         };
     }
 
@@ -50,7 +54,7 @@ pub const KeyPairs = struct {
             .x25519 = x25519_keypair,
             .p256 = p256_keypair,
             .p384 = null,
-            .derived = .full,
+            .derived = .init(.{ .x25519 = true, .p256 = true }),
         };
     }
 
@@ -99,6 +103,22 @@ pub const KeyPairs = struct {
             .p384 = .{ .secret_key = p384_secret, .public_key = .init(@splat(0)) },
             .derived = .empty,
         };
+    }
+
+    /// Attach a P-384 keypair and mark it derived, so `derived` keeps meaning
+    /// what it says. Prefer this over assigning `p384` directly.
+    pub fn useP384(self: *KeyPairs, keypair: p384.KeyPair) void {
+        assert(self.p384 == null);
+        self.p384 = keypair;
+        self.derived.insert(.p384);
+    }
+
+    /// True when every key this pair can put on the wire is derived: both
+    /// mandatory classical keys, plus P-384 when one is configured. A null
+    /// `p384` has nothing to derive, so it does not count against the answer.
+    pub fn allPublicKeysDerived(self: *const KeyPairs) bool {
+        if (!self.derived.contains(.x25519) or !self.derived.contains(.p256)) return false;
+        return self.p384 == null or self.derived.contains(.p384);
     }
 
     /// Derive the deferred public key that `group` puts on the wire: its own

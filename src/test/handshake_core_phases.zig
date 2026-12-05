@@ -223,14 +223,15 @@ test "handshake core phases: HRR for an already-shared group is rejected" {
 }
 
 // RFC 8446 §4.1.4 — and it rejects a group the ClientHello never advertised.
+// This encoder advertises P-384 only when it shares one, so no first flight
+// from `startClient` lists it; the test therefore runs in every build,
+// including approved-only, which keeps HRR coverage on that lane.
 test "handshake core phases: HRR for an unadvertised group is rejected" {
-    if (!hrrOfferable()) return error.SkipZigTest;
     var slots: [16]level.Output = undefined;
     var ch_buf: [2048]u8 = undefined;
     var ch_len: u32 = 0;
-    var client = try startHrrClient(&slots, &ch_buf, &ch_len);
+    var client = try startClient(&slots, &ch_buf, &ch_len);
     defer client.deinit();
-    // The advertised-only hybrid is legal; a P-384 retry is not advertised.
     var hrr_buf: [128]u8 = undefined;
     const hrr = try server_hello.encodeHelloRetryRequest(
         &hrr_buf,

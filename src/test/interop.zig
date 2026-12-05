@@ -152,7 +152,7 @@ test "OpenSSL s_server negotiates the default hybrid policy" {
     defer killChild(&server);
     const stream = try connectWithRetry(port);
     defer stream.close(testing.io);
-    try clientInteropConfigured(stream, null, null, .{}, true);
+    try clientInteropConfigured(stream, null, null, .{}, .shipped_default);
 }
 
 // RFC 8449 §4 — OpenSSL honors the tls client's 512-byte offer by fragmenting
@@ -307,7 +307,7 @@ test "tls server answers the default policy against OpenSSL s_client" {
 
     var args: ServerArgs = .{
         .suite = .aes_128_gcm_sha256,
-        .default_policy = true,
+        .source = .shipped_default,
     };
     const thread = try std.Thread.spawn(.{}, serverThread, .{ &listener, &args });
     const peer = driveSinglePeer(arena, &.{"openssl"}, "TLS_AES_128_GCM_SHA256", listener.port);
@@ -955,10 +955,14 @@ fn clientInteropWithCertificatePolicy(
     initial_share: ?tls.kex.NamedGroup,
     policy: CertificatePolicy,
 ) !void {
-    return clientInteropConfigured(stream, group, initial_share, policy, false);
+    return clientInteropConfigured(stream, group, initial_share, policy, .configured);
 }
 
-/// `default_policy` leaves `ClientHandshake.Config` untouched, so the client
+/// Whether the peer under test gets an explicit key-exchange policy or the
+/// one this build ships. A named argument so the call site says which.
+const PolicySource = enum { configured, shipped_default };
+
+/// `shipped_default` leaves `ClientHandshake.Config` untouched, so the client
 /// advertises and shares whatever this build ships by default. That is the
 /// wire shape a real caller gets, and OpenSSL must answer it.
 fn clientInteropConfigured(
@@ -966,7 +970,7 @@ fn clientInteropConfigured(
     group: ?tls.kex.NamedGroup,
     initial_share: ?tls.kex.NamedGroup,
     policy: CertificatePolicy,
-    default_policy: bool,
+    source: PolicySource,
 ) !void {
     const kp: tls.x25519.KeyPair = .generate();
     var random: tls.Random = .empty;
@@ -974,7 +978,7 @@ fn clientInteropConfigured(
 
     var keypairs: tls.ClientHandshake.KeyPairs = try .init(kp);
     if (group == .secp384r1 or group == .secp384r1_mlkem1024)
-        keypairs.p384 = try .generate();
+        keypairs.useP384(try .generate());
     const hybrid_group = if (group) |selected|
         if (selected.hybridSpec() != null) selected else null
     else
@@ -989,7 +993,7 @@ fn clientInteropConfigured(
         .alpn_protocols = &.{alpn_protocol},
         .record_size_limit = policy.record_size_limit,
     };
-    if (!default_policy) hs_config.hybrid = if (hybrid_group != null) .{
+    if (source == .configured) hs_config.hybrid = if (hybrid_group != null) .{
         .supported_groups = &groups,
         .initial_key_share = initial_share,
     } else .empty;
@@ -1005,7 +1009,7 @@ fn clientInteropConfigured(
 
     try clientDriveHandshake(&hs, stream, &rb, &out, policy.record_size_limit);
     try testing.expectEqualStrings(alpn_protocol, hs.selectedAlpnProtocol().?);
-    if (default_policy) {
+    if (source == .shipped_default) {
         // The shipped default must actually be negotiated, not merely offered.
         try testing.expectEqual(.x25519_mlkem768, hs.negotiatedGroup().?);
     }
@@ -1338,9 +1342,8 @@ const ServerArgs = struct {
     suite: tls.CipherSuite,
     group: ?tls.kex.NamedGroup = null,
     credential: ServerCredential = .ecdsa_p256,
-    /// Leave `ServerConfig.hybrid_groups` at the shipped default instead of
-    /// pinning the classical list.
-    default_policy: bool = false,
+    /// Pinned classical group list, or the one this build ships.
+    source: PolicySource = .configured,
     /// The group the handshake settled on, recorded by the server thread.
     negotiated_group: ?tls.kex.NamedGroup = null,
     /// The server thread records its outcome here so a failure surfaces as
@@ -1701,7 +1704,7 @@ fn serve(
 
     var keypairs: tls.ServerHandshake.KeyPairs = try .init(server_keypair);
     if (group == .secp384r1 or group == .secp384r1_mlkem1024)
-        keypairs.p384 = try .generate();
+        keypairs.useP384(try .generate());
     const hybrid_group = if (group) |selected|
         if (selected.hybridSpec() != null) selected else null
     else
@@ -1726,8 +1729,8 @@ fn serve(
         .context = ticket_state.?,
         .lookup = ServerTicketState.lookup,
     } else null;
-    const default_policy = record != null and record.?.default_policy;
-    if (!default_policy)
+    const shipped_default = record != null and record.?.source == .shipped_default;
+    if (!shipped_default)
         server_config.hybrid_groups = if (hybrid_group != null) &groups else &.{};
     const hs_config: tls.ServerHandshake.Config = .{
         .keypairs = keypairs,

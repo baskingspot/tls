@@ -2409,6 +2409,8 @@ pub const Server = struct {
         return negotiation.ticket_compatibility;
     }
 
+    /// The group the ServerHello selected, or null before it is sent (and
+    /// while a retry waits for ClientHello2, where no ServerHello exists yet).
     pub fn negotiatedGroup(self: *const Server) ?kex.NamedGroup {
         if (self.phase == .connected) return self.phase.connected.group;
         if (self.currentClientFlight()) |flight| return flight.selected_group;
@@ -2933,7 +2935,10 @@ pub const Server = struct {
     fn supportsHybridGroup(self: *const Server, group: kex.NamedGroup) bool {
         const spec = group.hybridSpec() orelse return false;
         if (!capabilities.supportsHybridGroup(.server, group)) return false;
-        if (spec.classical_group == .secp384r1 and self.keypairs.?.p384 == null) return false;
+        if (spec.classical_group == .secp384r1) {
+            const keypairs = self.keypairs orelse return false;
+            if (keypairs.p384 == null) return false;
+        }
         return mem.findScalar(kex.NamedGroup, self.hybrid_groups, group) != null;
     }
 
@@ -3595,6 +3600,9 @@ pub const Server = struct {
         }
         self.suite.update(msg);
         self.deriveResumptionMaster();
+        // Read before the phase changes: even the impossible null must not
+        // leave a half-mutated engine behind.
+        const selected_group = flight.selected_group orelse return error.UnexpectedMessage;
         try self.queue.push(.{ .read_level = .application });
         try self.queue.push(.{ .write_level = .application });
         try self.queue.push(.{ .key_available = .application });
@@ -3610,7 +3618,7 @@ pub const Server = struct {
             .ticket_compatibility = saved.ticket_compatibility,
             .client_certificate = self.client_auth.certificate_storage.constSlice(),
             .early_data_end = early_data_end,
-            .group = saved.selected_group orelse return error.UnexpectedMessage,
+            .group = selected_group,
         } };
         switch (self.suite) {
             .buffering => unreachable,

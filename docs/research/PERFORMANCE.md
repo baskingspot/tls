@@ -600,6 +600,17 @@ Three n=10 wall-time captures cover the three platforms:
   git revision `80083f50505d46bbbea6e6a4cee688925667a9a5`, `--count 10 --benchtime
   500ms`.
 
+Historical note (2026-12-05): the `BenchmarkClientHandshakeReplay` rows in the
+captures dated 2026-07-05, 2026-07-12, 2026-07-13, and 2026-12-02, and any other
+capture after 2026-07-04, are not measurements. From that date the recording
+client sent an extra P-256 key share, so the committed OpenSSL transcript no
+longer matched the replayed ClientHello; the bench swallowed the resulting
+error with `catch unreachable` under ReleaseFast. The fixture, the fixed inputs,
+and the replay were repaired in `bd93e63`, and a gate now runs the replay on
+every build. The captures are provenance-bound and stay unchanged. None of the
+replay rows back a claim in this document: the comparisons below use
+application-data rows only.
+
 Every canonical capture records a host-matching CPU model in its benchmark
 header: `sapphirerapids` on x86_64 `c7i.2xlarge`, `neoverse_v1` on aarch64
 `c7g.2xlarge`, and `apple_m1` on macOS M1 Max. An additional host-native

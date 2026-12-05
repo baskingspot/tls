@@ -883,6 +883,56 @@ Native RSA chain verification remains gated by #215. PEM/DER private-key import
 remains gated by #216, so a native server cannot load its key from a file.
 ML-KEM-1024 and native TLS-Anvil catalogue execution remain separate gaps.
 
+## 2026-12-05 post-quantum key exchange default and review rounds
+
+`c722a52` turned RFC 10024 hybrid key exchange on by default. Two review rounds
+(four roles each) audited it; their reports and the triage live in
+`docs/slop/reviews/2026-12-05-pqc-*`. Follow-ups landed as `7b3d72e`,
+`bd93e63`, `6bea765`, `56093cd`.
+
+Suite counts at `bd93e63` (Debug): OpenSSL 1108 passed / 0 failed / 9 skipped
+(of 1117); AWS-LC 1107/0/10; BoringSSL 1102/0/15; native 334/0/6 of 340 plus
+the 13- and 10-test modules; approved-only 1048/0/69. `just lint`,
+`just capi-ci`, `just integrations-ci`, `just examples-ci`, and
+`just conformance/ci` passed on the change.
+
+Mutation checks, each run against a copy of the tree and restored afterwards:
+
+- Remove `Server.negotiatedGroup`'s `.connected` arm → the in-memory default
+  policy test and an interop test fail (null unwrap).
+- Same for the client → the fallback test and interop fail.
+- Pin `Client.Connected.group` to `.x25519` → default-policy test and interop
+  fail.
+- Delete `provideServerHelloWithSecret`'s group recording → four core tests
+  fail through `acceptClientFinished`.
+- Delete either RFC 8446 §4.1.4 check in `acceptHelloRetryRequestStaged` →
+  the matching core test fails with the asserted error (`found .x25519`,
+  `found .secp384r1`).
+- Make `deriveFor` derive P-384 on every call → both hybrid-matrix tests fail
+  on the P-384 derivation assertion.
+- Make `initDeferredWithP384` derive eagerly → the HRR matrix and the P-384
+  unit test fail.
+- Revert the hybrid-first ordering in `client_hello.zig` → the layout test
+  fails.
+- Flip one byte of `replay_inputs.zig` → the replay gate fails with
+  `AuthenticationFailed`.
+
+The replay fixture was found broken, not merely stale. From 2026-07-04 the
+recording client sent an extra P-256 key share, so the committed transcript no
+longer matched the replayed ClientHello, and the bandwidth check was hidden by
+`catch unreachable` under ReleaseFast. `bd93e63` regenerates the capture from
+OpenSSL 3.6.5, pins both halves of the ClientHello in `replay_inputs.zig` (the
+P-256 share was drawn from the RNG), adds `insecure_no_chain_anchor` to match
+the capture, and adds a gate test that runs on every `just test`. The four
+historical captures with useless `BenchmarkClientHandshakeReplay` rows are
+annotated in `docs/research/PERFORMANCE.md`; the capture files themselves are
+unchanged.
+
+Evidence gaps: native runs no `ClientHandshake.zig` tests (#249); the stateful
+fuzz harness still pins the classical first flight (#248); approved-only skips
+the core HRR acceptance tests because it has no hybrid group, with the
+unadvertised-group rejection test staying build-independent.
+
 ## How this document works
 
 - **The evidence log.** The status page states the claim. This file records
@@ -1033,7 +1083,7 @@ These detector accommodations do not support performance claims.
 
 The earlier [resource diagnosis](../research/CONSUMER_GATE/20260919-launchpad-resource-cleanup/) preserves real engine and fixture leaks, failing controls, and provider disassembly.
 Both early-data abort regressions fail their allocation-count checks before their corresponding fixes.
-Candidate CI checks full unit ownership in both Zig versions and all three replay rows on Zig 0.15.
+Candidate CI checks full unit ownership in both Zig versions and all three replay rows on Zig 0.15 (the replay fixture was later found to be stale; see the 2026-12-05 note in `docs/research/PERFORMANCE.md`).
 The replay driver depended on Zig 0.15 APIs at the time (since ported). Its cleanup fix changes that benchmark's measurement boundary.
 Historical performance captures remain unchanged.
 
