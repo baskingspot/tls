@@ -49,6 +49,7 @@ test {
     _ = @import("test/interop.zig");
     _ = @import("test/handshake_wire_goldens.zig");
     _ = @import("test/handshake_client_scenarios.zig");
+    _ = @import("test/openssl_replay_gate.zig");
     _ = @import("test/handshake_server_scenarios.zig");
     _ = @import("test/handshake_core_phases.zig");
     _ = @import("test/handshake_stateful_fuzz.zig");

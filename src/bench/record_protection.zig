@@ -15,6 +15,7 @@ const RecordLayer = tls.RecordLayer;
 const frame = tls.frame;
 const fixtures = @import("fixtures");
 const rfc8448 = @import("rfc8448.zig");
+const replay_fixture = @import("replay_fixture.zig");
 
 const all_suites = [_]Suite{
     .aes_128_gcm_sha256,
@@ -22,7 +23,6 @@ const all_suites = [_]Suite{
     .chacha20_poly1305_sha256,
 };
 const sizes = [_]usize{ 16, 128, 1350, 8192, frame.max_plaintext_len };
-const openssl_replay = fixtures.openssl_replay;
 const server_cert_der: []const u8 = &fixtures.server_ecdsa_cert_der;
 const server_scalar: []const u8 = &fixtures.server_ecdsa_scalar;
 
@@ -88,60 +88,34 @@ pub fn benchmarkRecordBufferNext(b: *testingx.B) !void {
     }
 }
 
-fn replayHandshake(records: []const u8, out: []u8) !void {
-    var hs: tls.ClientHandshake = .init(.{
-        .keypairs = try .init(rfc8448.client_keypair),
-        .host_name = rfc8448.replay_host_name,
-        .now_sec = 0,
-        .random = rfc8448.client_random,
-        // The capture pins a classical transcript: its ClientHello bytes, and
-        // therefore the Finished MACs, come from a hello with no hybrid share.
-        // A post-quantum hello would re-key the transcript and invalidate it.
-        .hybrid = .empty,
-    });
-    defer hs.deinit();
-    _ = try hs.start(out);
-    hs.completeWrite();
-
-    var record_buf: [RecordBuffer.min_storage]u8 = undefined;
-    @memcpy(record_buf[0..records.len], records);
-    var rb: RecordBuffer = .init(&record_buf);
-    rb.advance(records.len);
-
-    while (try rb.next()) |record| {
-        switch (try hs.handleRecord(record, out)) {
-            .write => hs.completeWrite(),
-            .none => {},
-            .application_data,
-            .closed,
-            .key_update,
-            .new_session_ticket,
-            => return error.UnexpectedDuringHandshake,
-        }
-    }
-    if (!hs.isConnected()) return error.HandshakeIncomplete;
-}
-
 fn benchClientHandshakeReplay(comptime suite: Suite) testingx.Function {
     return struct {
         pub fn benchFn(b: *testingx.B) !void {
+            if (!replay_fixture.captureMatchesBackend()) return error.SkipZigTest;
             var records_buf: [2048]u8 = undefined;
-            const records = fixture(comptime suite.fixtureName(), &records_buf);
+            const records = replay_fixture.section(comptime suite.fixtureName(), &records_buf);
             var out: [1024]u8 = undefined;
 
-            replayHandshake(records, &out) catch unreachable;
+            const replay = struct {
+                fn run(captured: []const u8, dest: []u8) void {
+                    replay_fixture.replayHandshake(captured, dest) catch |err| {
+                        // The bench is ReleaseFast, where `unreachable` is UB.
+                        // Name the reason instead: a regenerated capture this
+                        // replay cannot consume must fail readably, and
+                        // `openssl_replay_gate.zig` is the gate that should
+                        // have caught it first.
+                        std.debug.panic("openssl replay failed: {t}", .{err});
+                    };
+                }
+            }.run;
+
+            replay(records, &out);
 
             while (try b.loop()) {
-                replayHandshake(records, &out) catch unreachable;
+                replay(records, &out);
             }
         }
     }.benchFn;
-}
-
-fn fixture(comptime name: []const u8, out: []u8) []u8 {
-    const bytes = openssl_replay.b64(name);
-    @memcpy(out[0..bytes.len], bytes);
-    return out[0..bytes.len];
 }
 
 fn deterministicClientKeypair() !tls.x25519.KeyPair {
