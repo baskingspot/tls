@@ -27,3 +27,5 @@ docs/themes/
 # Local macOS probe scratch (binaries, per-run captures)
 .macprobe/
 docs/content/changelog.md
+# A build/test artifact that must never be committed.
+/root
