@@ -290,6 +290,9 @@ pub const WriteError = ControlWriteError || error{
 /// `deinit`.
 pub const Info = struct {
     cipher_suite: tls.CipherSuite,
+    /// Key-exchange group the handshake settled on. Compare against
+    /// `tls.capabilities.hybrid_groups` to refuse a classical connection.
+    group: tls.kex.NamedGroup,
     alpn: ?[]const u8,
     /// Verified peer certificates, leaf first. Empty unless
     /// `Config.peer_chain_storage` was set (client-side).
@@ -545,8 +548,9 @@ pub const ServerOptions = struct {
     /// ALPN protocols supported. Borrowed.
     alpn: []const []const u8 = &.{},
     /// RFC 10024 hybrid groups accepted in server preference order. Defaults
-    /// to every hybrid group the backend implements; `&.{}` disables hybrid
-    /// negotiation. Borrowed for the handshake.
+    /// to both ML-KEM-768 hybrids, which need no extra keypair;
+    /// `secp384r1_mlkem1024` stays opt-in because it requires one. `&.{}`
+    /// disables hybrid negotiation. Borrowed for the handshake.
     hybrid_groups: []const tls.kex.NamedGroup = tls.capabilities.recommended_server_groups,
     /// Client-certificate authentication policy. Default `.none`. A non-none
     /// mode requires a `ClientTrust` decision — no system-bundle path, no
@@ -736,6 +740,15 @@ pub const ServerEngine = union(enum) {
         return switch (self.*) {
             .handshaking => |hs| hs.cipherSuite(),
             .established => |c| c.cipher_suite,
+        };
+    }
+
+    /// The key-exchange group this connection settled on, or null before a
+    /// ServerHello exists. It survives `extractEstablished`.
+    pub fn negotiatedGroup(self: *const ServerEngine) ?tls.kex.NamedGroup {
+        return switch (self.*) {
+            .handshaking => |hs| hs.negotiatedGroup(),
+            .established => |c| c.session.negotiatedGroup(),
         };
     }
 
@@ -1151,6 +1164,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             s.assertPinned();
             return .{
                 .cipher_suite = s.hs.cipherSuite(),
+                .group = s.hs.negotiatedGroup().?,
                 .alpn = s.hs.selectedAlpnProtocol(),
                 .peer_chain = if (retain_peer_chain) s.hs.peerCertificateChain() else &.{},
                 // The core only retains the leaf after the authenticated

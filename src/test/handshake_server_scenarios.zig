@@ -7267,6 +7267,7 @@ test "PSK offer with only psk_ke disables resumption and ticket issuance" {
         .ticket_compatibility = .unavailable,
         .client_certificate = &.{},
         .early_data_end = .pending,
+        .group = .x25519,
     } };
     switch (server.core.suite) {
         inline .sha256, .sha384 => |*s| {
@@ -10016,7 +10017,7 @@ const HybridDerivation = struct { group: NamedGroup, derived: std.EnumSet(KeyPai
 const hybrid_derivations = [_]HybridDerivation{
     .{ .group = .x25519_mlkem768, .derived = .init(.{ .x25519 = true }) },
     .{ .group = .secp256r1_mlkem768, .derived = .init(.{ .p256 = true }) },
-    .{ .group = .secp384r1_mlkem1024, .derived = .empty },
+    .{ .group = .secp384r1_mlkem1024, .derived = .init(.{ .p384 = true }) },
 };
 
 /// RFC 8446 §2 — drive a handshake from the ServerHello the server just
@@ -10091,6 +10092,47 @@ test "default policies negotiate X25519MLKEM768 end to end" {
     try testing.expectEqual(.x25519_mlkem768, server.negotiatedGroup().?);
 
     try finishInMemoryHandshake(&client, &server, server_out[0..sh_record.len]);
+
+    // Both roles still report the group once connected, and the server keeps
+    // it across extraction so a pooled caller can report it later.
+    try testing.expectEqual(.x25519_mlkem768, client.negotiatedGroup().?);
+    try testing.expectEqual(.x25519_mlkem768, server.negotiatedGroup().?);
+    var established = server.extractEstablished();
+    defer established.deinit();
+    try testing.expectEqual(.x25519_mlkem768, established.negotiatedGroup());
+}
+
+// RFC 8446 §4.2.8 — a server without hybrid policy selects the classical
+// share, and the client can see that it happened. This is the check an
+// application uses to refuse a downgraded connection.
+test "client reports a classical group when the server declines the hybrid" {
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    client.policy.insecure_no_chain_anchor = true;
+    defer client.deinit();
+    var client_out: [4096]u8 = undefined;
+    const ch_record = try client.start(&client_out);
+    client.completeWrite();
+    try testing.expect(client.negotiatedGroup() == null);
+
+    var server: ServerHandshake = .init(
+        .{ .hybrid_groups = &.{} },
+        try testConfig(.generate()),
+    );
+    defer server.deinit();
+    var server_out: [4096]u8 = undefined;
+    const sh_record = try server.acceptClientHello(ch_record, &server_out);
+    // The first-flight classical group: X25519 normally, P-256 in an
+    // approved-only build that does not advertise X25519.
+    const classical = firstFlightGroupForTest();
+    try testing.expectEqual(classical, server.negotiatedGroup().?);
+
+    try finishInMemoryHandshake(&client, &server, server_out[0..sh_record.len]);
+    try testing.expectEqual(classical, client.negotiatedGroup().?);
 }
 
 // RFC 8446 §4.2.8, §7.4.2 — the server derives only the classical group the
@@ -10180,12 +10222,19 @@ test "in-memory RFC 10024 hybrid group matrix reaches app data" {
         const ch_record = try client.start(&client_out);
         client.completeWrite();
 
-        var config: Config = .{
-            .keypairs = deferredTestKeyPairs(),
+        // The feature under test: a configured P-384 keypair costs nothing
+        // unless the selected group puts it on the wire.
+        const config: Config = .{
+            .keypairs = if (group == .secp384r1_mlkem1024)
+                KeyPairs.initDeferredWithP384(
+                    .init(test_x25519_seed),
+                    .init(test_p256_seed_b),
+                    .init(test_p384_seed_a),
+                )
+            else
+                deferredTestKeyPairs(),
             .random = .zero,
         };
-        if (group == .secp384r1_mlkem1024)
-            config.keypairs.p384 = try .generate();
         var server: ServerHandshake = .init(.{ .hybrid_groups = &enabled_groups }, config);
         defer server.deinit();
 
@@ -10236,12 +10285,19 @@ test "RFC 10024 hybrid group matrix negotiates through HRR" {
         const ch1 = try client_hello.parse(ch1_body, .{});
         try testing.expect(ch1.public_key != null and ch1.public_key_p256 != null);
 
-        var config: Config = .{
-            .keypairs = deferredTestKeyPairs(),
+        // The feature under test: a configured P-384 keypair costs nothing
+        // unless the selected group puts it on the wire.
+        const config: Config = .{
+            .keypairs = if (group == .secp384r1_mlkem1024)
+                KeyPairs.initDeferredWithP384(
+                    .init(test_x25519_seed),
+                    .init(test_p256_seed_b),
+                    .init(test_p384_seed_a),
+                )
+            else
+                deferredTestKeyPairs(),
             .random = .zero,
         };
-        if (group == .secp384r1_mlkem1024)
-            config.keypairs.p384 = try .generate();
         var server: ServerHandshake = .init(.{ .hybrid_groups = &enabled_groups }, config);
         defer server.deinit();
 

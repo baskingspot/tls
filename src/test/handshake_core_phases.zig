@@ -12,6 +12,7 @@ const core = @import("../handshake_core.zig");
 const encrypted_extensions = @import("../encrypted_extensions.zig");
 const fixtures = @import("fixtures");
 const handshake = @import("../handshake.zig");
+const kex = @import("../kex.zig");
 const level = @import("../level.zig");
 const server_hello = @import("../server_hello.zig");
 const signature = @import("../signature.zig");
@@ -24,6 +25,33 @@ fn testPolicy() certificate.Policy {
     policy.now_sec = 0;
     policy.insecure_no_chain_anchor = true;
     return policy;
+}
+
+/// Group used where a test needs a legal HelloRetryRequest. RFC 8446 §4.1.4
+/// forbids retrying to a group the client already shared, and this encoder
+/// advertises exactly what it shares except for an advertised-only hybrid
+/// group. Approved-only builds have none, so those tests skip.
+const hrr_group: kex.NamedGroup = .x25519_mlkem768;
+
+fn hrrOfferable() bool {
+    return capabilities.supportsHybridGroup(.client, hrr_group);
+}
+
+const hrr_policy: capabilities.HybridPolicy = .{
+    .supported_groups = &.{hrr_group},
+    .initial_key_share = null,
+};
+
+fn startHrrClient(slots: []level.Output, ch_out: []u8, ch_len: *u32) !Client {
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    var client: Client = .init(slots, testPolicy());
+    errdefer client.deinit();
+    client.offerHybrid(hrr_policy);
+    const ch = try client.startEncoded(ch_out, .zero, keypairs, null, &.{}, &.{});
+    ch_len.* = @intCast(ch.len);
+    while (client.next()) |_| {}
+    return client;
 }
 
 fn startClient(slots: []level.Output, ch_out: []u8, ch_len: *u32) !Client {
@@ -129,17 +157,18 @@ test "handshake core phases: rejected ServerHello is retry-safe" {
 // RFC 8446 §4.1.4, §4.4.1 — HRR transcript changes commit only after parsing
 // succeeds, so a malformed retry cannot poison a later valid retry.
 test "handshake core phases: rejected HelloRetryRequest is retry-safe" {
+    if (!hrrOfferable()) return error.SkipZigTest;
     var slots: [16]level.Output = undefined;
     var ch_buf: [2048]u8 = undefined;
     var ch_len: u32 = 0;
-    var client = try startClient(&slots, &ch_buf, &ch_len);
+    var client = try startHrrClient(&slots, &ch_buf, &ch_len);
     defer client.deinit();
     var hrr_buf: [128]u8 = undefined;
     const hrr = try server_hello.encodeHelloRetryRequest(
         &hrr_buf,
         &.{},
         .aes_128_gcm_sha256,
-        .secp256r1,
+        hrr_group,
     );
     hrr_buf[3] +%= 1;
     for (0..2) |_| {
@@ -153,7 +182,7 @@ test "handshake core phases: rejected HelloRetryRequest is retry-safe" {
         defer keys.secureZero();
         try testing.expectError(
             error.UnexpectedMessage,
-            client.sendClientHello2(.secp256r1, .zero, keys, &out),
+            client.sendClientHello2(hrr_group, .zero, keys, &out),
         );
     }
     hrr_buf[3] -%= 1;
@@ -411,11 +440,13 @@ test "handshake core phases: rejected server ClientHello is retry-safe" {
 // RFC 8446 §4.1.4, §4.4.1 — rejected ClientHello2 leaves the isolated retry
 // payload active and does not absorb a partial message into the HRR transcript.
 test "handshake core phases: rejected server ClientHello2 is retry-safe" {
+    if (!hrrOfferable()) return error.SkipZigTest;
     var keys: KeyPairs = try .init(.generate());
     defer keys.secureZero();
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, testPolicy());
     defer client.deinit();
+    client.offerHybrid(hrr_policy);
     var ch1_buf: [2048]u8 = undefined;
     const ch1 = try client.startEncoded(&ch1_buf, .zero, keys, null, &.{}, &.{});
     while (client.next()) |_| {}
@@ -425,12 +456,14 @@ test "handshake core phases: rejected server ClientHello2 is retry-safe" {
     var shares: [core.peer_share_storage_len]u8 = undefined;
     server.useKeypairs(keys);
     server.usePeerShareStorage(&shares);
+    // The server must be willing to answer the group it retries to.
+    try server.supportHybrid(&.{hrr_group});
     try server.provideClientHello(.plaintext, ch1, .aes_128_gcm_sha256);
     var hrr_buf: [256]u8 = undefined;
-    const hrr = try server.sendHelloRetryRequest(.secp256r1, "", &hrr_buf);
+    const hrr = try server.sendHelloRetryRequest(hrr_group, "", &hrr_buf);
     _ = try client.acceptHelloRetryRequest(.plaintext, hrr);
     var ch2_buf: [2048]u8 = undefined;
-    const ch2 = try client.sendClientHello2(.secp256r1, .zero, keys, &ch2_buf);
+    const ch2 = try client.sendClientHello2(hrr_group, .zero, keys, &ch2_buf);
     ch2_buf[3] +%= 1;
     for (0..2) |_| {
         try testing.expectError(
@@ -443,7 +476,8 @@ test "handshake core phases: rejected server ClientHello2 is retry-safe" {
     try server.provideClientHello(.plaintext, ch2, .aes_128_gcm_sha256);
     try testing.expectEqual(Server.State.wait_server_hello, server.state());
     const parsed = try client_hello.parse(ch2, .{});
-    var sh_buf: [256]u8 = undefined;
+    // The hybrid ServerHello carries a 1120-byte ML-KEM ciphertext.
+    var sh_buf: [2048]u8 = undefined;
     const sh = try server.sendServerHello(.zero, parsed.legacy_session_id, &sh_buf);
     try client.provide(.plaintext, sh);
     try testing.expectEqualSlices(

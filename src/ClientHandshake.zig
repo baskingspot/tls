@@ -563,6 +563,14 @@ pub fn cipherSuite(self: *const ClientHandshake) CipherSuite {
     return self.core.selectedSuite().?;
 }
 
+/// The key-exchange group the handshake settled on, or null before the
+/// ServerHello is accepted. Compare against `capabilities.hybrid_groups` to
+/// refuse a classical connection: a server may select X25519 even when this
+/// client offered a hybrid group.
+pub fn negotiatedGroup(self: *const ClientHandshake) ?NamedGroup {
+    return self.core.negotiatedGroup();
+}
+
 pub const StartError = CoreError || error{TicketServerNameMismatch};
 pub const ServerHelloError = CoreError;
 pub const HelloRetryRequestError = CoreError;

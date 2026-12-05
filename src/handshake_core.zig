@@ -334,6 +334,10 @@ pub const Client = struct {
     const ServerFlight = struct {
         selected_alpn: ?[]const u8 = null,
         psk: ?PskOffer = null,
+        /// The group the ServerHello selected (RFC 8446 §4.2.8). Known as soon
+        /// as the ServerHello parses, and retained through extraction so a
+        /// caller can tell post-quantum key exchange from a fallback.
+        group: kex.NamedGroup,
         retry_group: ?kex.NamedGroup = null,
         certificate_request: ?CertificateRequest = null,
         early_data: EarlyData = .not_accepted,
@@ -355,6 +359,7 @@ pub const Client = struct {
         new_session_ticket_count: u8,
         early_data: EarlyData,
         psk_kind: ?hkdf.PskKind,
+        group: kex.NamedGroup,
         ticket: ?NewSessionTicket,
         ku_response: [5]u8,
     };
@@ -520,6 +525,15 @@ pub const Client = struct {
         const flight = self.serverFlight() orelse return false;
         const psk = flight.psk orelse return false;
         return psk.kind == .resumption;
+    }
+
+    /// The key-exchange group the ServerHello selected, or null before one
+    /// has been accepted. Set for a fresh handshake and for a resumption that
+    /// carried a key exchange, which this engine always requires.
+    pub fn negotiatedGroup(self: *const Client) ?kex.NamedGroup {
+        if (self.phase == .connected) return self.phase.connected.group;
+        const flight = self.serverFlight() orelse return null;
+        return flight.group;
     }
 
     pub fn retryGroup(self: *const Client) ?kex.NamedGroup {
@@ -796,6 +810,7 @@ pub const Client = struct {
         try self.queue.push(.{ .key_available = .handshake });
         self.phase = .{ .wait_encrypted_extensions = .{
             .psk = selected_psk,
+            .group = parsed.key_share.group(),
             .retry_group = waiting.retry_group,
         } };
         self.captureHandshakeSecrets();
@@ -1179,6 +1194,14 @@ pub const Client = struct {
             parsed.cipher_suite,
         ) == null) return error.UnsupportedCipherSuite;
         const selected_group = parsed.selected_group orelse return error.IllegalParameter;
+        // RFC 8446 §4.1.4 — the HHR may only name a group ClientHello1
+        // advertised, and one it did not already key. The record adapter in
+        // `ClientHandshake` has always enforced both; the core is public, so it
+        // must too.
+        if (!waiting.offer.groups.contains(selected_group))
+            return error.UnsupportedKeyShareGroup;
+        if (waiting.offer.key_shares.contains(selected_group))
+            return error.IllegalParameter;
         try self.validateRetryGroup(selected_group);
         const buffered = switch (self.suite) {
             .buffering => |value| value,
@@ -1357,6 +1380,7 @@ pub const Client = struct {
             .new_session_ticket_count = 0,
             .early_data = flight.early_data,
             .psk_kind = if (flight.psk) |offer| offer.kind else null,
+            .group = flight.group,
             .ticket = null,
             .ku_response = undefined,
         } };
@@ -2154,6 +2178,9 @@ pub const Server = struct {
         ticket_compatibility: TicketCompatibility,
         client_certificate: []const u8,
         early_data_end: EndOfEarlyData,
+        /// The group this connection settled on. Retained so a connected
+        /// server can still report it, and so extraction can carry it.
+        group: kex.NamedGroup,
     };
 
     pub const TicketCompatibility = enum {
@@ -2383,6 +2410,7 @@ pub const Server = struct {
     }
 
     pub fn negotiatedGroup(self: *const Server) ?kex.NamedGroup {
+        if (self.phase == .connected) return self.phase.connected.group;
         if (self.currentClientFlight()) |flight| return flight.selected_group;
         const negotiation = self.currentNegotiation() orelse return null;
         return negotiation.selected_group;
@@ -3105,6 +3133,9 @@ pub const Server = struct {
         if (staged.phase != .wait_server_hello) return error.UnexpectedMessage;
         try level.check(.server_hello, provided);
         const parsed = try server_hello.parse(msg);
+        // The injected ServerHello names the group, and every later phase
+        // reports it, so record it here as the negotiated path does.
+        staged.phase.wait_server_hello.selected_group = parsed.key_share.group();
         try staged.provideServerHelloParsed(msg, dhe, parsed.selected_identity);
         self.zeroPhaseSecrets();
         self.* = staged;
@@ -3579,6 +3610,7 @@ pub const Server = struct {
             .ticket_compatibility = saved.ticket_compatibility,
             .client_certificate = self.client_auth.certificate_storage.constSlice(),
             .early_data_end = early_data_end,
+            .group = saved.selected_group orelse return error.UnexpectedMessage,
         } };
         switch (self.suite) {
             .buffering => unreachable,
@@ -5825,6 +5857,7 @@ const rfc8448_resumption_psk = [_]u8{
 // transcript to message_hash(ClientHello1) || HRR, emits ClientHello2, and both
 // sides must then agree on the transcript before any key exchange happens.
 test "hrr: both roles reset the transcript to message_hash(ClientHello1) || HRR" {
+    if (!coreHrrOfferable()) return error.SkipZigTest;
     var client_keypairs: KeyPairs = try .init(try .generateDeterministic(.init(@splat(0x81))));
     client_keypairs.p256 = try .generateDeterministic(.init(@splat(0x82)));
 
@@ -5835,12 +5868,14 @@ test "hrr: both roles reset the transcript to message_hash(ClientHello1) || HRR"
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, policy);
     defer client.deinit();
+    client.offerHybrid(core_hrr_policy);
 
     var ch1_buf: [1024]u8 = undefined;
     const ch1 = try client_hello.encode(&ch1_buf, .{
         .random = .zero,
         .public_key = client_keypairs.x25519.public_key,
         .public_key_p256 = client_keypairs.p256.public_key,
+        .hybrid_groups = &.{core_hrr_group},
     });
     try client.start(ch1);
     _ = client.next().?;
@@ -5851,10 +5886,10 @@ test "hrr: both roles reset the transcript to message_hash(ClientHello1) || HRR"
     try server.provideClientHello(.plaintext, ch1, .aes_128_gcm_sha256);
 
     var hrr_buf: [256]u8 = undefined;
-    const hrr = try server.sendHelloRetryRequest(.secp256r1, "", &hrr_buf);
+    const hrr = try server.sendHelloRetryRequest(core_hrr_group, "", &hrr_buf);
 
     const group = try client.acceptHelloRetryRequest(.plaintext, hrr);
-    try testing.expectEqual(kex.NamedGroup.secp256r1, group);
+    try testing.expectEqual(core_hrr_group, group);
 
     // Both roles must now hold the same transcript, before any ClientHello2.
     const client_th = client.transcriptHash();
@@ -5862,7 +5897,9 @@ test "hrr: both roles reset the transcript to message_hash(ClientHello1) || HRR"
     try testing.expectEqual(client_th.len, server_th.len);
     try testing.expectEqualSlices(u8, client_th.slice(), server_th.slice());
 
-    var ch2_buf: [1024]u8 = undefined;
+    // A hybrid retry share is 1216 bytes, so ClientHello2 does not fit the
+    // classical-size buffer this test used to need.
+    var ch2_buf: [4096]u8 = undefined;
     const ch2 = try client.sendClientHello2(group, .zero, client_keypairs, &ch2_buf);
     try testing.expect(!mem.eql(u8, ch1, ch2));
     // ClientHello2 carries the requested group's key share.
@@ -6673,13 +6710,28 @@ test "core client: external PSK input bounds are enforced" {
     try testing.expectEqual(Client.State.start, client.state());
 }
 
+/// The group the core HRR tests retry to. RFC 8446 §4.1.4 forbids requesting a
+/// group the client already shared, and this encoder advertises exactly the
+/// groups it shares unless a hybrid group is advertised with no initial share.
+/// So a legal HRR test needs a hybrid group; approved-only builds have none.
+const core_hrr_group: kex.NamedGroup = .x25519_mlkem768;
+
+fn coreHrrOfferable() bool {
+    return capabilities.supportsHybridGroup(.client, core_hrr_group);
+}
+
+const core_hrr_policy: capabilities.HybridPolicy = .{
+    .supported_groups = &.{core_hrr_group},
+    .initial_key_share = null,
+};
+
 fn coreHrrWithCookie(out: []u8, cookie: []const u8) ![]const u8 {
     var base_buf: [128]u8 = undefined;
     const base = try server_hello.encodeHelloRetryRequest(
         &base_buf,
         &.{},
         .aes_128_gcm_sha256,
-        .secp256r1,
+        core_hrr_group,
     );
     @memcpy(out[0..base.len], base);
     const extra_len = 6 + cookie.len;
@@ -6731,12 +6783,14 @@ fn coreExpectRetryBinder(
 // RFC 8446 §4.2.2, §4.2.11.2 — ClientHello2 echoes the HRR cookie and rebinds
 // the retained PSK over message_hash(ClientHello1) || HRR || truncated CH2.
 test "core client: HRR cookie echo and PSK rebinder" {
+    if (!coreHrrOfferable()) return error.SkipZigTest;
     const psk: [32]u8 = @splat(0x51);
     var keypairs = try coreTestKeypairs(0x35);
     defer keypairs.secureZero();
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, coreTestPolicy());
     defer client.deinit();
+    client.offerHybrid(core_hrr_policy);
     var ch1_buf: [2048]u8 = undefined;
     const ch1 = try client.startEncodedWithPsk(
         &ch1_buf,
@@ -7043,12 +7097,14 @@ test "core server: external PSK selection verifies the external binder" {
 // RFC 8446 §4.1.2, §4.2.11.2 — ClientHello2 retains the PSK identity and its
 // binder covers message_hash(ClientHello1) || HRR || truncated ClientHello2.
 test "core server: HRR PSK continuity and retry binder verify" {
+    if (!coreHrrOfferable()) return error.SkipZigTest;
     var psk_entry: Server.PskEntry = .init(&binder_psk, .aes_128_gcm_sha256);
     var keypairs = try coreTestKeypairs(0x47);
     defer keypairs.secureZero();
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, coreTestPolicy());
     defer client.deinit();
+    client.offerHybrid(core_hrr_policy);
     var ch1_buf: [2048]u8 = undefined;
     const ch1 = try client.startEncodedWithPsk(
         &ch1_buf,
@@ -7070,10 +7126,10 @@ test "core server: HRR PSK continuity and retry binder verify" {
     server.usePskLookup(.{ .context = &psk_entry, .lookup = coreResumptionLookup });
     try server.provideClientHello(.plaintext, ch1, .aes_128_gcm_sha256);
     var hrr_buf: [256]u8 = undefined;
-    const hrr = try server.sendHelloRetryRequest(.secp256r1, "", &hrr_buf);
+    const hrr = try server.sendHelloRetryRequest(core_hrr_group, "", &hrr_buf);
     _ = try client.acceptHelloRetryRequest(.plaintext, hrr);
     var ch2_buf: [2048]u8 = undefined;
-    const ch2 = try client.sendClientHello2(.secp256r1, .zero, keypairs, &ch2_buf);
+    const ch2 = try client.sendClientHello2(core_hrr_group, .zero, keypairs, &ch2_buf);
     try server.provideClientHello(.plaintext, ch2, .aes_128_gcm_sha256);
     try testing.expectEqual(@as(?u16, 0), server.selectedPskIndex());
     try testing.expectEqual(Server.State.wait_server_hello, server.state());

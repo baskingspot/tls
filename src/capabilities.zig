@@ -231,6 +231,18 @@ comptime {
         containsGroup(current.client_groups, .secp256r1));
     assert(containsGroup(current.server_groups, .x25519) or
         containsGroup(current.server_groups, .secp256r1));
+    // A backend that implements any hybrid group for clients must resolve a
+    // non-empty recommended policy, or the default silently means "classical"
+    // on a build that could do better.
+    if (blk: {
+        for (hybrid_groups) |group| {
+            if (!supportsGroup(.client, group)) continue;
+            break :blk true;
+        }
+        break :blk false;
+    }) {
+        assert(HybridPolicy.recommended.supported_groups.len > 0);
+    }
     // P-384 and the hybrid groups are implemented for both roles or for
     // neither; a one-sided row would fail mid-handshake instead of at
     // negotiation.
@@ -405,10 +417,12 @@ pub fn requiresP384(groups: []const NamedGroup) bool {
 }
 
 /// Hybrid groups a server of this build accepts by default, in server
-/// preference order. A server needs no extra keypair for any of them: it
-/// encapsulates to whatever share the client sent, so listing every group the
-/// backend implements can only turn a classical connection post-quantum. The
-/// order puts X25519MLKEM768 first because that is the group peers deploy.
+/// preference order: both ML-KEM-768 hybrids. A server needs no extra keypair
+/// to answer either, because it encapsulates to whatever share the client sent.
+/// `secp384r1_mlkem1024` is deliberately absent: answering it needs a P-384
+/// keypair on every connection, so a default that named it would make
+/// `ServerConfig.validate` fail for a server that never configured one. A
+/// server that wants the CNSA-flavoured group opts in with that keypair.
 pub const recommended_server_groups: []const NamedGroup =
     if (supportsHybridGroup(.server, .x25519_mlkem768) and
     supportsHybridGroup(.server, .secp256r1_mlkem768))

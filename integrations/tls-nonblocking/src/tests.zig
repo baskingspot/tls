@@ -868,7 +868,8 @@ test "overflow pool: large ClientHello completes on an 8 KiB ring" {
     try pair.initSmall(&pool, pair.out[0..8192]);
     defer pair.deinit();
     // Sized to stay inside one record with the default X25519MLKEM768 share
-    // (1272 bytes of key_share) while still overrunning the 8 KiB ring.
+    // (a 1216-byte key_exchange, 1222 bytes of extra record) while still
+    // overrunning the 8 KiB ring.
     const identity: [14000]u8 = @splat(0x61);
     const psk: [32]u8 = @splat(0x42);
     const hello = try pair.client.startWithPsk(&pair.client_out, .{ .external = .{

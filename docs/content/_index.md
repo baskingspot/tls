@@ -685,7 +685,9 @@ After the handshake, `selectedAlpnProtocol()` returns the negotiated protocol (o
 
 ## RFC 10024 hybrid key exchange
 
-Post-quantum key exchange is on by default. A client advertises and shares `x25519_mlkem768` without any configuration, and a server answers every hybrid group its backend implements. Set `hybrid = .empty` on a client, or `hybrid_groups = &.{}` on a server, to restrict it to classical key exchange. OpenSSL, AWS-LC, and BoringSSL support all three RFC 10024 groups. Native supports `x25519_mlkem768` and `secp256r1_mlkem768`, but not `secp384r1_mlkem1024`. A libcrypto provider supplies pure ML-KEM operations on libcrypto builds. The engine owns group negotiation and classical-secret composition. Approved-only builds advertise no hybrid groups and no X25519, so a client sends a P-256 first flight.
+Post-quantum key exchange is on by default. A client advertises and shares `x25519_mlkem768` without any configuration, and a server answers both ML-KEM-768 hybrids. `secp384r1_mlkem1024` is opt-in because it requires a P-384 keypair on every connection. Set `hybrid = .empty` on a client, or `hybrid_groups = &.{}` on a server, to restrict it to classical key exchange. OpenSSL, AWS-LC, and BoringSSL support all three RFC 10024 groups. Native supports `x25519_mlkem768` and `secp256r1_mlkem768`, but not `secp384r1_mlkem1024`. A libcrypto provider supplies pure ML-KEM operations on libcrypto builds. The engine owns group negotiation and classical-secret composition. Approved-only builds advertise no hybrid groups and no X25519, so a client sends a P-256 first flight.
+
+A caller that drives the state machine directly (`tls.handshake_core`) gets no default: `Client` stays classical until `offerHybrid()`, and `Server` until `supportHybrid()`. The recommended constants above are what the record-adapter types pass for you.
 
 `tls.capabilities.active_backend` identifies the selected backend and the build's algorithm policy. `tls.capabilities.approved_only` reports compile-time narrowing. It does not prove the provider runtime mode. `supportsGroup(role, group)`, `supportsHybridGroup(role, group)`, and `supportsCipherSuite(suite)` report what the build advertises. Provider operations can still fail at runtime.
 
@@ -707,7 +709,7 @@ defer client.deinit();
 
 var server_keypairs: tls.ServerHandshake.KeyPairs = try .init(.generate());
 defer server_keypairs.secureZero();
-// .hybrid_groups defaults to every hybrid group the backend implements.
+// .hybrid_groups defaults to both ML-KEM-768 hybrids.
 const server_config: tls.ServerHandshake.ServerConfig = .{};
 try server_config.validate(&server_keypairs);
 const connection_config: tls.ServerHandshake.Config = .{

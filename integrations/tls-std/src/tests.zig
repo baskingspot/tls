@@ -752,6 +752,11 @@ test "round-trip: handshake, both directions, ALPN, close_notify" {
     try testing.expectEqualStrings("h2", conn.selectedAlpn().?);
     const info = conn.info();
     try testing.expectEqual(.aes_128_gcm_sha256, info.cipher_suite);
+    // Both defaults are post-quantum, so this pair settles on the hybrid.
+    if (tls_core.capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
+        try testing.expectEqual(.x25519_mlkem768, info.group)
+    else
+        try testing.expect(tls_core.capabilities.supportsGroup(.client, info.group));
     try testing.expectEqualStrings("h2", info.alpn.?);
     try testing.expectEqual(@as(usize, 1), info.peer_chain.len);
     try testing.expectEqualSlices(u8, test_cert_der, info.peer_chain[0]);

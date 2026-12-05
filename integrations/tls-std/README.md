@@ -307,7 +307,8 @@ pub const Options = struct {
     /// ALPN protocols supported. Borrowed.
     alpn: []const []const u8 = &.{},
     /// RFC 10024 hybrid groups accepted in server preference order.
-    /// Defaults to every hybrid group the backend implements.
+    /// Defaults to both ML-KEM-768 hybrids; SecP384r1MLKEM1024 is opt-in
+    /// because it requires a P-384 keypair on every connection.
     hybrid_groups: []const tls_core.kex.NamedGroup = tls_core.capabilities.recommended_server_groups,
     /// Client-certificate policy. Default `.none`. RFC 8446 §4.4.2.
     client_auth: ClientAuth = .none,

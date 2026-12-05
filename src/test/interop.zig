@@ -130,6 +130,31 @@ test "OpenSSL s_server interoperates with tls client" {
     for (client_suites) |suite| try runClientSuite(arena, cert_path, key_path, suite);
 }
 
+// RFC 10024 §2 — the shipped default policy, with no explicit group anywhere,
+// negotiates X25519MLKEM768 against OpenSSL.
+test "OpenSSL s_server negotiates the default hybrid policy" {
+    if (!tls.capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
+        return error.SkipZigTest;
+
+    var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmpDirPath(arena, &tmp);
+    const cert_path = try path.join(arena, &.{ dir, "cert.pem" });
+    const key_path = try path.join(arena, &.{ dir, "key.pem" });
+    try genCert(cert_path, key_path);
+
+    const port = try freePort();
+    var server = try startServer(arena, cert_path, key_path, "TLS_AES_128_GCM_SHA256", port);
+    defer killChild(&server);
+    const stream = try connectWithRetry(port);
+    defer stream.close(testing.io);
+    try clientInteropConfigured(stream, null, null, .{}, true);
+}
+
 // RFC 8449 §4 — OpenSSL honors the tls client's 512-byte offer by fragmenting
 // every protected flight record to a TLSInnerPlaintext of at most 512 bytes.
 test "OpenSSL s_server honors tls client record_size_limit" {
@@ -265,6 +290,34 @@ test "OpenSSL s_client interoperates with tls server" {
     const arena = arena_allocator.allocator();
 
     for (server_suites) |suite| try runServerSuite(arena, suite);
+}
+
+// RFC 10024 §2 — a server with no explicit group configuration answers the
+// hybrid share OpenSSL s_client sends by default.
+test "tls server answers the default policy against OpenSSL s_client" {
+    if (!tls.capabilities.supportsHybridGroup(.server, .x25519_mlkem768))
+        return error.SkipZigTest;
+
+    var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+
+    var listener: Listener = try .init();
+    defer listener.deinit();
+
+    var args: ServerArgs = .{
+        .suite = .aes_128_gcm_sha256,
+        .default_policy = true,
+    };
+    const thread = try std.Thread.spawn(.{}, serverThread, .{ &listener, &args });
+    const peer = driveSinglePeer(arena, &.{"openssl"}, "TLS_AES_128_GCM_SHA256", listener.port);
+    listener.cancel();
+    thread.join();
+    const outcome = try peer;
+
+    if (args.failure) |err| if (err != error.ClientClosed) return err;
+    if (!outcome.exited_ok) return error.OpenSslClientFailed;
+    try testing.expectEqual(.x25519_mlkem768, args.negotiated_group.?);
 }
 
 // RFC 8446 §4.2.3, §4.4.3 and RFC 8032 — OpenSSL verifies the tls client's
@@ -902,6 +955,19 @@ fn clientInteropWithCertificatePolicy(
     initial_share: ?tls.kex.NamedGroup,
     policy: CertificatePolicy,
 ) !void {
+    return clientInteropConfigured(stream, group, initial_share, policy, false);
+}
+
+/// `default_policy` leaves `ClientHandshake.Config` untouched, so the client
+/// advertises and shares whatever this build ships by default. That is the
+/// wire shape a real caller gets, and OpenSSL must answer it.
+fn clientInteropConfigured(
+    stream: Stream,
+    group: ?tls.kex.NamedGroup,
+    initial_share: ?tls.kex.NamedGroup,
+    policy: CertificatePolicy,
+    default_policy: bool,
+) !void {
     const kp: tls.x25519.KeyPair = .generate();
     var random: tls.Random = .empty;
     entropy.fill(&random.data);
@@ -923,7 +989,7 @@ fn clientInteropWithCertificatePolicy(
         .alpn_protocols = &.{alpn_protocol},
         .record_size_limit = policy.record_size_limit,
     };
-    hs_config.hybrid = if (hybrid_group != null) .{
+    if (!default_policy) hs_config.hybrid = if (hybrid_group != null) .{
         .supported_groups = &groups,
         .initial_key_share = initial_share,
     } else .empty;
@@ -939,6 +1005,10 @@ fn clientInteropWithCertificatePolicy(
 
     try clientDriveHandshake(&hs, stream, &rb, &out, policy.record_size_limit);
     try testing.expectEqualStrings(alpn_protocol, hs.selectedAlpnProtocol().?);
+    if (default_policy) {
+        // The shipped default must actually be negotiated, not merely offered.
+        try testing.expectEqual(.x25519_mlkem768, hs.negotiatedGroup().?);
+    }
 
     const request = try hs.sendApplicationData("GET / HTTP/1.0\r\n\r\n", &out);
     try tls.io.writeAll(testing.io, stream, request);
@@ -1268,6 +1338,11 @@ const ServerArgs = struct {
     suite: tls.CipherSuite,
     group: ?tls.kex.NamedGroup = null,
     credential: ServerCredential = .ecdsa_p256,
+    /// Leave `ServerConfig.hybrid_groups` at the shipped default instead of
+    /// pinning the classical list.
+    default_policy: bool = false,
+    /// The group the handshake settled on, recorded by the server thread.
+    negotiated_group: ?tls.kex.NamedGroup = null,
     /// The server thread records its outcome here so a failure surfaces as
     /// itself rather than as a generic missing response. `error.ClientClosed`
     /// is how `serve` ends when the peer hangs up, so callers ignore it.
@@ -1586,10 +1661,10 @@ fn serverThread(listener: *Listener, args: *ServerArgs) void {
     };
 }
 
-fn serveSuite(listener: *Listener, args: *const ServerArgs) !void {
+fn serveSuite(listener: *Listener, args: *ServerArgs) !void {
     const stream = try listener.server.accept(testing.io);
     defer stream.close(testing.io);
-    try serve(stream, args.suite, args.group, args.credential, null, .none);
+    try serve(stream, args.suite, args.group, args.credential, null, .none, args);
 }
 
 fn resumptionServerThread(listener: *Listener, args: *ServerResumptionArgs) void {
@@ -1602,12 +1677,12 @@ fn serveResumption(listener: *Listener, args: *ServerResumptionArgs) !void {
     {
         const stream = try listener.server.accept(testing.io);
         defer stream.close(testing.io);
-        try serve(stream, .aes_128_gcm_sha256, null, .ecdsa_p256, &args.ticket, .issue);
+        try serve(stream, .aes_128_gcm_sha256, null, .ecdsa_p256, &args.ticket, .issue, null);
     }
     {
         const stream = try listener.server.accept(testing.io);
         defer stream.close(testing.io);
-        try serve(stream, .aes_128_gcm_sha256, null, .ecdsa_p256, &args.ticket, .reuse);
+        try serve(stream, .aes_128_gcm_sha256, null, .ecdsa_p256, &args.ticket, .reuse, null);
     }
 }
 
@@ -1618,6 +1693,7 @@ fn serve(
     credential: ServerCredential,
     ticket_state: ?*ServerTicketState,
     ticket_phase: ServerTicketPhase,
+    record: ?*ServerArgs,
 ) !void {
     const server_keypair: tls.x25519.KeyPair = .generate();
     var server_random: tls.Random = .empty;
@@ -1650,7 +1726,9 @@ fn serve(
         .context = ticket_state.?,
         .lookup = ServerTicketState.lookup,
     } else null;
-    server_config.hybrid_groups = if (hybrid_group != null) &groups else &.{};
+    const default_policy = record != null and record.?.default_policy;
+    if (!default_policy)
+        server_config.hybrid_groups = if (hybrid_group != null) &groups else &.{};
     const hs_config: tls.ServerHandshake.Config = .{
         .keypairs = keypairs,
         .random = server_random,
@@ -1658,6 +1736,11 @@ fn serve(
     var hs: tls.ServerHandshake = .init(server_config, hs_config);
     defer hs.deinit();
 
+    // Function-scope defer: an `if` block would run it at the end of the block,
+    // before the handshake exists.
+    defer {
+        if (record) |capture| capture.negotiated_group = hs.negotiatedGroup();
+    }
     var storage: tls.RecordBuffer.Storage = .empty;
     var rb: tls.RecordBuffer = .init(&storage.buffer);
     var out: [4096]u8 = undefined;

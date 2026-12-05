@@ -86,7 +86,8 @@ const ext_sig_algs_cert_len = ext_header_len + 2 + cert_sig_scheme_count * 2;
 /// so P-256 carries the first flight there.
 const include_x25519: bool = capabilities.supportsGroup(.client, .x25519);
 
-/// The group the first flight carries: X25519 by default, P-256 in an
+/// The group this encoder's classical first flight carries: X25519 by
+/// default, P-256 in an
 /// approved-only build, which does not advertise X25519.
 const first_flight_group: NamedGroup = if (include_x25519) .x25519 else .secp256r1;
 
@@ -1943,6 +1944,49 @@ test "encode: supported_groups leads with the advertised group" {
     try testing.expectEqual(@as(u16, 2), memx.readInt(u16, ext[0..2]));
     const first_group = memx.readInt(u16, ext[2..][0..2]);
     try testing.expectEqual(@backingInt(first_flight_group), first_group);
+}
+
+// RFC 8446 §4.2.7, §4.2.8, RFC 10024 §4.1 — the hybrid group and its share lead
+// both lists, at fixed offsets and lengths. A server that breaks ties by client
+// order (BoringSSL inside an equipreference tier) then reaches the
+// post-quantum group first. The share bytes come from the RNG in production, so
+// this pins the shape instead of the content. Reverting the order to
+// hybrid-last must fail here.
+test "encode: hybrid group and key_share lead both lists" {
+    if (comptime !capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
+        return error.SkipZigTest;
+
+    var kem: [1216]u8 = undefined;
+    for (&kem, 0..) |*byte, i| byte.* = @truncate(i);
+    var p256_key: p256.PublicKey = .init(@splat(0));
+    p256_key.data[0] = 0x04;
+
+    var buf: [4096]u8 = undefined;
+    const encoded = try encode(&buf, .{
+        .random = .zero,
+        .public_key = .init(@splat(0x11)),
+        .public_key_p256 = p256_key,
+        .hybrid_groups = &.{.x25519_mlkem768},
+        .hybrid_share = .{ .group = .x25519_mlkem768, .data = &kem },
+    });
+
+    const groups = try findExtension(encoded, .supported_groups);
+    try testing.expectEqual(
+        @backingInt(NamedGroup.x25519_mlkem768),
+        memx.readInt(u16, groups[2..][0..2]),
+    );
+
+    const shares = try findExtension(encoded, .key_share);
+    try testing.expectEqual(
+        @backingInt(NamedGroup.x25519_mlkem768),
+        memx.readInt(u16, shares[2..][0..2]),
+    );
+    try testing.expectEqual(@as(u16, 1216), memx.readInt(u16, shares[4..][0..2]));
+    try testing.expectEqualSlices(u8, &kem, shares[6..][0..1216]);
+
+    // 1447: header, three key shares (hybrid, X25519, P-256), and the
+    // extensions a libcrypto client sends. Any layout change moves this.
+    try testing.expectEqual(@as(usize, 1447), encoded.len);
 }
 
 // RFC 8446 §4.2.8 — the first flight carries one KeyShareEntry, for the group

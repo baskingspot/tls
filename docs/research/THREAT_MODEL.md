@@ -13,9 +13,10 @@ in `NEGATIVE_SPACE.md`.
 ## Supported surface covered here
 
 - TLS 1.3 only. No TLS 1.2 fallback, no DTLS.
-- X25519, P-256, opt-in P-384, and the three opt-in RFC 10024 hybrid key
-  exchanges. Hybrid composition belongs to the engine; pure ML-KEM is
-  provider-backed.
+- X25519, P-256, opt-in P-384, and the three RFC 10024 hybrid key exchanges
+  (X25519MLKEM768 and SecP256r1MLKEM768 on by default; SecP384r1MLKEM1024
+  opt-in because it needs a P-384 keypair). Hybrid composition belongs to the
+  engine; pure ML-KEM is provider-backed.
 - The three mandatory TLS 1.3 AEAD suites:
   `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384`, and
   `TLS_CHACHA20_POLY1305_SHA256`.

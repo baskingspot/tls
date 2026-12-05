@@ -117,7 +117,17 @@ baskingspot_tls_result baskingspot_tls_client_init_insecure(
  * reused or freed by the caller. */
 baskingspot_tls_result baskingspot_tls_client_deinit(void *client);
 
+/* Largest TLS record the engine can emit or accept, in bytes: header, up to
+ * 2^14 plaintext, and the AEAD expansion. Size any output buffer to this.
+ * A ClientHello needs ~1.5 KiB since the default key exchange became
+ * X25519MLKEM768, which carries a 1216-byte ML-KEM share. */
+#define BASKINGSPOT_TLS_MAX_RECORD_LEN 16645
+
 /* Begin the handshake: encode a ClientHello record into out.
+ * `out` must hold a full record; anything smaller than the encoded hello
+ * returns BASKINGSPOT_TLS_ERR_BUFFER_TOO_SHORT. The default policy is
+ * post-quantum (RFC 10024 X25519MLKEM768); this ABI exposes no knob to pin
+ * classical key exchange.
  * On success, *out_written is the number of bytes written.
  * After writing the bytes to the transport, call
  * baskingspot_tls_client_complete_write. */

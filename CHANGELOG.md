@@ -7,9 +7,16 @@ All notable changes to tls are recorded here. The format follows
 
 ### Added
 
-- `ServerHandshake.negotiatedGroup()`: the key-exchange group the handshake
-  settled on, so an application that must not serve classical key exchange can
-  check it and close the connection.
+- `ClientHandshake.negotiatedGroup()`, `ServerHandshake.negotiatedGroup()`,
+  and `EstablishedSession.negotiatedGroup()`: the key-exchange group the
+  connection settled on. Both roles can read it while connected and after
+  extraction, so an application that must not use classical key exchange can
+  check it and close the connection. `tls-std` reports it as
+  `ServerEngine.negotiatedGroup()` and `Info.group`.
+- `KeyPairs.initDeferredWithP384()`: a server-only constructor that defers the
+  P-384 public key like the X25519 and P-256 halves. Offering SecP384r1MLKEM1024
+  no longer costs a P-384 fixed-base multiplication on connections that select
+  another group (#247).
 - `tls.capabilities.HybridPolicy.recommended` and
   `capabilities.recommended_server_groups`: the shipped RFC 10024 policy, one
   hybrid group on a client and every implemented group on a server. Both
@@ -37,9 +44,12 @@ All notable changes to tls are recorded here. The format follows
 
 - **Breaking:** post-quantum key exchange is on by default. `ClientHandshake`
   advertises and shares X25519MLKEM768, and `ServerConfig.hybrid_groups`
-  defaults to every hybrid group the backend implements. The client hello now
-  carries a 1216-byte ML-KEM share, so an out buffer sized for a classical
-  first flight fails with `error.BufferTooShort`. Set `hybrid = .empty` or
+  defaults to both ML-KEM-768 hybrids. SecP384r1MLKEM1024 stays opt-in: it
+  requires a P-384 keypair on every connection. Buffers grow on both roles: the
+  client hello carries a 1216-byte key_share (1222 bytes more record than a
+  classical hello), and a server answering it emits a ServerHello with an
+  1120-byte share (1088 bytes more). An out buffer sized for the classical
+  flight fails with `error.BufferTooShort`. Set `hybrid = .empty` or
   `hybrid_groups = &.{}` for classical key exchange only. `tls-std` client and
   server options follow the same defaults.
 - Hybrid groups lead `supported_groups` and `key_share` in the client hello, so

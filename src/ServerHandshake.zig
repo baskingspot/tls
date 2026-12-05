@@ -132,8 +132,9 @@ pub const ServerConfig = struct {
     client_auth_now_sec: i64 = 0,
     psk_lookup: ?PskLookup = null,
     /// RFC 10024 hybrid groups accepted, in server preference order.
-    /// Defaults to every group the backend implements; `&.{}` serves
-    /// classical key exchange only.
+    /// Defaults to both ML-KEM-768 hybrids, which need no extra keypair;
+    /// `secp384r1_mlkem1024` requires a P-384 keypair and stays opt-in.
+    /// `&.{}` serves classical key exchange only.
     hybrid_groups: []const NamedGroup = capabilities.recommended_server_groups,
     early_data_skip_limit: u32 = default_early_data_skip_limit,
     /// RFC 8449 §4 — the TLSInnerPlaintext limit advertised to offering clients.
@@ -400,7 +401,12 @@ pub fn extractEstablished(self: *ServerHandshake) EstablishedSession {
     assert(self.tx_owner == .userspace);
     assert(self.early_rx == null);
     assert(!self.hasPendingTicket());
-    var established = EstablishedSession.init(self.rx, self.tx, self.core.suite);
+    var established = EstablishedSession.init(
+        self.rx,
+        self.tx,
+        self.core.suite,
+        self.negotiatedGroup().?,
+    );
     // EstablishedSession cannot issue NewSessionTickets, so the resumption
     // master secret has no remaining consumer after extraction.
     established.suite.forgetResumptionMaster();
