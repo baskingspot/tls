@@ -93,7 +93,10 @@ fn benchClientHandshakeReplay(comptime suite: Suite) testingx.Function {
         pub fn benchFn(b: *testingx.B) !void {
             if (!replay_fixture.captureMatchesBackend()) return error.SkipZigTest;
             var records_buf: [2048]u8 = undefined;
-            const records = replay_fixture.section(comptime suite.fixtureName(), &records_buf);
+            const name = comptime suite.fixtureName();
+            const records = replay_fixture.section(name, &records_buf) catch |err| {
+                std.debug.panic("openssl replay fixture too large: {t}", .{err});
+            };
             var out: [1024]u8 = undefined;
 
             const replay = struct {

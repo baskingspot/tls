@@ -12,9 +12,12 @@ const replay_fixture = @import("../bench/replay_fixture.zig");
 
 // RFC 8448-class replay: the capture must still authenticate and complete.
 test "openssl replay: every captured suite completes the handshake" {
-    // The committed archive was recorded against the native backend's
-    // ClientHello. Replaying it elsewhere fails Finished verification for a
-    // reason that is about provenance, not the engine.
+    // The committed archive was recorded against a libcrypto (openssl)
+    // ClientHello, whose `signature_algorithms` list is the provider row. A
+    // backend with a different list (native adds rsa_pss_rsae_sha512) cannot
+    // replay it: Finished verification fails for a reason that is about
+    // provenance, not the engine. Regenerate with
+    // `-Dcrypto=openssl`, as `replay_inputs.zig` documents.
     if (!replay_fixture.captureMatchesBackend()) return error.SkipZigTest;
 
     var records_buf: [2048]u8 = undefined;
@@ -22,7 +25,7 @@ test "openssl replay: every captured suite completes the handshake" {
     // `inline for` because the archive decodes at comptime: the section name
     // has to be a comptime value.
     inline for (replay_fixture.suites) |name| {
-        const records = replay_fixture.section(name, &records_buf);
+        const records = try replay_fixture.section(name, &records_buf);
         replay_fixture.replayHandshake(records, &out) catch |err| {
             print("replay fixture {s} failed: {t}\n", .{ name, err });
             return err;

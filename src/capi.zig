@@ -319,6 +319,13 @@ fn clientSendApplicationDataImpl(
     return .ok;
 }
 
+/// Largest TLS record, in bytes. Mirrors `BASKINGSPOT_TLS_MAX_RECORD_LEN` in
+/// the header; `examples/c_client.c` asserts the two agree on every build, so
+/// a change to `frame.max_wire_record_len` cannot leave C consumers behind.
+fn maxRecordLenImpl() callconv(.c) usize {
+    return frame.max_wire_record_len;
+}
+
 fn clientIsConnectedImpl(client: ?*anyopaque) callconv(.c) bool {
     const c = asClient(client) orelse return false;
     return ClientHandshake.isConnected(c);
@@ -353,6 +360,7 @@ comptime {
     });
     @export(&clientIsConnectedImpl, .{ .name = "baskingspot_tls_client_is_connected" });
     @export(&clientSelectedAlpnImpl, .{ .name = "baskingspot_tls_client_selected_alpn" });
+    @export(&maxRecordLenImpl, .{ .name = "baskingspot_tls_max_record_len" });
 }
 
 // Tests

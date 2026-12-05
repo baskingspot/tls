@@ -64,9 +64,12 @@ pub fn replayHandshake(records: []const u8, out: []u8) !void {
 }
 
 /// Decode one named base64 section of the OpenSSL replay archive into `out`.
-/// The archive is compiled in, so an unknown name is a compile error.
-pub fn section(comptime name: []const u8, out: []u8) []u8 {
+/// The archive is compiled in, so an unknown name is a compile error. The
+/// length is checked here as well: a bigger capture must fail readably, not
+/// panic in Debug or run off the end under the bench's ReleaseFast.
+pub fn section(comptime name: []const u8, out: []u8) ![]u8 {
     const bytes = fixtures.openssl_replay.b64(name);
+    if (bytes.len > out.len) return error.BufferTooShort;
     @memcpy(out[0..bytes.len], bytes);
     return out[0..bytes.len];
 }

@@ -14,9 +14,9 @@ All notable changes to tls are recorded here. The format follows
   check it and close the connection. `tls-std` reports it as
   `ServerEngine.negotiatedGroup()` and `Info.group`.
 - `KeyPairs.initDeferredWithP384()`: a server-only constructor that defers the
-  P-384 public key like the X25519 and P-256 halves. Offering SecP384r1MLKEM1024
-  no longer costs a P-384 fixed-base multiplication on connections that select
-  another group (#247).
+  P-384 public key like the X25519 and P-256 halves. A server that offers
+  SecP384r1MLKEM1024 now computes the P-384 public key only when a connection
+  selects a group that uses it (#247).
 - `tls.capabilities.HybridPolicy.recommended` and
   `capabilities.recommended_server_groups`: the shipped RFC 10024 policy, one
   hybrid group on a client and every implemented group on a server. Both

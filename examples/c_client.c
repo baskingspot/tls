@@ -16,6 +16,14 @@
 #include <stdint.h>
 
 int main(void) {
+    /* The header's record bound and the engine's must not drift apart: every
+     * output buffer in this program is sized from it. */
+    if (baskingspot_tls_max_record_len() != BASKINGSPOT_TLS_MAX_RECORD_LEN) {
+        fprintf(stderr, "record length disagrees: header %s runtime %zu\n",
+                "BASKINGSPOT_TLS_MAX_RECORD_LEN", baskingspot_tls_max_record_len());
+        return 1;
+    }
+
     /* Query the opaque size/alignment at runtime. */
     size_t sz = baskingspot_tls_client_size();
     size_t al = baskingspot_tls_client_align();

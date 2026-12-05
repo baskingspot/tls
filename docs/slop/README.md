@@ -50,3 +50,6 @@ is written for a reader, or the file moves.
 - [`security/`](security/) — Glasswing recon, hunt findings, full-source
   audit, C ABI design review, and the secret-lifetime audit with its
   captures.
+- [`reviews/`](reviews/) — date-stamped review rounds against a commit or a
+  delta, with the triage that records what was fixed, rejected, and left
+  open.
