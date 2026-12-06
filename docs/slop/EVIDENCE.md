@@ -42,7 +42,8 @@ New evidence:
   `ExpectCertificateVerify` ("Signature verification failed").
 - TLS-Anvil: the pinned v1.5.3 excludes MLDSA44/65/87 from its implemented
   lists; `docs/research/TLS_ANVIL_MLDSA.md` records the jshell check. No
-  Anvil run with ML-DSA is possible, so no Anvil artifact for it exists.
+  Anvil run with ML-DSA was attempted; such a run would have no common
+  signature scheme to negotiate, so no Anvil artifact for it exists.
 - FIPS: `docs/research/PQC_FIPS_PROVIDER.md` records that no validated
   provider with ML-DSA is available here, with the commands.
 
