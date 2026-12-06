@@ -9,25 +9,36 @@ authentication is ML-DSA?
 
 ## Answer
 
-No, with the pinned Anvil and with upstream as of the check.
+No, with the pinned Anvil v1.5.3, because its client never offers an ML-DSA
+signature scheme.
 
-The pinned tool is TLS-Anvil v1.5.3 (`conformance/build.zig.zon`). Its jar and
-its `anvil-core` jar contain no ML-DSA signature scheme: unzipping every
-class and reading the constant pools finds no `ML-DSA`, `MLDSA`, or
-`Dilithium` string, and no 0x0904/0x0905/0x0906 identifier. The upstream
-repository's code search also returns no ML-DSA hits, and the newest release
-(v1.7.1, 2026-11-20) ships no zip asset to test.
+The scheme identifiers do exist in the distribution. `lib/tls-core-7.7.0.jar`
+(TLS-Attacker core, an Anvil dependency) defines `MLDSA44`, `MLDSA65`, and
+`MLDSA87` in `SignatureAndHashAlgorithm`, mapped to 0x0904/0x0905/0x0906.
+What it does not do is expose them as implemented:
 
 ```sh
-unzip -p TLS-Anvil.jar '*.class' | strings | grep -iE 'mldsa|ml-dsa|dilithium'
-unzip -p lib/anvil-core-2.3.4.jar '*.class' | strings | grep -iE 'mldsa|ml-dsa|dilithium'
-gh api "search/code?q=ML-DSA+repo:tls-attacker/TLS-Anvil" --jq .total_count
+jshell --class-path "TLS-Anvil.jar:$(ls lib/*.jar | tr '\n' ':')" <<'J'
+import de.rub.nds.tlsattacker.core.constants.SignatureAndHashAlgorithm;
+System.out.println(SignatureAndHashAlgorithm.getImplemented()
+    .stream().filter(a -> a.name().contains("MLDSA")).count());
+System.out.println(SignatureAndHashAlgorithm
+    .getImplementedTls13SignatureAndHashAlgorithms()
+    .stream().filter(a -> a.name().contains("MLDSA")).count());
+System.out.println(SignatureAndHashAlgorithm.getTls13SignatureAndHashAlgorithms()
+    .stream().filter(a -> a.name().contains("MLDSA")).count());
+J
 ```
 
-An Anvil client that never offers 0x0904-0x0906 cannot select an ML-DSA
-CertificateVerify, so an ML-DSA server credential has no common scheme and
-every handshake fails at scheme selection. Running the catalogue with the
-credential would measure that, not the implementation.
+All three print 0. An Anvil client built from those implemented lists cannot
+put 0x0904-0x0906 in `signature_algorithms`, so an ML-DSA server credential
+has no common scheme and every handshake fails at scheme selection. Running
+the catalogue with the credential measures that, not the implementation.
+
+A repository code search for ML-DSA in `tls-attacker/TLS-Anvil` returns no
+hits, but that search cannot speak for its dependencies, and it is not the
+basis for this answer. Whether a later Anvil release changes its implemented
+lists was not checked.
 
 ## What covers the gap instead
 
@@ -39,5 +50,5 @@ credential would measure that, not the implementation.
   against a C implementation: `s_server` verifying our ML-DSA signature and
   our server verifying `s_client`'s.
 
-If TLS-Anvil adds ML-DSA, the harness already accepts
+If TLS-Anvil adds ML-DSA to its implemented lists, the harness already accepts
 `TLS_CREDENTIAL=mldsa`; only the pytest marker and a run would be needed.

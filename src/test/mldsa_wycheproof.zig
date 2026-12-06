@@ -35,11 +35,15 @@ fn reject(
     return error.TestUnexpectedResult;
 }
 
+const Expect = struct { valid: u32, invalid: u32 };
+
 fn run(
     comptime set: mldsa.ParameterSet,
     comptime name: []const u8,
+    comptime algorithm: []const u8,
     json: []const u8,
     expected_cases: u32,
+    expect: Expect,
 ) !void {
     const parsed = try std.json.parseFromSlice(VectorFile, testing.allocator, json, .{
         .ignore_unknown_fields = true,
@@ -47,10 +51,15 @@ fn run(
     });
     defer parsed.deinit();
 
-    // No escapes, so .alloc_if_needed borrows the hex from `json`.
-    const first_key = parsed.value.testGroups[0].publicKey;
-    try testing.expect(@intFromPtr(first_key.ptr) >= @intFromPtr(json.ptr) and
-        @intFromPtr(first_key.ptr) + first_key.len <= @intFromPtr(json.ptr) + json.len);
+    // The pinned algorithm name guards against a file swap.
+    try testing.expectEqualStrings(algorithm, parsed.value.algorithm);
+    // No escapes, so .alloc_if_needed borrows the hex from `json`; check every
+    // group key, not just the first, so a copying parser would fail.
+    for (parsed.value.testGroups) |group| {
+        try testing.expect(@intFromPtr(group.publicKey.ptr) >= @intFromPtr(json.ptr) and
+            @intFromPtr(group.publicKey.ptr) + group.publicKey.len <=
+                @intFromPtr(json.ptr) + json.len);
+    }
     var case_count: u32 = 0;
     var valid: u32 = 0;
     var context_valid: u32 = 0;
@@ -112,20 +121,42 @@ fn run(
     try testing.expectEqual(valid + context_valid + invalid + invalid_ctx + acceptable, case_count);
     try testing.expectEqual(@as(u32, 2), context_valid);
     try testing.expectEqual(@as(u32, 5), invalid_ctx);
-    try testing.expect(valid > 0);
-    try testing.expect(invalid > 0);
+    try testing.expectEqual(@as(u32, 0), acceptable);
+    try testing.expectEqual(expect.valid, valid);
+    try testing.expectEqual(expect.invalid, invalid);
     try testing.expectEqual(invalid, invalid_encoding + signature_failed);
 }
 
 // FIPS 204 §3.6.2, Algorithm 3 — full Wycheproof v1 ML-DSA verify sets.
 test "Wycheproof ML-DSA-44: 180 verification vectors" {
-    try run(.mldsa44, "mldsa_44_verify_test.json", fixtures.wycheproof_mldsa44_verify, 180);
+    try run(
+        .mldsa44,
+        "mldsa_44_verify_test.json",
+        "ML-DSA-44",
+        fixtures.wycheproof_mldsa44_verify,
+        180,
+        .{ .valid = 75, .invalid = 98 },
+    );
 }
 
 test "Wycheproof ML-DSA-65: 210 verification vectors" {
-    try run(.mldsa65, "mldsa_65_verify_test.json", fixtures.wycheproof_mldsa65_verify, 210);
+    try run(
+        .mldsa65,
+        "mldsa_65_verify_test.json",
+        "ML-DSA-65",
+        fixtures.wycheproof_mldsa65_verify,
+        210,
+        .{ .valid = 77, .invalid = 126 },
+    );
 }
 
 test "Wycheproof ML-DSA-87: 241 verification vectors" {
-    try run(.mldsa87, "mldsa_87_verify_test.json", fixtures.wycheproof_mldsa87_verify, 241);
+    try run(
+        .mldsa87,
+        "mldsa_87_verify_test.json",
+        "ML-DSA-87",
+        fixtures.wycheproof_mldsa87_verify,
+        241,
+        .{ .valid = 69, .invalid = 165 },
+    );
 }

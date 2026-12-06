@@ -42,8 +42,8 @@ pub fn addNativeSteps(b: *Build, opts: struct {
         run_core_tests.addArg(filter);
         test_step.dependOn(&run_core_tests.step);
 
-        // Native runs only the Ed25519 socket interop and in-memory handshake
-        // cases here; the other interop lanes remain libcrypto-only.
+        // Native runs the Ed25519 and ML-DSA socket interop cases here; the
+        // remaining interop lanes stay libcrypto-only.
         const interop_tests = b.addTest(.{
             .root_module = opts.interop_test_mod,
             .test_runner = .{
@@ -53,7 +53,7 @@ pub fn addNativeSteps(b: *Build, opts: struct {
         });
         const run_interop_tests = b.addRunArtifact(interop_tests);
         run_interop_tests.has_side_effects = true;
-        run_interop_tests.addArg("--filter=Ed25519");
+        run_interop_tests.addArg("--filter=Ed25519,ML-DSA");
         test_step.dependOn(&run_interop_tests.step);
     }
 

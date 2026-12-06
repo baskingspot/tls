@@ -46,9 +46,12 @@ nixpkgs or the tls devshell.
 
 An ML-DSA run inside a validated module cannot be produced from this
 environment. Doing it requires a validated provider distribution — a
-Chainguard FIPS image or a module built from the validated OpenSSL release
-with `enable-fips` and verified with `openssl fipsinstall`. That is an
-operator deployment step, not a code change in this repository.
+Chainguard FIPS image or a module built from the validated OpenSSL release —
+and the build, installation, and operational-environment conditions of that
+module's Security Policy. Building with `enable-fips` and passing
+`openssl fipsinstall` establishes a functional FIPS-provider run; it does not
+by itself establish a validated deployment. That is an operator step, not a
+code change in this repository.
 
 The approved-only suite still exercises the algorithm policy: it runs the
 in-memory ML-DSA handshakes with only approved algorithms offered, using the
