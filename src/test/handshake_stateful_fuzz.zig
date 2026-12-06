@@ -43,6 +43,9 @@ const early_skip_limit: u32 = early_payload.len + 1 + tls.aead.tag_len;
 const Scenario = enum {
     noop,
     full,
+    /// Shipped client and server policies: the ClientHello carries the
+    /// X25519MLKEM768 share first and the server answers it (#248).
+    default_pq,
     hrr,
     client_auth,
     early_accept,
@@ -511,6 +514,14 @@ const Oracle = struct {
                 try testing.expect(self.rejections > 0);
             },
             .client_auth => try testing.expect(harness.server.clientCertificateDer() != null),
+            .default_pq => {
+                if (tls.capabilities.supportsHybridGroup(.client, .x25519_mlkem768)) {
+                    try testing.expectEqual(
+                        NamedGroup.x25519_mlkem768,
+                        harness.client.negotiatedGroup().?,
+                    );
+                }
+            },
             .error_retry => try testing.expect(self.rejections > 0),
             .post_handshake => {
                 try testing.expectEqual(Flood.exhausted, self.key_update_flood);
@@ -879,6 +890,8 @@ const Harness = struct {
             .alpn_protocols = if (scenario.offersEarlyData()) &.{ticket_alpn} else &.{},
             .hybrid = if (scenario.needsHrr())
                 .{ .supported_groups = &self.groups, .initial_key_share = null }
+            else if (scenario == .default_pq)
+                .recommended
             else
                 .empty,
             .reassembly = &self.client_reassembly,
@@ -908,7 +921,12 @@ const Harness = struct {
                 .{ .context = &self.lookup, .lookup = TicketLookup.lookup }
             else
                 null,
-            .hybrid_groups = if (scenario.needsHrr()) &self.groups else &.{},
+            .hybrid_groups = if (scenario.needsHrr())
+                &self.groups
+            else if (scenario == .default_pq)
+                tls.capabilities.recommended_server_groups
+            else
+                &.{},
             .early_data_skip_limit = if (scenario == .early_reject)
                 early_skip_limit
             else
@@ -1018,7 +1036,58 @@ fn startClient(harness: *Harness) !void {
     };
     try harness.client_wire.set(hello, .client_hello);
     try harness.client_plaintext.set(hello[frame.header_len..]);
+    if (harness.oracle.scenario == .default_pq)
+        try assertDefaultHybridShape(harness.client_plaintext.slice());
     try harness.oracle.clientStarted(harness.client_plaintext.slice());
+}
+
+/// #248 — the shipped policy's first flight leads both lists with the hybrid
+/// group and carries the 1,216-byte X25519MLKEM768 share. A mutation that
+/// reorders the lists or resizes the share fails here, in the fuzz path.
+fn assertDefaultHybridShape(msg: []const u8) !void {
+    if (!tls.capabilities.supportsHybridGroup(.client, .x25519_mlkem768)) return;
+
+    const groups = findClientExtension(msg, 0x000a) orelse return error.MissingExtension;
+    try testing.expect(groups.len >= 4);
+    const group_list = groups[2..];
+    try testing.expectEqual(
+        @backingInt(NamedGroup.x25519_mlkem768),
+        mem.readInt(u16, group_list[0..2], .big),
+    );
+
+    const shares = findClientExtension(msg, 0x0033) orelse return error.MissingExtension;
+    try testing.expect(shares.len >= 6);
+    const entry = shares[2..];
+    try testing.expectEqual(
+        @backingInt(NamedGroup.x25519_mlkem768),
+        mem.readInt(u16, entry[0..2], .big),
+    );
+    try testing.expectEqual(@as(u16, 1216), mem.readInt(u16, entry[2..4], .big));
+}
+
+/// Walk a ClientHello to one extension body. Test-only: the engine parses with
+/// client_hello, which keeps group order in the wire bytes rather than a set.
+fn findClientExtension(msg: []const u8, wanted: u16) ?[]const u8 {
+    if (msg.len < 4 + 2 + 32 + 1) return null;
+    var i: usize = 4 + 2 + 32;
+    const session_id_len = msg[i];
+    i += 1 + session_id_len;
+    if (i + 2 > msg.len) return null;
+    i += 2 + mem.readInt(u16, msg[i..][0..2], .big);
+    if (i + 1 > msg.len) return null;
+    i += 1 + msg[i];
+    if (i + 2 > msg.len) return null;
+    i += 2;
+    const end = i + mem.readInt(u16, msg[i - 2 ..][0..2], .big);
+    while (i + 4 <= end and i + 4 <= msg.len) {
+        const extension_type = mem.readInt(u16, msg[i..][0..2], .big);
+        const len = mem.readInt(u16, msg[i + 2 ..][0..2], .big);
+        i += 4;
+        if (i + len > msg.len) return null;
+        if (extension_type == wanted) return msg[i..][0..len];
+        i += len;
+    }
+    return null;
 }
 
 fn sendServerFlight(harness: *Harness) !void {
@@ -1730,6 +1799,7 @@ const post_ops = [_]Op{
 const corpus = [_][]const u8{
     makeCorpus(.full, &(handshake_ops ++ [_]Op{ .send_client_close, .deliver_client })),
     makeCorpus(.hrr, &hrr_ops),
+    makeCorpus(.default_pq, &handshake_ops),
     makeCorpus(.client_auth, &handshake_ops),
     makeCorpus(.early_accept, &early_accept_ops),
     makeCorpus(.early_reject, &early_reject_ops),
