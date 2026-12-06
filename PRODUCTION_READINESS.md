@@ -39,7 +39,7 @@ CertificateVerify.
 | X25519 and P-256 key exchange | Proven | Handshake tests and OpenSSL interop |
 | P-384 key exchange | Proven, opt-in | Bidirectional OpenSSL interop on every non-FIPS libcrypto backend. Native adds client-side OpenSSL interop to its primitive differential evidence |
 | RFC 10024 hybrid groups | Proven, default on | `ClientHandshake` shares `x25519_mlkem768` and `ServerConfig` answers both ML-KEM-768 hybrids (the P-384 hybrid is opt-in because it requires a P-384 keypair); an in-memory default-policy handshake reaches application data over the hybrid group. Provider-backed ML-KEM on OpenSSL, AWS-LC, and BoringSSL; OpenSSL interop and the upstream tlsfuzzer matrix. Native ML-KEM-768 adds client-side OpenSSL negotiation and classical fallback to its key-exchange differentials and server-side upstream tlsfuzzer coverage. Both roles report `negotiatedGroup()` once connected, and the server's group survives `extractEstablished()` as `EstablishedSession.negotiatedGroup()`; the C ABI does not expose it. An approved-only build ships no hybrid group, so both defaults resolve to classical there |
-| ML-DSA authentication (#245) | Partial | Chain signatures and CertificateVerify: ML-DSA-44/65/87 AlgorithmIdentifiers parse, map to `mldsa44/65/87`, and verify through `crypto.mldsa` on native, OpenSSL, AWS-LC, and BoringSSL. `signature_algorithms` and `signature_algorithms_cert` advertise the sets the backend can verify. A client completes an in-memory handshake against an OpenSSL-issued ML-DSA-65 root over an ECDSA leaf, and completes a handshake and HTTP exchange against `openssl s_server` holding an ML-DSA-65 leaf key, which exercises the 2,592-byte retained-key capacity. A flipped signature byte returns `CertificateSignatureInvalid` for chains and `SignatureVerificationFailed` for CertificateVerify. Signing with an ML-DSA credential, and interop against a peer that presents an ML-DSA chain, remain unimplemented |
+| ML-DSA authentication (#245) | Partial | Chain signatures, CertificateVerify, and signing: ML-DSA-44/65/87 AlgorithmIdentifiers parse, map to `mldsa44/65/87`, verify through `crypto.mldsa` on native, OpenSSL, AWS-LC, and BoringSSL, and `PrivateKey` signs from a seed-only PKCS#8. `signature_algorithms` and `signature_algorithms_cert` advertise the sets the backend supports. Evidence in both directions: a client completes a handshake against an OpenSSL-issued ML-DSA-65 root over an ECDSA leaf; a client completes a handshake and HTTP exchange against `openssl s_server` holding an ML-DSA-65 leaf key; a server with an ML-DSA-65 credential completes an in-memory handshake and is driven by `openssl s_client`; a required-client-auth handshake verifies an ML-DSA-65 client CertificateVerify. Flipped signature bytes return `CertificateSignatureInvalid` for chains and `SignatureVerificationFailed` for CertificateVerify. Not proven: TLS-Anvil, Wycheproof, or ACVP coverage for ML-DSA, client-auth interop against OpenSSL, and approved-only ML-DSA configuration |
 | KeyUpdate | Proven | Both directions and both roles, with a flood bound |
 | HelloRetryRequest | Proven | Both roles in memory and in TLS-Anvil; forced-HRR OpenSSL interop in both directions runs in CI |
 | External PSK | Proven | In-memory client/server handshakes with no server certificate, application data in both directions, certificate fallback, exact `psk_dhe_ke` encoding, and binder-tamper rejection |
@@ -77,11 +77,11 @@ own routines, and that is stated rather than hidden.
 CertificateVerify and classical certificate-chain signatures verify in-tree:
 ECDSA through `std.crypto`, RSA-PSS and RSA PKCS#1 v1.5 through the module in
 `certificate_parser.zig`, and Ed25519 chain signatures through `std.crypto`.
-ML-DSA chain signatures are the exception (#245): they call
-`crypto.mldsa.verify`, which runs in the linked provider on OpenSSL, AWS-LC,
-and BoringSSL, and in `std.crypto.sign.mldsa` on native. That is the first
-signature verification tls performs inside the module, so #183's "verification
-is in tree" statement now holds for every algorithm except ML-DSA.
+ML-DSA is the exception (#245): verification and signing call `crypto.mldsa`,
+which runs in the linked provider on OpenSSL, AWS-LC, and BoringSSL, and in
+`std.crypto.sign.mldsa` on native. That is the only signature operation tls
+performs inside the module, so #183's "verification is in tree" statement now
+holds for every algorithm except ML-DSA.
 ECDSA P-256/P-384 signing uses `crypto/ecdsa.zig` over `std.crypto` curve
 arithmetic, with RFC 6979 nonces on every backend (#82, #183). Ed25519 signing
 and verification use `std.crypto.sign.Ed25519` on every backend; libcrypto only
@@ -184,9 +184,9 @@ The row is reported on its own.
   all randomness (`entropy.zig` fills ephemeral scalars and Hello randoms from
   the OS, so the module's DRBG is never used), and on OpenSSL the transcript
   hash (`SHA*_Init` bypasses the provider) and EC key construction
-  (`EC_POINT_mul`, `EC_KEY_*`). The one exception is ML-DSA chain verification,
-  which runs inside the provider on the libcrypto backends (#245) and in
-  `std.crypto` on native. A consumer that must use only validated cryptography
+  (`EC_POINT_mul`, `EC_KEY_*`). The one exception is ML-DSA verification and
+  signing, which run inside the provider on the libcrypto backends (#245) and
+  in `std.crypto` on native. A consumer that must use only validated cryptography
   should use a stack whose whole policy is inside the module. What the flag
   does buy is negotiation that an approved-mode peer accepts: AES-GCM suites,
   P-256/P-384 groups, and no X25519.

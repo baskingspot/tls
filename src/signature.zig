@@ -7,6 +7,9 @@ const secureZero = std.crypto.secureZero;
 const Ed25519 = std.crypto.sign.Ed25519;
 
 const backend = @import("crypto");
+const mldsa = @import("crypto").mldsa;
+const CertificateParser = @import("certificate_parser.zig");
+const der = CertificateParser.der;
 const capabilities = @import("capabilities.zig");
 const memx = @import("memx.zig");
 const signature_scheme = @import("signature_scheme.zig");
@@ -124,6 +127,9 @@ const signable_certificate_verify_schemes = [_]SignatureScheme{
     .rsa_pss_rsae_sha384,
     .rsa_pss_rsae_sha512,
     .ed25519,
+    .mldsa44,
+    .mldsa65,
+    .mldsa87,
 };
 
 /// TLS 1.3 CertificateVerify schemes from a peer's signature_algorithms.
@@ -173,9 +179,124 @@ test "OfferedSchemes: captures an explicitly signable but unadvertised scheme" {
     try testing.expect(!offered.contains(.rsa_pss_rsae_sha384));
 }
 
+/// The largest CertificateVerify signature any scheme produces, for callers
+/// that size a signing buffer.
+pub const max_certificate_verify_signature_len =
+    mldsa.ParameterSet.max_signature_len;
+
+/// FIPS 204 private seed as it appears inside a seed-only PKCS#8.
+pub const MldsaKey = struct {
+    set: mldsa.ParameterSet,
+    seed: [mldsa.seed_len]u8,
+};
+
+fn mldsaSetOfScheme(scheme: SignatureScheme) ?mldsa.ParameterSet {
+    return switch (scheme) {
+        .mldsa44 => .mldsa44,
+        .mldsa65 => .mldsa65,
+        .mldsa87 => .mldsa87,
+        else => null,
+    };
+}
+
+fn mldsaSchemeOfSet(set: mldsa.ParameterSet) SignatureScheme {
+    return switch (set) {
+        .mldsa44 => .mldsa44,
+        .mldsa65 => .mldsa65,
+        .mldsa87 => .mldsa87,
+    };
+}
+
+const pkcs8_pem_begin = "-----BEGIN PRIVATE KEY-----";
+const pkcs8_pem_end = "-----END PRIVATE KEY-----";
+const pkcs8_pem_decoder = std.base64.standard.decoderWithIgnore("\t\n\x0b\x0c\r ");
+
+/// Decode a PKCS#8 PEM body into caller storage. Null when the armor or the
+/// base64 does not fit the shape; the caller then falls back to the backend,
+/// which owns its own error taxonomy.
+fn decodePkcs8Pem(pem: []const u8, out: []u8) ?[]const u8 {
+    const begin = mem.find(u8, pem, pkcs8_pem_begin) orelse return null;
+    const body_start = begin + pkcs8_pem_begin.len;
+    const end = mem.find(u8, pem[body_start..], pkcs8_pem_end) orelse return null;
+    const len = pkcs8_pem_decoder.decode(out, pem[body_start..][0..end]) catch return null;
+    return out[0..len];
+}
+
+/// RFC 9881 §2, FIPS 204 §3.2 — return the ML-DSA set when `bytes` is a
+/// PKCS#8 PrivateKeyInfo naming one, else null. Never errors: a non-PKCS#8
+/// input (SEC1, PKCS#1) is simply not ML-DSA and falls through to the backend.
+fn sniffMldsaPkcs8(bytes: []const u8) ?mldsa.ParameterSet {
+    const outer = der.Element.parse(bytes, 0) catch return null;
+    if (outer.identifier.tag != .sequence or outer.slice.end != bytes.len) return null;
+    var pos = outer.slice.start;
+    const version = der.Element.parse(bytes, pos) catch return null;
+    if (version.identifier.tag != .integer) return null;
+    pos = version.slice.end;
+    const alg = der.Element.parse(bytes, pos) catch return null;
+    if (alg.identifier.tag != .sequence) return null;
+    const oid = der.Element.parse(bytes, alg.slice.start) catch return null;
+    if (oid.identifier.tag != .object_identifier) return null;
+    if (oid.slice.end != alg.slice.end) return null;
+    const algorithm = CertificateParser.Algorithm.map.get(
+        bytes[oid.slice.start..oid.slice.end],
+    ) orelse return null;
+    return switch (algorithm) {
+        .ml_dsa_44 => .mldsa44,
+        .ml_dsa_65 => .mldsa65,
+        .ml_dsa_87 => .mldsa87,
+        else => null,
+    };
+}
+
+/// RFC 9881 §2, FIPS 204 §3.2 — parse a seed-only PKCS#8 for `expected`.
+/// Only the seed CHOICE is accepted: an expanded or both-form key is a
+/// different encoding and is refused rather than re-derived.
+fn parseMldsaPkcs8(bytes: []const u8, expected: mldsa.ParameterSet) ExplicitLoadError!MldsaKey {
+    const set = sniffMldsaPkcs8(bytes) orelse return error.InvalidEncoding;
+    if (set != expected) return error.InvalidEncoding;
+    const outer = der.Element.parse(bytes, 0) catch return error.InvalidEncoding;
+    const version = der.Element.parse(bytes, outer.slice.start) catch
+        return error.InvalidEncoding;
+    const alg = der.Element.parse(bytes, version.slice.end) catch
+        return error.InvalidEncoding;
+    const private_key = der.Element.parse(bytes, alg.slice.end) catch
+        return error.InvalidEncoding;
+    if (private_key.identifier.tag != .octetstring or
+        private_key.slice.end != outer.slice.end)
+        return error.InvalidEncoding;
+    const inner = der.Element.parse(bytes, private_key.slice.start) catch
+        return error.InvalidEncoding;
+    if (inner.identifier.class != .context_specific or
+        inner.identifier.pc != .primitive or
+        @backingInt(inner.identifier.tag) != 0 or
+        inner.slice.end - inner.slice.start != mldsa.seed_len or
+        inner.slice.end != private_key.slice.end)
+        return error.InvalidEncoding;
+    var key: MldsaKey = .{ .set = set, .seed = undefined };
+    @memcpy(&key.seed, bytes[inner.slice.start..inner.slice.end]);
+    return key;
+}
+
+/// Derive the public key from a seed with std, which is pure key expansion on
+/// every backend; it is used by `pairsWith`, never to verify a peer.
+fn deriveMldsaPublicKey(key: MldsaKey, out: *[mldsa.ParameterSet.max_public_key_len]u8) []const u8 {
+    return switch (key.set) {
+        inline .mldsa44, .mldsa65, .mldsa87 => |set| blk: {
+            const M = switch (set) {
+                .mldsa44 => std.crypto.sign.mldsa.MLDSA44,
+                .mldsa65 => std.crypto.sign.mldsa.MLDSA65,
+                .mldsa87 => std.crypto.sign.mldsa.MLDSA87,
+            };
+            const bytes = M.newKeyFromSeed(&key.seed).pk.toBytes();
+            @memcpy(out[0..bytes.len], &bytes);
+            break :blk out[0..bytes.len];
+        },
+    };
+}
+
 pub const PrivateKey = struct {
     scheme: SignatureScheme,
-    key: backend.sign.pkey,
+    key: Key,
     /// RFC 6979 nonce strategy (baskingspot/tls#82): `.deterministic`
     /// makes identical ECDSA key and message yield identical signature bytes
     /// for byte-reproducible seeded transcripts on every backend. RSA-PSS
@@ -183,22 +304,44 @@ pub const PrivateKey = struct {
     /// Ed25519 is deterministic PureEdDSA under RFC 8032 in either mode.
     nonce_mode: NonceMode,
 
-    pub fn fromDer(scheme: SignatureScheme, der: []const u8) ExplicitLoadError!PrivateKey {
-        const key = backend.sign.privateKeyFromDer(der) catch |err| {
+    /// ML-DSA lives as a FIPS 204 seed: the provider seam is stateless, and
+    /// the backend cannot name an ML-DSA key through its scheme inference.
+    /// tls owns the PKCS#8 parse; the backend only ever sees the seed.
+    const Key = union(enum) {
+        provider: backend.sign.pkey,
+        mldsa: MldsaKey,
+    };
+
+    pub fn fromDer(scheme: SignatureScheme, der_bytes: []const u8) ExplicitLoadError!PrivateKey {
+        if (mldsaSetOfScheme(scheme)) |set| {
+            if (!mldsa.supportsSign(set)) return error.UnsupportedSignatureScheme;
+            return .{
+                .scheme = scheme,
+                .key = .{ .mldsa = try parseMldsaPkcs8(der_bytes, set) },
+                .nonce_mode = .random,
+            };
+        }
+        const key = backend.sign.privateKeyFromDer(der_bytes) catch |err| {
             if (err == error.UnsupportedSignatureAlgorithm)
                 return error.UnsupportedSignatureScheme;
             return @errorCast(err);
         };
-        return .{ .scheme = scheme, .key = key, .nonce_mode = .random };
+        return .{ .scheme = scheme, .key = .{ .provider = key }, .nonce_mode = .random };
     }
 
     pub fn fromPem(scheme: SignatureScheme, pem: []const u8) ExplicitLoadError!PrivateKey {
+        if (mldsaSetOfScheme(scheme) != null) {
+            var buf: [8192]u8 = undefined;
+            const der_bytes = decodePkcs8Pem(pem, &buf) orelse
+                return error.InvalidEncoding;
+            return fromDer(scheme, der_bytes);
+        }
         const key = backend.sign.privateKeyFromPem(pem) catch |err| {
             if (err == error.UnsupportedSignatureAlgorithm)
                 return error.UnsupportedSignatureScheme;
             return @errorCast(err);
         };
-        return .{ .scheme = scheme, .key = key, .nonce_mode = .random };
+        return .{ .scheme = scheme, .key = .{ .provider = key }, .nonce_mode = .random };
     }
 
     /// RFC 8446 §4.2.3 — infer the CertificateVerify scheme from the loaded
@@ -209,6 +352,19 @@ pub const PrivateKey = struct {
     /// here with `error.UnsupportedKeyScheme`, at load time instead of at the
     /// first handshake signature.
     pub fn fromPemAuto(pem: []const u8) LoadError!PrivateKey {
+        var buf: [8192]u8 = undefined;
+        if (decodePkcs8Pem(pem, &buf)) |der_bytes| {
+            if (sniffMldsaPkcs8(der_bytes)) |set| {
+                if (!mldsa.supportsSign(set)) return error.UnsupportedKeyScheme;
+                const key = parseMldsaPkcs8(der_bytes, set) catch
+                    return error.InvalidEncoding;
+                return .{
+                    .scheme = mldsaSchemeOfSet(set),
+                    .key = .{ .mldsa = key },
+                    .nonce_mode = .random,
+                };
+            }
+        }
         var key = backend.sign.privateKeyFromPem(pem) catch |err| {
             if (err == error.UnsupportedSignatureAlgorithm)
                 return error.UnsupportedSignatureScheme;
@@ -220,13 +376,23 @@ pub const PrivateKey = struct {
         const scheme = fromProvider(try backend.sign.keyScheme(key));
         if (!capabilities.supportsCertificateVerifyScheme(scheme))
             return error.UnsupportedKeyScheme;
-        return .{ .scheme = scheme, .key = key, .nonce_mode = .random };
+        return .{ .scheme = scheme, .key = .{ .provider = key }, .nonce_mode = .random };
     }
 
     /// RFC 8446 §4.2.3 — DER counterpart to `fromPemAuto`. The backend owns
     /// PKCS#8/SEC1 parsing; this layer owns scheme inference and policy.
-    pub fn fromDerAuto(der: []const u8) LoadError!PrivateKey {
-        var key = backend.sign.privateKeyFromDer(der) catch |err| {
+    pub fn fromDerAuto(der_bytes: []const u8) LoadError!PrivateKey {
+        if (sniffMldsaPkcs8(der_bytes)) |set| {
+            if (!mldsa.supportsSign(set)) return error.UnsupportedKeyScheme;
+            const mldsa_key = parseMldsaPkcs8(der_bytes, set) catch
+                return error.InvalidEncoding;
+            return .{
+                .scheme = mldsaSchemeOfSet(set),
+                .key = .{ .mldsa = mldsa_key },
+                .nonce_mode = .random,
+            };
+        }
+        var key = backend.sign.privateKeyFromDer(der_bytes) catch |err| {
             if (err == error.UnsupportedSignatureAlgorithm)
                 return error.UnsupportedSignatureScheme;
             return @errorCast(err);
@@ -235,7 +401,7 @@ pub const PrivateKey = struct {
         const scheme = fromProvider(try backend.sign.keyScheme(key));
         if (!capabilities.supportsCertificateVerifyScheme(scheme))
             return error.UnsupportedKeyScheme;
-        return .{ .scheme = scheme, .key = key, .nonce_mode = .random };
+        return .{ .scheme = scheme, .key = .{ .provider = key }, .nonce_mode = .random };
     }
 
     /// RFC 8410 §7 — wrap a 32-byte Ed25519 seed in its PKCS#8 PrivateKeyInfo
@@ -245,9 +411,9 @@ pub const PrivateKey = struct {
             0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
             0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
         };
-        var der: [prefix.len + Ed25519.KeyPair.seed_length]u8 = prefix ++ seed.*;
-        defer secureZero(u8, &der);
-        return fromDerAuto(&der);
+        var encoded: [prefix.len + Ed25519.KeyPair.seed_length]u8 = prefix ++ seed.*;
+        defer secureZero(u8, &encoded);
+        return fromDerAuto(&encoded);
     }
 
     pub fn fromP256Scalar(scalar: *const [32]u8) ScalarKeyError!PrivateKey {
@@ -258,14 +424,17 @@ pub const PrivateKey = struct {
         };
         return .{
             .scheme = .ecdsa_secp256r1_sha256,
-            .key = key,
+            .key = .{ .provider = key },
             .nonce_mode = .random,
         };
     }
 
     pub fn deinit(self: *PrivateKey) void {
-        // Native wipes its inline key pair; libcrypto releases its provider key.
-        backend.sign.freeKey(&self.key);
+        switch (self.key) {
+            // Native wipes its inline key pair; libcrypto releases its provider key.
+            .provider => |*key| backend.sign.freeKey(key),
+            .mldsa => |*key| secureZero(u8, &key.seed),
+        }
         self.* = undefined;
     }
 
@@ -279,10 +448,21 @@ pub const PrivateKey = struct {
     }
 
     pub fn sign(self: *const PrivateKey, msg: []const u8, out: []u8) SignError![]const u8 {
+        switch (self.key) {
+            .mldsa => |key| {
+                if (self.scheme != mldsaSchemeOfSet(key.set))
+                    return error.UnsupportedSignatureScheme;
+                return mldsa.sign(key.set, &key.seed, msg, out) catch |err| switch (err) {
+                    error.BufferTooShort => error.BufferTooShort,
+                    error.LibcryptoFailed => error.LibcryptoFailed,
+                };
+            },
+            .provider => {},
+        }
         if (self.scheme == .ed25519) return signEd25519(self, msg, out);
         const scheme = try toProvider(self.scheme);
         return backend.sign.sign(
-            self.key,
+            self.key.provider,
             scheme,
             msg,
             out,
@@ -309,8 +489,21 @@ pub const PrivateKey = struct {
     /// `PrivateKey` must outlive every `Signer` it handed out — swap
     /// credentials only when no in-flight handshake holds the old signer.
     pub fn pairsWith(self: *const PrivateKey, leaf_cert_der: []const u8) PairError!void {
+        switch (self.key) {
+            .mldsa => |key| {
+                const parsed = CertificateParser.parse(.{
+                    .buffer = leaf_cert_der,
+                    .index = 0,
+                }) catch return error.InvalidCertificate;
+                var storage: [mldsa.ParameterSet.max_public_key_len]u8 = undefined;
+                const derived = deriveMldsaPublicKey(key, &storage);
+                if (!mem.eql(u8, derived, parsed.pubKey())) return error.CertificateKeyMismatch;
+                return;
+            },
+            .provider => {},
+        }
         const paired = backend.sign.privateKeyPairsWithCertificate(
-            self.key,
+            self.key.provider,
             leaf_cert_der,
         ) catch |err| return switch (err) {
             error.InvalidEncoding => error.InvalidCertificate,
@@ -339,7 +532,7 @@ fn signEd25519(
     out: []u8,
 ) SignError![]const u8 {
     if (comptime backend.active == .native) {
-        return switch (self.key) {
+        return switch (self.key.provider) {
             .ed25519_private => |*key_pair| signEd25519KeyPair(key_pair, msg, out),
             else => error.LibcryptoFailed,
         };
@@ -351,7 +544,7 @@ fn signEd25519(
         var seed: [Ed25519.KeyPair.seed_length]u8 = undefined;
         defer secureZero(u8, &seed);
         var seed_len: usize = seed.len;
-        if (EVP_PKEY_get_raw_private_key(self.key, &seed, &seed_len) != 1)
+        if (EVP_PKEY_get_raw_private_key(self.key.provider, &seed, &seed_len) != 1)
             return error.LibcryptoFailed;
         if (seed_len != seed.len) return error.LibcryptoFailed;
         var key_pair = Ed25519.KeyPair.generateDeterministic(seed) catch
@@ -370,6 +563,71 @@ fn signEd25519KeyPair(
     const signature = key_pair.sign(msg, null) catch return error.LibcryptoFailed;
     out[0..Ed25519.Signature.encoded_length].* = signature.toBytes();
     return out[0..Ed25519.Signature.encoded_length];
+}
+
+// Fixture imports stay in functions so the published tarball never needs the
+// fixtures module (#66).
+fn fixtureMldsaLeafKeyPem() []const u8 {
+    // ziglint-ignore: Z028
+    return @import("fixtures").mldsa65_leaf_key_pem;
+}
+fn fixtureMldsaLeafDer() []const u8 {
+    // ziglint-ignore: Z028
+    return &@import("fixtures").mldsa65_leaf_mldsa_der;
+}
+fn fixtureMldsa87RootDer() []const u8 {
+    // ziglint-ignore: Z028
+    return &@import("fixtures").mldsa87_root_der;
+}
+
+// RFC 9881 §2, draft-ietf-tls-mldsa-06 §3.2 — an ML-DSA PKCS#8 carries the
+// FIPS 204 seed; tls parses it and signs through the stateless provider seam.
+// The produced signature verifies against the leaf's public key, and
+// pairsWith derives the same key.
+test "PrivateKey.fromPemAuto: ML-DSA-65 seed signs and pairs with its leaf" {
+    var key: PrivateKey = try .fromPemAuto(fixtureMldsaLeafKeyPem());
+    defer key.deinit();
+    try testing.expectEqual(SignatureScheme.mldsa65, key.scheme);
+
+    try key.pairsWith(fixtureMldsaLeafDer());
+    try testing.expectError(
+        error.CertificateKeyMismatch,
+        key.pairsWith(fixtureMldsa87RootDer()),
+    );
+
+    var out: [max_certificate_verify_signature_len]u8 = undefined;
+    const message = "baskingspot/tls ML-DSA signing unit test";
+    const sig = try key.sign(message, &out);
+    try testing.expectEqual(@as(usize, 3309), sig.len);
+
+    const leaf = try CertificateParser.parse(.{
+        .buffer = fixtureMldsaLeafDer(),
+        .index = 0,
+    });
+    try mldsa.verify(.mldsa65, leaf.pubKey(), message, sig);
+
+    var tampered: [max_certificate_verify_signature_len]u8 = undefined;
+    @memcpy(tampered[0..sig.len], sig);
+    tampered[0] ^= 1;
+    try testing.expectError(
+        error.SignatureVerificationFailed,
+        mldsa.verify(.mldsa65, leaf.pubKey(), message, tampered[0..sig.len]),
+    );
+
+    // The signed length is exact: one byte short is refused before signing.
+    var short: [3308]u8 = undefined;
+    try testing.expectError(error.BufferTooShort, key.sign(message, &short));
+}
+
+// RFC 9881 §2 — the explicit loader pins the set and rejects a PKCS#8 whose
+// OID names a different one.
+test "PrivateKey.fromPem: ML-DSA set pin rejects another set" {
+    try testing.expectError(
+        error.InvalidEncoding,
+        PrivateKey.fromPem(.mldsa44, fixtureMldsaLeafKeyPem()),
+    );
+    var key: PrivateKey = try .fromPem(.mldsa65, fixtureMldsaLeafKeyPem());
+    key.deinit();
 }
 
 // RFC 8446 §4.2.3 — RSA-PSS CertificateVerify uses the scheme hash for both
@@ -454,7 +712,7 @@ test "PrivateKey.sign: deterministic ECDSA P-384 matches the RFC 6979 A.2.6 vect
     // consumes, so the fixture needs no new key-loading surface.
     var key: PrivateKey = .{
         .scheme = .ecdsa_secp384r1_sha384,
-        .key = try backend.p384.privateKeyFromSecret(&scalar),
+        .key = .{ .provider = try backend.p384.privateKeyFromSecret(&scalar) },
         .nonce_mode = .random,
     };
     defer key.deinit();

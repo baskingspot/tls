@@ -657,6 +657,50 @@ test "handleRecord: ML-DSA-65 root authenticates an ECDSA server leaf" {
     try testing.expect(client.isConnected());
 }
 
+// RFC 9881 §2, draft-ietf-tls-mldsa-06 §3.2 — a server whose leaf key is
+// ML-DSA-65 signs CertificateVerify through the provider seam, and the client
+// verifies the chain and that signature. The 1,952-byte leaf key and the
+// 3,309-byte signature exercise the grown retention and signing buffers.
+test "handleRecord: ML-DSA-65 server credential completes the handshake" {
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = "localhost",
+        .now_sec = 1_800_000_000,
+        .insecure_no_chain_anchor = true,
+        .random = .zero,
+    });
+    defer client.deinit();
+    var signer: signature.PrivateKey = try .fromPem(
+        .mldsa65,
+        fixtures.mldsa65_leaf_key_pem,
+    );
+    defer signer.deinit();
+    try signer.pairsWith(&fixtures.mldsa65_leaf_mldsa_der);
+    var server: tls.ServerHandshake = .init(.{
+        .credentials = .{ .single = try .init(
+            .init(&.{ &fixtures.mldsa65_leaf_mldsa_der, &fixtures.mldsa65_root_der }),
+            signer.signer(),
+        ) },
+    }, .{
+        .keypairs = try .init(.generate()),
+        .random = .zero,
+    });
+    defer server.deinit();
+
+    var client_out: [4096]u8 = undefined;
+    var server_out: [32768]u8 = undefined;
+    const hello = try client.start(&client_out);
+    client.completeWrite();
+    const sh = try server.acceptClientHello(hello, &server_out);
+    try client.processServerHello(sh[frame.header_len..]);
+    const flight = (try server.sendServerFlight(&server_out)).?;
+    var in: [32768]u8 = undefined;
+    @memcpy(in[0..flight.len], flight);
+    const event = try client.handleRecord(in[0..flight.len], &client_out);
+    try testing.expect(event == .write);
+    try testing.expect(client.isConnected());
+}
+
 // RFC 8446 §4.4.4, §5.2 — a record that verifies the server Finished but cannot
 // emit the client Finished leaves every protocol and record-key input unchanged.
 test "handleRecord: client Finished failure rolls back the whole server flight" {

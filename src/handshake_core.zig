@@ -1433,7 +1433,7 @@ pub const Client = struct {
         var input: [context_len + 48]u8 = undefined;
         input[0..context_len].* = certificate.client_certificate_verify_context.*;
         @memcpy(input[context_len..][0..transcript.len], transcript.slice());
-        var signature_buffer: [512]u8 = undefined;
+        var signature_buffer: [signature.max_certificate_verify_signature_len]u8 = undefined;
         const sig = try creds.signer.sign(
             creds.signer.context,
             input[0 .. context_len + transcript.len],
@@ -3467,7 +3467,7 @@ pub const Server = struct {
         var input: [context_len + 48]u8 = undefined;
         input[0..context_len].* = certificate.server_certificate_verify_context.*;
         @memcpy(input[context_len..][0..transcript.len], transcript.slice());
-        var signature_buffer: [512]u8 = undefined;
+        var signature_buffer: [signature.max_certificate_verify_signature_len]u8 = undefined;
         const sig = try signer.sign(
             signer.context,
             input[0 .. context_len + transcript.len],

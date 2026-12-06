@@ -9,13 +9,17 @@ All notable changes to tls are recorded here. The format follows
 
 - ML-DSA authentication (#245): `SignatureScheme.mldsa44/65/87`
   (0x0904/0x0905/0x0906) and the `id-ML-DSA-44/65/87` certificate
-  AlgorithmIdentifiers (2.16.840.1.101.3.4.3.17/18/19) parse, and both chain
-  signatures and CertificateVerify verify through `crypto.mldsa` on native,
-  OpenSSL, AWS-LC, and BoringSSL. `signature_algorithms` and
-  `signature_algorithms_cert` now include the sets the selected backend can
-  verify. The retained leaf-key capacity grows from 1,024 to 2,592 bytes for
-  ML-DSA-87 keys, which adds 1,568 bytes to the client and server handshake
-  state. Signing with an ML-DSA credential is not included.
+  AlgorithmIdentifiers (2.16.840.1.101.3.4.3.17/18/19) parse, chain
+  signatures and CertificateVerify verify, and `PrivateKey` signs with an
+  ML-DSA credential through `crypto.mldsa` on native, OpenSSL, AWS-LC, and
+  BoringSSL. ML-DSA private keys load from a seed-only PKCS#8
+  (`-provparam ml-dsa.output_formats=seed-only`); an expanded or both-form key
+  is refused. `signature_algorithms` and `signature_algorithms_cert` include
+  the sets the selected backend supports. The retained leaf-key capacity grows
+  from 1,024 to 2,592 bytes and the CertificateVerify signing buffer from 512
+  to 4,627 bytes, so a server with an ML-DSA certificate needs a flight buffer
+  large enough for the 4,627-byte signature and, for client auth, a leaf
+  storage large enough for the certificate.
 - `ClientHandshake.negotiatedGroup()`, `ServerHandshake.negotiatedGroup()`,
   and `EstablishedSession.negotiatedGroup()`: the key-exchange group the
   connection settled on. Both roles can read it while connected and after

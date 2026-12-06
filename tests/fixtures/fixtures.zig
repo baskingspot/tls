@@ -59,6 +59,9 @@ pub const mldsa65_cv_sig = decodeSection("mldsa65_cv_sig");
 /// Test-only PEM private key for `mldsa65_leaf_mldsa_der`. The key protects
 /// nothing; it exists so the OpenSSL interop test can run an ML-DSA server.
 pub const mldsa65_leaf_key_pem: []const u8 = rawSection("mldsa65_leaf_key_pem");
+/// Self-signed ML-DSA-65 client certificate (EKU clientAuth) using the same
+/// test key, for the required-client-auth path (#245).
+pub const mldsa65_client_der = decodeSection("mldsa65_client_der");
 /// RSA-2048 certificate signed with RSASSA-PSS (SHA-256, MGF1-SHA-256, salt 32)
 /// paired with `rsa_pss_key_pem` (#209).
 pub const rsa_pss_signed_cert_der = decodeSection("rsa_pss_signed_cert_der");

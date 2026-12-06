@@ -395,6 +395,18 @@ test "OpenSSL s_client interoperates with tls Ed25519 server" {
     try runServerCredentialSuiteAgainst(arena, server_suites[0], &.{"openssl"}, .ed25519);
 }
 
+// draft-ietf-tls-mldsa-06 §3.2 and RFC 9881 §2 — OpenSSL accepts the tls
+// server's ML-DSA-65 leaf and CertificateVerify signature. Completing the
+// handshake is the evidence: the client verifies CertificateVerify against
+// the leaf key to finish.
+test "OpenSSL s_client interoperates with tls ML-DSA-65 server" {
+    if (tls.capabilities.approved_only) return error.SkipZigTest;
+    var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+    try runServerCredentialSuiteAgainst(arena, server_suites[0], &.{"openssl"}, .mldsa65);
+}
+
 // RFC 8446 §4.6.1, §4.2.11 — OpenSSL stores a tls-issued ticket on the first
 // connection and offers it on the second; the tls server selects the PSK.
 test "OpenSSL s_client resumes with tls server-issued ticket" {
@@ -1369,7 +1381,7 @@ fn clientEarlyDataInterop(
     return error.NoHttpResponse;
 }
 
-const ServerCredential = enum { ecdsa_p256, ed25519 };
+const ServerCredential = enum { ecdsa_p256, ed25519, mldsa65 };
 
 const ServerArgs = struct {
     suite: tls.CipherSuite,
@@ -1747,11 +1759,13 @@ fn serve(
     var signer = switch (credential) {
         .ecdsa_p256 => try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]),
         .ed25519 => try tls.signature.PrivateKey.fromPemAuto(fixtures.ed25519_key_pem),
+        .mldsa65 => try tls.signature.PrivateKey.fromPem(.mldsa65, fixtures.mldsa65_leaf_key_pem),
     };
     defer signer.deinit();
     const certificate_der = switch (credential) {
         .ecdsa_p256 => server_cert_der,
         .ed25519 => &fixtures.ed25519_cert_der,
+        .mldsa65 => &fixtures.mldsa65_leaf_mldsa_der,
     };
     var server_config: tls.ServerHandshake.ServerConfig = .{
         .supported_suites = &supported,
@@ -1779,7 +1793,7 @@ fn serve(
     }
     var storage: tls.RecordBuffer.Storage = .empty;
     var rb: tls.RecordBuffer = .init(&storage.buffer);
-    var out: [4096]u8 = undefined;
+    var out: [32768]u8 = undefined;
     serveRecords(&hs, stream, ticket_state, ticket_phase, &rb, &out) catch |err| {
         sendBestEffortAlert(&hs, stream, err, &out);
         return err;
@@ -1795,7 +1809,7 @@ fn serveRecords(
     ticket_state: ?*ServerTicketState,
     ticket_phase: ServerTicketPhase,
     rb: *tls.RecordBuffer,
-    out: *[4096]u8,
+    out: *[32768]u8,
 ) !void {
     while (!hs.isConnected()) {
         const n = try tls.io.fill(testing.io, stream, rb);
@@ -1966,7 +1980,7 @@ fn serveClientAuth(stream: Stream) !void {
 
     var storage: tls.RecordBuffer.Storage = .empty;
     var rb: tls.RecordBuffer = .init(&storage.buffer);
-    var out: [4096]u8 = undefined;
+    var out: [32768]u8 = undefined;
     clientAuthRecords(&hs, stream, &rb, &out) catch |err| {
         sendBestEffortAlert(&hs, stream, err, &out);
         return err;
@@ -1978,7 +1992,7 @@ fn clientAuthRecords(
     hs: *tls.ServerHandshake,
     stream: Stream,
     rb: *tls.RecordBuffer,
-    out: *[4096]u8,
+    out: *[32768]u8,
 ) !void {
     while (!hs.isConnected()) {
         const n = try tls.io.fill(testing.io, stream, rb);

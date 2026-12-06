@@ -3677,6 +3677,81 @@ test "processClientFinished: required client auth rejects empty Certificate" {
     );
 }
 
+// draft-ietf-tls-mldsa-06 §3.2 — required client auth with an ML-DSA-65
+// client credential: the client signs CertificateVerify through the provider
+// seam, the server verifies it against the 1,952-byte leaf key, and the
+// server retains a 5,563-byte leaf DER in caller-provided storage.
+test "processClientFinished: required client auth verifies ML-DSA-65 client CV" {
+    const client_keypair: x25519.KeyPair = .generate();
+    const server_keypair: x25519.KeyPair = .generate();
+
+    // ziglint-ignore: Z007 -- Fixture imports stay test-local for published packages (#66).
+    const fixtures = @import("fixtures");
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(client_keypair),
+        .host_name = "ztls.server.test",
+        .now_sec = 1_800_000_000,
+        .random = .zero,
+    });
+    defer client.deinit();
+    client.policy.insecure_no_chain_anchor = true;
+    var client_signer = try signature.PrivateKey.fromPem(
+        .mldsa65,
+        fixtures.mldsa65_leaf_key_pem,
+    );
+    defer client_signer.deinit();
+    try client_signer.pairsWith(&fixtures.mldsa65_client_der);
+    client.core.credentials = try .init(
+        .init(&.{&fixtures.mldsa65_client_der}),
+        client_signer.signer(),
+    );
+    var client_out: [32768]u8 = undefined;
+    const ch_record = try client.start(&client_out);
+    client.completeWrite();
+
+    var client_cert_storage: [8192]u8 = undefined;
+    var server: ServerHandshake = .init(
+        .{
+            .client_auth = .required,
+            .insecure_no_client_chain_anchor = true,
+        },
+        .{
+            .keypairs = try .init(server_keypair),
+            .random = .zero,
+            .client_cert_buffer = &client_cert_storage,
+        },
+    );
+    defer server.deinit();
+    var server_out: [32768]u8 = undefined;
+    const sh_record = try server.acceptClientHello(ch_record, &server_out);
+    try client.processServerHello(sh_record[frame.header_len..]);
+
+    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    defer signer.deinit();
+    var plaintext: [32768]u8 = undefined;
+    const flight_record = try sendAuthenticatedScenario(
+        &server,
+        &.{serverEcdsaCertDer()},
+        signer.signer(),
+        &plaintext,
+        &server_out,
+    );
+    const client_event = try client.handleRecord(server_out[0..flight_record.len], &client_out);
+    const client_finished_record = switch (client_event) {
+        .write => |w| w,
+        else => return error.UnexpectedEvent,
+    };
+    client.completeWrite();
+
+    try server.processClientFinished(client_out[0..client_finished_record.len]);
+    try testing.expectEqual(.connected, server.state());
+    try testing.expectEqualSlices(
+        u8,
+        &fixtures.mldsa65_client_der,
+        server.clientCertificateDer().?,
+    );
+}
+
 // RFC 8446 §4.4.2, §4.4.3, §4.4.4 — required client auth with real client
 // credentials: the client sends Certificate (chain) + CertificateVerify, the
 // server verifies the CertificateVerify against the client leaf public key and
