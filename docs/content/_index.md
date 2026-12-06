@@ -64,8 +64,9 @@ choose:
 The default `native` backend uses `std.crypto` and in-tree primitives. It needs
 no libcrypto headers, library, or `pkg-config`. Native verifies RSA PKCS#1 v1.5
 certificate-chain signatures and RSA-PSS CertificateVerify with
-SHA-256/384/512. It loads unencrypted P-256/P-384 PKCS#8 and SEC1 keys from PEM
-and DER, plus Ed25519 seeds from PKCS#8.
+SHA-256/384/512, and signs and verifies ML-DSA-44/65/87. It loads unencrypted
+P-256/P-384 PKCS#8 and SEC1 keys from PEM and DER, plus Ed25519 and ML-DSA
+seeds from PKCS#8.
 
 For a production build, set `.crypto = .openssl` or `.crypto = .@"aws-lc"` in
 `b.dependency`. The corresponding root build flags are `-Dcrypto=openssl` and
