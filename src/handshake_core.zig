@@ -163,8 +163,18 @@ const CipherSuite = @import("cipher_suite.zig").CipherSuite;
 const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
 
 /// Largest leaf public key the core retains between Certificate and
-/// CertificateVerify (RSA-4096 is the practical ceiling).
-const crypto_max_pub_key = 1024;
+/// CertificateVerify. ML-DSA-87 encodes 2592 bytes, the largest key TLS 1.3
+/// authenticates with; RSA-4096 (512) and P-521 (134) fit below it.
+const crypto_max_pub_key = 2592;
+
+/// Copy a leaf public key into phase storage, refusing a key above the
+/// retention capacity. No conforming peer can present one today, so the
+/// refusal is the backstop for a mis-sized parser or a future algorithm.
+fn retainPubKey(storage: *[crypto_max_pub_key]u8, key: []const u8) Error!u16 {
+    if (key.len > crypto_max_pub_key) return error.CertificateKeyTooLarge;
+    @memcpy(storage[0..key.len], key);
+    return @intCast(key.len);
+}
 
 /// One maximum-size TLSCiphertext payload is the default decline-skip budget.
 /// The record adapter supplies payload lengths; the core never reads headers.
@@ -938,9 +948,8 @@ pub const Client = struct {
                 &effective_schemes,
             );
         const leaf = try certificate.parse(msg, effective_policy);
-        if (leaf.len > crypto_max_pub_key) return error.CertificateKeyTooLarge;
-        var retained: LeafPublicKey = .{ .bytes = undefined, .len = @intCast(leaf.len) };
-        @memcpy(retained.bytes[0..leaf.len], leaf);
+        var retained: LeafPublicKey = .{ .bytes = undefined, .len = 0 };
+        retained.len = try retainPubKey(&retained.bytes, leaf);
         self.suite.update(msg);
         self.phase = .{ .wait_certificate_verify = .{
             .flight = flight.*,
@@ -1881,6 +1890,25 @@ fn serverShareForTest(kp: KeyPairs) server_hello.KeyShare {
     if (comptime root.capabilities.supportsGroup(.client, .x25519))
         return .{ .x25519 = kp.x25519.public_key };
     return .{ .secp256r1 = kp.p256.public_key };
+}
+
+// #245 — the retained-key backstop: the capacity itself is accepted and one
+// byte more is refused, so a future key that outgrows the buffer fails at the
+// copy instead of truncating.
+test "retainPubKey: accepts the capacity and refuses one byte more" {
+    var storage: [crypto_max_pub_key]u8 = undefined;
+    const at_capacity: [crypto_max_pub_key]u8 = @splat(0x5a);
+    try testing.expectEqual(
+        @as(u16, crypto_max_pub_key),
+        try retainPubKey(&storage, &at_capacity),
+    );
+    try testing.expectEqualSlices(u8, &at_capacity, &storage);
+
+    const over_capacity: [crypto_max_pub_key + 1]u8 = @splat(0);
+    try testing.expectError(
+        error.CertificateKeyTooLarge,
+        retainPubKey(&storage, &over_capacity),
+    );
 }
 
 test "core client: RFC 8448 §3 plaintext half" {
@@ -3551,15 +3579,11 @@ pub const Server = struct {
                     &.{},
                     self.client_auth.verification,
                 );
-                if (verified.pub_key.len > crypto_max_pub_key) return error.CertificateKeyTooLarge;
                 if (self.client_auth.certificate_storage.buffer.len != 0 and
                     verified.leaf_der.len > self.client_auth.certificate_storage.buffer.len)
                     return error.ClientCertificateTooLarge;
-                var leaf: LeafPublicKey = .{
-                    .bytes = undefined,
-                    .len = @intCast(verified.pub_key.len),
-                };
-                @memcpy(leaf.bytes[0..verified.pub_key.len], verified.pub_key);
+                var leaf: LeafPublicKey = .{ .bytes = undefined, .len = 0 };
+                leaf.len = try retainPubKey(&leaf.bytes, verified.pub_key);
                 if (self.client_auth.certificate_storage.buffer.len != 0)
                     self.client_auth.certificate_storage.retainFrom(
                         verified.leaf_der,

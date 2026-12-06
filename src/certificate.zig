@@ -23,6 +23,7 @@ pub const Policy = certificate_policy.Policy;
 pub const PolicyError = certificate_policy.PolicyError;
 const Certificate = @import("certificate_parser.zig");
 const ecdsa = @import("crypto").ecdsa;
+const mldsa = @import("crypto").mldsa;
 const extension_type = @import("extension_type.zig");
 const ExtensionType = extension_type.ExtensionType;
 const handshake = @import("handshake.zig");
@@ -583,7 +584,33 @@ fn verifySignedContent(
         .rsa_pss_rsae_sha384 => verifyRsaPss(Sha384, pub_key, signed_content, sig),
         .rsa_pss_rsae_sha512 => verifyRsaPss(Sha512, pub_key, signed_content, sig),
         .ed25519 => verifyEd25519(pub_key, signed_content, sig),
+        // draft-ietf-tls-mldsa-06 §3.2 — pure ML-DSA over the RFC 8446 §4.4.3
+        // content, empty FIPS 204 context.
+        .mldsa44 => verifyMlDsa(.mldsa44, pub_key, signed_content, sig),
+        .mldsa65 => verifyMlDsa(.mldsa65, pub_key, signed_content, sig),
+        .mldsa87 => verifyMlDsa(.mldsa87, pub_key, signed_content, sig),
         else => error.UnsupportedSignatureScheme,
+    };
+}
+
+/// draft-ietf-tls-mldsa-06 §3.2 — the scheme fixes the parameter set, and the
+/// key and signature lengths must be one FIPS 204 encoding. Verification runs
+/// in the linked provider on libcrypto backends and in `std.crypto` on native.
+fn verifyMlDsa(
+    comptime parameter_set: mldsa.ParameterSet,
+    pub_key: []const u8,
+    signed_content: []const u8,
+    sig: []const u8,
+) VerifyError!void {
+    return mldsa.verify(
+        parameter_set,
+        pub_key,
+        signed_content,
+        sig,
+    ) catch |err| switch (err) {
+        error.InvalidEncoding => error.InvalidEncoding,
+        error.SignatureVerificationFailed => error.SignatureVerificationFailed,
+        error.LibcryptoFailed => error.LibcryptoFailed,
     };
 }
 
@@ -697,6 +724,9 @@ pub const VerifyError = error{
     SignatureVerificationFailed,
     UnexpectedEof,
     UnsupportedSignatureScheme,
+    /// The provider failed inside an ML-DSA verification call. The handshake
+    /// reports this as `internal_error`, not as a verdict on the peer.
+    LibcryptoFailed,
 };
 
 /// Handshake endpoint that sent the CertificateVerify message. The role picks
@@ -798,6 +828,18 @@ fn fixtureCvSig() []const u8 {
 fn fixtureRsaPssCertDer() []const u8 {
     // ziglint-ignore: Z028
     return &@import("fixtures").rsa_pss_cert_der;
+}
+fn fixtureMldsaLeafDer() []const u8 {
+    // ziglint-ignore: Z028
+    return &@import("fixtures").mldsa65_leaf_mldsa_der;
+}
+fn fixtureMldsaCvSig() []const u8 {
+    // ziglint-ignore: Z028
+    return &@import("fixtures").mldsa65_cv_sig;
+}
+fn fixtureMldsaCvHash() []const u8 {
+    // ziglint-ignore: Z028
+    return &@import("fixtures").mldsa65_cv_transcript_hash;
 }
 fn fixtureRsaPssCvSig() []const u8 {
     // ziglint-ignore: Z028
@@ -2742,6 +2784,48 @@ fn buildEd25519CvMsg(
 
 // RFC 8446 §4.4.3 and RFC 8032 §5.1.7 — both role contexts accept their own
 // valid Ed25519 CertificateVerify signatures.
+// draft-ietf-tls-mldsa-06 §3.2 — CertificateVerify is pure ML-DSA over the
+// RFC 8446 §4.4.3 content with the empty FIPS 204 context. The message names
+// the set, and the peer's key must be the same set.
+test "verifyCertificateVerify: ML-DSA-65 accepts a provider signature" {
+    const pub_key = blk: {
+        const parsed = try (Certificate{
+            .buffer = fixtureMldsaLeafDer(),
+            .index = 0,
+        }).parse();
+        break :blk parsed.pubKey();
+    };
+    var buf: [4096]u8 = undefined;
+    const msg = try encodeCertificateVerify(&buf, .mldsa65, fixtureMldsaCvSig());
+    try verifyCertificateVerify(
+        .server,
+        msg,
+        pub_key,
+        fixtureMldsaCvHash(),
+        &.{.mldsa65},
+    );
+
+    // A digest that was never signed is a verification failure.
+    var other_hash: [32]u8 = fixtureMldsaCvHash()[0..32].*;
+    other_hash[0] ^= 1;
+    try testing.expectError(
+        error.SignatureVerificationFailed,
+        verifyCertificateVerify(.server, msg, pub_key, &other_hash, &.{.mldsa65}),
+    );
+
+    // The peer must have offered the scheme in signature_algorithms.
+    try testing.expectError(
+        error.UnsupportedSignatureScheme,
+        verifyCertificateVerify(
+            .server,
+            msg,
+            pub_key,
+            fixtureMldsaCvHash(),
+            &.{.ecdsa_secp256r1_sha256},
+        ),
+    );
+}
+
 test "verifyCertificateVerify: Ed25519 accepts valid server and client signatures" {
     var cert_buf: [1024]u8 = undefined;
     const pub_key = try parse(buildCertMsg(&cert_buf, ed25519CertDer()), testPolicy(.{

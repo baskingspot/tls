@@ -2106,39 +2106,6 @@ test "processFlight: rejects unrequested server CertificateEntry status_request"
 }
 
 // RFC 8446 §4.4.2.2 — an unsupported certificate key fails before CertificateVerify.
-test "handleRecord: rejects a server key above retention capacity" {
-    const fixtures = @import("fixtures");
-    var bundle: crypto.Certificate.Bundle = .{ .map = .empty, .bytes = .empty };
-    defer bundle.deinit(testing.allocator);
-    try bundle.bytes.appendSlice(testing.allocator, &fixtures.key_capacity_root_der);
-    try bundle.parseCert(testing.allocator, 0, fixtures.key_capacity_time);
-    var hs = try flightReadyClient();
-    defer hs.deinit();
-    hs.policy = .init;
-    hs.policy.bundle = &bundle;
-    hs.policy.host_name = "capacity.test";
-    hs.policy.now_sec = fixtures.key_capacity_time;
-    try hs.processFlight("\x08\x00\x00\x02\x00\x00", hs.policy);
-    var plain: [4096]u8 = undefined;
-    const cert = try certificate.encode(&plain, &.{}, &.{
-        &fixtures.key_capacity_leaf_der,
-        &fixtures.key_capacity_root_der,
-    });
-    const public_key = try certificate.parse(cert, hs.policy);
-    try testing.expect(public_key.len > max_leaf_pub_key);
-    var server_tx = try hs.rx.clone();
-    defer server_tx.deinit();
-    var record: [4096]u8 = undefined;
-    const encrypted = try server_tx.encrypt(.handshake, cert, &record);
-    var out: [128]u8 = undefined;
-    const result = hs.handleRecord(record[0..encrypted.len], &out);
-    const failure: HandleError = if (result) |_| return error.TestExpectedError else |err| err;
-    try testing.expectEqual(error.CertificateKeyTooLarge, failure);
-    var peer = try hs.tx.clone();
-    defer peer.deinit();
-    const response = try hs.sendAlert(alert.alertForError(failure).?, &out);
-    try expectEncryptedAlert(&peer, response, .unsupported_certificate);
-}
 
 test "processFlight: RFC 8448 §3 full server flight to connected" {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));

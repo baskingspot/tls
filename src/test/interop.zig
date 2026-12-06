@@ -352,6 +352,39 @@ test "OpenSSL s_server with Ed25519 interoperates with tls client" {
     });
 }
 
+// draft-ietf-tls-mldsa-06 §3.2 and RFC 9881 §2 — OpenSSL 3.6.5 runs a TLS 1.3
+// ML-DSA-65 server; tls retains the 1,952-byte leaf key and verifies
+// CertificateVerify through the provider seam.
+test "OpenSSL s_server with ML-DSA-65 interoperates with tls client" {
+    if (tls.capabilities.approved_only) return error.SkipZigTest;
+    var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmpDirPath(arena, &tmp);
+    const cert_path = try path.join(arena, &.{ dir, "mldsa65-cert.pem" });
+    const key_path = try path.join(arena, &.{ dir, "mldsa65-key.pem" });
+    try writeCertPem(arena, cert_path, &fixtures.mldsa65_leaf_mldsa_der);
+    try writeKeyPem(key_path, fixtures.mldsa65_leaf_key_pem);
+
+    const port = try freePort();
+    var server = try startServer(
+        arena,
+        cert_path,
+        key_path,
+        "TLS_AES_128_GCM_SHA256",
+        port,
+    );
+    defer killChild(&server);
+    const stream = try connectWithRetry(port);
+    defer stream.close(testing.io);
+    try clientInteropWithCertificatePolicy(stream, null, null, .{
+        .host_name = "localhost",
+        .now_sec = 1_800_000_000,
+    });
+}
+
 // RFC 8446 §4.2.3, §4.4.3 and RFC 8032 — OpenSSL accepts the tls server's
 // Ed25519 leaf and deterministic PureEdDSA CertificateVerify signature.
 test "OpenSSL s_client interoperates with tls Ed25519 server" {
@@ -2167,9 +2200,8 @@ fn writeCertPem(arena: Allocator, pem_path: []const u8, der: []const u8) !void {
     // PEM is base64 of the DER wrapped in BEGIN/END CERTIFICATE lines.
     const enc = std.base64.standard.Encoder;
     const b64_len = enc.calcSize(der.len);
-    var b64_buf: [4096]u8 = undefined;
-    if (b64_len > b64_buf.len) return error.BufferTooShort;
-    const encoded = enc.encode(b64_buf[0..b64_len], der);
+    // ML-DSA leaves encode to several kilobytes; the arena is already here.
+    const encoded = enc.encode(try arena.alloc(u8, b64_len), der);
 
     const pem = try arena.print(
         "-----BEGIN CERTIFICATE-----\n{s}\n-----END CERTIFICATE-----\n",

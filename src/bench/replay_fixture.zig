@@ -77,13 +77,17 @@ pub fn section(comptime name: []const u8, out: []u8) ![]u8 {
 /// The CertificateVerify schemes the recording client advertised. The
 /// `signature_algorithms` extension comes from the backend capability table, so
 /// the transcript hash only matches a backend that advertises this list. The
-/// three libcrypto rows share one; native adds `rsa_pss_rsae_sha512`.
+/// three libcrypto rows share one; native adds `rsa_pss_rsae_sha512`. #245
+/// appended the three ML-DSA sets, and the archive was re-recorded with them.
 const capture_verify_schemes = [_]tls.SignatureScheme{
     .ecdsa_secp256r1_sha256,
     .ecdsa_secp384r1_sha384,
     .rsa_pss_rsae_sha256,
     .rsa_pss_rsae_sha384,
     .ed25519,
+    .mldsa44,
+    .mldsa65,
+    .mldsa87,
 };
 
 /// Whether the active backend can replay the committed archive. Callers skip

@@ -49,6 +49,16 @@ pub const mldsa65_leaf_ec_der = decodeSection("mldsa65_leaf_ec_der");
 pub const mldsa65_leaf_mldsa_der = decodeSection("mldsa65_leaf_mldsa_der");
 pub const mldsa87_root_der = decodeSection("mldsa87_root_der");
 pub const mldsa65_leaf_ec_scalar = decodeSection("mldsa65_leaf_ec_scalar");
+/// CertificateVerify fixture (#245): SHA-256 of
+/// "baskingspot/tls ML-DSA CertificateVerify fixture", and the ML-DSA-65
+/// signature over the 64-space server context, its 33-byte label, and that
+/// hash, produced by `openssl pkeyutl -sign -rawin` with the key inside
+/// `mldsa65_leaf_mldsa_der`.
+pub const mldsa65_cv_transcript_hash = decodeSection("mldsa65_cv_transcript_hash");
+pub const mldsa65_cv_sig = decodeSection("mldsa65_cv_sig");
+/// Test-only PEM private key for `mldsa65_leaf_mldsa_der`. The key protects
+/// nothing; it exists so the OpenSSL interop test can run an ML-DSA server.
+pub const mldsa65_leaf_key_pem: []const u8 = rawSection("mldsa65_leaf_key_pem");
 /// RSA-2048 certificate signed with RSASSA-PSS (SHA-256, MGF1-SHA-256, salt 32)
 /// paired with `rsa_pss_key_pem` (#209).
 pub const rsa_pss_signed_cert_der = decodeSection("rsa_pss_signed_cert_der");

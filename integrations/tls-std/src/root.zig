@@ -1971,8 +1971,11 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // The server includes bounded HRR identity metadata (#103) and declined
     // early-data state (#111). These ceilings are coarse backstops; the
     // exact-delta assertions below guard caller-configured buffer growth.
-    // Zig 0.17 aarch64 native measures Client 152_176 and Server 83_840.
-    try testing.expect(@sizeOf(Client) <= 152_192);
+    // Zig 0.17 aarch64 native measured Client 152_176 and Server 83_840.
+    // #245 raised the retained leaf-key capacity from 1,024 to 2,592 bytes,
+    // which adds 1,568 to both handshake structs and nothing to the compact
+    // session: Client is 153_744 and Server.Scratch grows by the same 1_568.
+    try testing.expect(@sizeOf(Client) <= 153_760);
     try testing.expect(@sizeOf(Server) <= 135_360);
 
     // #169 — a finished server connection carries the compact session, not the
@@ -1985,8 +1988,8 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     try testing.expect(@sizeOf(Server) <= 83_840);
     // Slot plus scratch must not exceed what one slot used to cost, or the
     // buffer did not move out so much as get duplicated. #236's bounded SNI
-    // ownership adds 128 bytes; native now measures 136,384 on aarch64.
-    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 136_384);
+    // ownership adds 128 bytes; native measured 136,384 before #245's 1,568.
+    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 137_952);
     // One scratch per worker, and it is the engine plus the reassembly.
     try testing.expect(@sizeOf(Server.Scratch) >= @sizeOf(tls.ServerHandshake));
     try testing.expect(@sizeOf(ServerEngine) < @sizeOf(tls.ServerHandshake) / 8);

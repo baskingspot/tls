@@ -1984,10 +1984,11 @@ test "encode: hybrid group and key_share lead both lists" {
     try testing.expectEqual(@as(u16, 1216), memx.readInt(u16, shares[4..][0..2]));
     try testing.expectEqualSlices(u8, &kem, shares[6..][0..1216]);
 
-    // 1453: header, three key shares (hybrid, X25519, P-256), and the
-    // extensions a libcrypto client sends, including the twelve
-    // signature_algorithms_cert code points. Any layout change moves this.
-    try testing.expectEqual(@as(usize, 1453), encoded.len);
+    // 1459: header, three key shares (hybrid, X25519, P-256), and the
+    // extensions a libcrypto client sends, including the twelve chain and
+    // fifteen CertificateVerify signature code points. Any layout change
+    // moves this.
+    try testing.expectEqual(@as(usize, 1459), encoded.len);
 }
 
 // RFC 8446 §4.2.8 — the first flight carries one KeyShareEntry, for the group

@@ -7,13 +7,15 @@ All notable changes to tls are recorded here. The format follows
 
 ### Added
 
-- ML-DSA certificate-chain verification (#245): `SignatureScheme.mldsa44/65/87`
+- ML-DSA authentication (#245): `SignatureScheme.mldsa44/65/87`
   (0x0904/0x0905/0x0906) and the `id-ML-DSA-44/65/87` certificate
-  AlgorithmIdentifiers (2.16.840.1.101.3.4.3.17/18/19) parse, and an
-  ML-DSA-signed chain verifies through `crypto.mldsa` on native, OpenSSL,
-  AWS-LC, and BoringSSL. A `signature_algorithms_cert` offer now includes the
-  sets the selected backend can verify. CertificateVerify and ML-DSA
-  credentials are not included.
+  AlgorithmIdentifiers (2.16.840.1.101.3.4.3.17/18/19) parse, and both chain
+  signatures and CertificateVerify verify through `crypto.mldsa` on native,
+  OpenSSL, AWS-LC, and BoringSSL. `signature_algorithms` and
+  `signature_algorithms_cert` now include the sets the selected backend can
+  verify. The retained leaf-key capacity grows from 1,024 to 2,592 bytes for
+  ML-DSA-87 keys, which adds 1,568 bytes to the client and server handshake
+  state. Signing with an ML-DSA credential is not included.
 - `ClientHandshake.negotiatedGroup()`, `ServerHandshake.negotiatedGroup()`,
   and `EstablishedSession.negotiatedGroup()`: the key-exchange group the
   connection settled on. Both roles can read it while connected and after

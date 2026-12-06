@@ -104,25 +104,23 @@ const mldsa_chain_signature_schemes = [_]struct {
     .{ .scheme = .mldsa87, .set = .mldsa87 },
 };
 
-/// Certificate-chain signature schemes (RFC 8446 §4.4.2.2): the classical
-/// in-tree set plus the ML-DSA sets this build can verify.
-const chain_signature_schemes: []const SignatureScheme = &chain_scheme_list;
-
-fn chainSchemeCount() usize {
-    var count: usize = classical_chain_signature_schemes.len;
-    inline for (mldsa_chain_signature_schemes) |row| {
+const mldsa_scheme_count = blk: {
+    var count: usize = 0;
+    for (mldsa_chain_signature_schemes) |row| {
         if (backend.mldsa.supports(row.set)) count += 1;
     }
-    return count;
-}
+    break :blk count;
+};
 
-fn chainSchemeList() [chainSchemeCount()]SignatureScheme {
-    var out: [chainSchemeCount()]SignatureScheme = undefined;
-    @memcpy(
-        out[0..classical_chain_signature_schemes.len],
-        classical_chain_signature_schemes,
-    );
-    var i: usize = classical_chain_signature_schemes.len;
+/// Append the ML-DSA code points this build can verify to a base list. Both
+/// chain signatures and CertificateVerify use the same three sets, so one
+/// builder serves both.
+fn withMldsaSchemes(
+    comptime base: []const SignatureScheme,
+) [base.len + mldsa_scheme_count]SignatureScheme {
+    var out: [base.len + mldsa_scheme_count]SignatureScheme = undefined;
+    @memcpy(out[0..base.len], base);
+    var i: usize = base.len;
     inline for (mldsa_chain_signature_schemes) |row| {
         if (backend.mldsa.supports(row.set)) {
             out[i] = row.scheme;
@@ -132,17 +130,23 @@ fn chainSchemeList() [chainSchemeCount()]SignatureScheme {
     return out;
 }
 
-const chain_scheme_list = chainSchemeList();
+/// Certificate-chain signature schemes (RFC 8446 §4.4.2.2): the classical
+/// in-tree set plus the ML-DSA sets this build can verify.
+const chain_scheme_list = withMldsaSchemes(classical_chain_signature_schemes);
+const chain_signature_schemes: []const SignatureScheme = &chain_scheme_list;
 
 /// Approved-only CertificateVerify keeps Ed25519 out: signing and verification
 /// run in tree, outside the linked FIPS module. This is an algorithm-policy
 /// choice, not a claim that FIPS 186-5 excludes EdDSA.
-const approved_verify_schemes: []const SignatureScheme = &.{
+const classical_approved_verify_schemes: []const SignatureScheme = &.{
     .ecdsa_secp256r1_sha256,
     .ecdsa_secp384r1_sha384,
     .rsa_pss_rsae_sha256,
     .rsa_pss_rsae_sha384,
 };
+
+const approved_verify_list = withMldsaSchemes(classical_approved_verify_schemes);
+const approved_verify_schemes: []const SignatureScheme = &approved_verify_list;
 
 /// CertificateVerify schemes the libcrypto backends negotiate (RFC 8446
 /// §4.4.3). Ed25519 signs and verifies in tree, like ECDSA. RSA-PSS with
@@ -155,7 +159,7 @@ const approved_verify_schemes: []const SignatureScheme = &.{
 /// exposes only P-256/P-384 ECDSA arithmetic. Libcrypto can load a P-521 key,
 /// but CertificateVerify signing is in tree; supporting P-521 would require a
 /// new curve implementation or a wider provider signing seam (#237).
-const provider_verify_schemes: []const SignatureScheme = &.{
+const classical_provider_verify_schemes: []const SignatureScheme = &.{
     .ecdsa_secp256r1_sha256,
     .ecdsa_secp384r1_sha384,
     .rsa_pss_rsae_sha256,
@@ -163,9 +167,12 @@ const provider_verify_schemes: []const SignatureScheme = &.{
     .ed25519,
 };
 
+const provider_verify_list = withMldsaSchemes(classical_provider_verify_schemes);
+const provider_verify_schemes: []const SignatureScheme = &provider_verify_list;
+
 /// CertificateVerify schemes native signs and verifies in tree: ECDSA and
 /// Ed25519, plus verification-only RSA-PSS at all three hashes.
-const native_verify_schemes: []const SignatureScheme = &.{
+const classical_native_verify_schemes: []const SignatureScheme = &.{
     .ecdsa_secp256r1_sha256,
     .ecdsa_secp384r1_sha384,
     .rsa_pss_rsae_sha256,
@@ -173,6 +180,9 @@ const native_verify_schemes: []const SignatureScheme = &.{
     .rsa_pss_rsae_sha512,
     .ed25519,
 };
+
+const native_verify_list = withMldsaSchemes(classical_native_verify_schemes);
+const native_verify_schemes: []const SignatureScheme = &native_verify_list;
 
 const native: Profile = .{
     .cipher_suites = all_cipher_suites,
@@ -706,9 +716,14 @@ test "approved: chacha20_poly1305_sha256 excluded from the approved cipher_suite
 // one the crypto seam can verify, and the list is empty where it cannot.
 test "certificate chain schemes follow the ML-DSA seam" {
     inline for (.{ .mldsa44, .mldsa65, .mldsa87 }) |set| {
+        const scheme = @field(SignatureScheme, @tagName(set));
         try testing.expectEqual(
             backend.mldsa.supports(set),
-            supportsCertificateSignatureScheme(@field(SignatureScheme, @tagName(set))),
+            supportsCertificateSignatureScheme(scheme),
+        );
+        try testing.expectEqual(
+            backend.mldsa.supports(set),
+            supportsCertificateVerifyScheme(scheme),
         );
     }
 }
