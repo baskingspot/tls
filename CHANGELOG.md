@@ -19,7 +19,9 @@ All notable changes to tls are recorded here. The format follows
   ML-DSA credential through `crypto.mldsa` on native, OpenSSL, AWS-LC, and
   BoringSSL. ML-DSA private keys load from a seed-only PKCS#8
   (`-provparam ml-dsa.output_formats=seed-only`); an expanded or both-form key
-  is refused. `signature_algorithms` and `signature_algorithms_cert` include
+  is refused. Every backend hedges, so `nonce_mode = .deterministic` returns
+  `DeterministicNonceUnsupported` for ML-DSA instead of silently producing
+  different bytes per call. `signature_algorithms` and `signature_algorithms_cert` include
   the sets the selected backend supports. The retained leaf-key capacity grows
   from 1,024 to 2,592 bytes and the CertificateVerify signing buffer from 512
   to 4,627 bytes, so a server with an ML-DSA certificate needs a flight buffer
