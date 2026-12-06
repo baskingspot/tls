@@ -5,6 +5,47 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+## 2026-12-07 ML-DSA coverage and client auth (#245, #250)
+
+Scope: the evidence behind the ML-DSA readiness row and the coverage work in
+#250. Base revision `ac38440`, clean tree. Host: Linux arm64, Zig 0.17.0,
+OpenSSL 3.6.5, AWS-LC 5.11.0, BoringSSL 0.20261020.0, Python 3.15 with the
+conformance `uv` lock.
+
+Lane totals at `ac38440` (all green):
+
+- OpenSSL: 1130 passed, 9 skipped.
+- Native: 996 passed, 27 skipped in the main root; 26 passed, 1 skipped in the
+  socket-interop root (Ed25519 and ML-DSA cases; the filter is
+  `--filter=Ed25519,ML-DSA`); 10 passed in the core root.
+- AWS-LC: 1129 passed, 10 skipped. BoringSSL: 1124 passed, 15 skipped.
+- Approved-only: 1065 passed; the four OpenSSL interop ML-DSA tests skip.
+
+New evidence:
+
+- `src/test/mldsa_wycheproof.zig` runs all 631 cases of the three Wycheproof
+  `mldsa_XX_verify_test.json` files at `C2SP/wycheproof@c0cfeee`. Composition
+  per file: valid/empty-ctx 75/77/69, valid/non-empty-ctx 2, invalid/empty-ctx
+  98/126/165, invalid/non-empty-ctx 5, acceptable 0. Mutation: a verify that
+  accepts everything fails all three tests at tcId 6.
+- `src/test/interop.zig`:
+  - `OpenSSL s_server -Verify accepts a tls ML-DSA-65 client certificate`:
+    guarded by signing with the P-256 key under the ML-DSA certificate, which
+    makes s_server answer with a peer alert.
+  - `OpenSSL s_client presents an ML-DSA-65 client certificate to a tls
+    server`: guarded by making `verifyMlDsa` fail, which turns this test and
+    the in-memory client-auth test red. The `verifyMlDsa` mutation does not
+    affect the `-Verify` test, where OpenSSL does the verifying.
+- `conformance/tests/test_tls13.py::test_tls13_ml_dsa_65_handshake_and_application_echo`:
+  offers only ML-DSA-65 and lets tlslite verify the CertificateVerify with
+  `dilithium_py`. Mutation: signing the wrong content fails at
+  `ExpectCertificateVerify` ("Signature verification failed").
+- TLS-Anvil: the pinned v1.5.3 excludes MLDSA44/65/87 from its implemented
+  lists; `docs/research/TLS_ANVIL_MLDSA.md` records the jshell check. No
+  Anvil run with ML-DSA is possible, so no Anvil artifact for it exists.
+- FIPS: `docs/research/PQC_FIPS_PROVIDER.md` records that no validated
+  provider with ML-DSA is available here, with the commands.
+
 ## 2026-12-02 native TLS-Anvil both roles and #52 attribution (#243)
 
 Scope: the native backend's TLS-Anvil client and server mutation results, the

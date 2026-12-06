@@ -12,23 +12,32 @@ approved-only suite can run against it.
 
 ## What the environment provides
 
-- The devshell OpenSSL is 3.6.5. `openssl list -providers` reports only the
-  default provider, and its `lib/ossl-modules` directory contains `legacy.so`
-  and nothing else. There is no `fips.so` to load.
-- nixpkgs `openssl` resolves to 3.5.9 (a different pin from the devshell) and
-  also ships no FIPS provider module.
-- nixpkgs `aws-lc` is 5.14.0 from the regular build, not the FIPS build. The
-  installed `libcrypto-awslc.so` carries no FIPS module.
-- No `aws-lc-fips` attribute exists in the evaluated nixpkgs set.
-
-Commands:
+Devshell OpenSSL is 3.6.5 and loads only the default provider. Its module
+directory contains `legacy.so` and no `fips.so`:
 
 ```sh
-openssl list -providers
-ls "$(dirname "$TLS_OPENSSL_PKG_CONFIG_PATH")/../lib/ossl-modules"
-nix eval --raw nixpkgs#openssl.outPath
-nix eval --raw nixpkgs#aws-lc.version
-nix eval --raw nixpkgs#aws-lc-fips.version   # attribute does not exist
+openssl list -providers                       # default, 3.6.5
+modules=$(openssl version -m | sed -E 's/^MODULESDIR: "(.*)"$/\1/')
+ls "$modules"                                 # legacy.so only
+```
+
+The devshell AWS-LC is 5.11.0 (`$TLS_AWS_LC_LIB_DIR`). It is not the FIPS
+build: the FIPS build compiles the power-on self-test path into the library,
+and the symbols are absent:
+
+```sh
+strings "$TLS_AWS_LC_LIB_DIR/libcrypto.so" |
+    grep -c 'BORINGSSL_bcm_power_on_self_test\|BORINGSSL_integrity_test'   # 0
+```
+
+The registry nixpkgs is a different pin from the devshell: `openssl` 3.5.9
+and `aws-lc` 5.14.0, neither with a FIPS module, and no `aws-lc-fips`
+attribute exists:
+
+```sh
+nix eval --raw nixpkgs#openssl.version    # 3.5.9
+nix eval --raw nixpkgs#aws-lc.version     # 5.14.0
+nix eval --raw nixpkgs#aws-lc-fips.version  # attribute does not exist
 ```
 
 ## What upstream provides
@@ -36,9 +45,11 @@ nix eval --raw nixpkgs#aws-lc-fips.version   # attribute does not exist
 OpenSSL 3.6's FIPS provider source includes ML-DSA-44/65/87 (OpenSSL 3.6
 changes and `OSSL_PROVIDER-FIPS` both list them). Whether a given binary is
 validated depends on the CMVP certificate, not on the source. A validated
-OpenSSL 3.6 FIPS provider covering ML-DSA exists: Chainguard's module
-received FIPS 140-3 certificate #5523 on 2026-09-15
-(https://www.chainguard.dev/unchained/this-shit-is-hard-making-fips-boring-fast-and-post-quantum).
+OpenSSL 3.6 FIPS provider covering ML-DSA exists: Chainguard's module holds
+FIPS 140-3 certificate #5523, listed by NIST at
+https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5523
+and described by the vendor at
+https://www.chainguard.dev/unchained/this-shit-is-hard-making-fips-boring-fast-and-post-quantum.
 It is distributed through Chainguard's images and registry, not through
 nixpkgs or the tls devshell.
 
