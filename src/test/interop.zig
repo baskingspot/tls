@@ -478,6 +478,54 @@ test "OpenSSL s_client with -cert interoperates with tls server (required client
     try runServerClientAuthSuite(arena, client_cert_path, client_key_path);
 }
 
+// draft-ietf-tls-mldsa-06 §3.2 — tls signs CertificateVerify with an
+// ML-DSA-65 client key and OpenSSL's `s_server -Verify` accepts it under the
+// ML-DSA client certificate as its own CAfile. This is the client signing
+// path against a foreign verifier.
+test "OpenSSL s_server -Verify accepts a tls ML-DSA-65 client certificate" {
+    if (tls.capabilities.approved_only) return error.SkipZigTest;
+    var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmpDirPath(arena, &tmp);
+    const server_cert_path = try path.join(arena, &.{ dir, "server.pem" });
+    const server_key_path = try path.join(arena, &.{ dir, "server.key" });
+    try genCert(server_cert_path, server_key_path);
+    const client_ca_path = try path.join(arena, &.{ dir, "client_ca.pem" });
+    try writeCertPem(arena, client_ca_path, &fixtures.mldsa65_client_der);
+
+    try runClientAuthClientSuite(
+        arena,
+        server_cert_path,
+        server_key_path,
+        client_ca_path,
+        .mldsa65,
+    );
+}
+
+// draft-ietf-tls-mldsa-06 §3.2 — `openssl s_client` presents an ML-DSA-65
+// client certificate and tls verifies its CertificateVerify. This is the
+// client verification path against a foreign signer.
+test "OpenSSL s_client presents an ML-DSA-65 client certificate to a tls server" {
+    if (tls.capabilities.approved_only) return error.SkipZigTest;
+    var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmpDirPath(arena, &tmp);
+    const client_cert_path = try path.join(arena, &.{ dir, "client.pem" });
+    const client_key_path = try path.join(arena, &.{ dir, "client.key" });
+    try writeCertPem(arena, client_cert_path, &fixtures.mldsa65_client_der);
+    try writeKeyPem(client_key_path, fixtures.mldsa65_leaf_key_pem);
+
+    try runServerClientAuthSuite(arena, client_cert_path, client_key_path);
+}
+
 // #141 — a peer that reads its request and exits without ever dialing the
 // server used to leave the server thread blocked in `accept` on its only
 // socket. `join` then never returned, the test hung with no CPU use, and the
@@ -551,7 +599,13 @@ test "tls client with credentials interoperates with OpenSSL s_server -Verify" {
     const client_ca_path = try path.join(arena, &.{ dir, "client_ca.pem" });
     try writeFixtureCertPem(arena, client_ca_path);
 
-    try runClientAuthClientSuite(arena, server_cert_path, server_key_path, client_ca_path);
+    try runClientAuthClientSuite(
+        arena,
+        server_cert_path,
+        server_key_path,
+        client_ca_path,
+        .ecdsa_p256,
+    );
 }
 
 // RFC 8446 §4.6.3, §7.2 — tls-to-tls TCP loopback KeyUpdate round trip.
@@ -2084,6 +2138,7 @@ fn runClientAuthClientSuite(
     server_cert_path: []const u8,
     server_key_path: []const u8,
     client_ca_path: []const u8,
+    credential: ServerCredential,
 ) !void {
     const port = try freePort();
     var child = try startServerVerify(
@@ -2097,7 +2152,7 @@ fn runClientAuthClientSuite(
     // Give s_server a moment to bind.
     const stream = try connectWithRetry(port);
     defer stream.close(testing.io);
-    try clientInteropWithCreds(stream);
+    try clientInteropWithCreds(stream, credential);
 }
 
 fn startServerVerify(
@@ -2127,14 +2182,25 @@ fn startServerVerify(
     });
 }
 
-fn clientInteropWithCreds(stream: Stream) !void {
+fn clientInteropWithCreds(stream: Stream, credential: ServerCredential) !void {
     const kp: tls.x25519.KeyPair = .generate();
     var random: tls.Random = .empty;
     entropy.fill(&random.data);
 
-    // Present the self-signed ECDSA fixture as the client certificate.
-    var client_signer = try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]);
+    var client_signer = switch (credential) {
+        .ecdsa_p256 => try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]),
+        .mldsa65 => try tls.signature.PrivateKey.fromPem(
+            .mldsa65,
+            fixtures.mldsa65_leaf_key_pem,
+        ),
+        .ed25519 => return error.UnsupportedCredential,
+    };
     defer client_signer.deinit();
+    const client_cert_der = switch (credential) {
+        .ecdsa_p256 => server_cert_der,
+        .mldsa65 => &fixtures.mldsa65_client_der,
+        .ed25519 => return error.UnsupportedCredential,
+    };
     var hs: tls.ClientHandshake = .init(.{
         .keypairs = try .init(kp),
         .host_name = "localhost",
@@ -2142,11 +2208,11 @@ fn clientInteropWithCreds(stream: Stream) !void {
         .random = random,
         .insecure_no_chain_anchor = true,
         .alpn_protocols = &.{alpn_protocol},
-        .credentials = try .init(.init(&.{server_cert_der}), client_signer.signer()),
+        .credentials = try .init(.init(&.{client_cert_der}), client_signer.signer()),
     });
     defer hs.deinit();
 
-    var out: [4096]u8 = undefined;
+    var out: [32768]u8 = undefined;
     var storage: tls.RecordBuffer.Storage = .empty;
     var rb: tls.RecordBuffer = .init(&storage.buffer);
 
