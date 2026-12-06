@@ -191,6 +191,7 @@ is not coming.
 | Key exchange: P-384                      | Supported    | Opt-in; bidirectional OpenSSL 3.6 interop on every non-FIPS backend                                                 |
 | Post-quantum: RFC 10024 hybrid groups    | Supported    | X25519MLKEM768 by default on both roles, plus SecP256r1MLKEM768 and SecP384r1MLKEM1024; OpenSSL-interoperable, upstream tlsfuzzer matrix |
 | Server certificate auth                  | Supported    | Hostname verification, chain validation, leaf policy                                                                |
+| Certificate signatures                   | Supported    | ECDSA P-256/P-384, RSA PKCS#1 v1.5, RSA-PSS, Ed25519, and ML-DSA-44/65/87; ML-DSA verification and signing use the selected backend   |
 | Client certificate auth                  | Supported    | Both roles, EKU and KU enforcement, OpenSSL interop                                                                 |
 | External PSK                             | Supported    | `startWithExternalPsk`, `psk_dhe_ke`, no certificates or early data; provisioning is a caller obligation           |
 | Session resumption (PSK)                 | Partial      | Ticket persistence, expiry, rotation, replay rejection, and SNI partitioning are caller obligations                 |
@@ -213,9 +214,10 @@ Select crypto primitives at build time:
 
 Native supports X25519, P-256/P-384, ECDSA, Ed25519 chain signatures, RSA
 PKCS#1 v1.5 chain signatures and RSA-PSS CertificateVerify with
-SHA-256/384/512, and both ML-KEM-768 hybrid groups. It loads unencrypted
-P-256/P-384 PKCS#8 and SEC1 keys from PEM and DER, and Ed25519 seeds from
-PKCS#8. RSA signing and encrypted PEM remain unsupported. Use
+SHA-256/384/512, ML-DSA-44/65/87 chain signatures and CertificateVerify, and
+both ML-KEM-768 hybrid groups. It loads unencrypted P-256/P-384 PKCS#8 and
+SEC1 keys from PEM and DER, Ed25519 seeds from PKCS#8, and ML-DSA seeds from a
+seed-only PKCS#8. RSA signing and encrypted PEM remain unsupported. Use
 `-Dcrypto=openssl` or `-Dcrypto=aws-lc` for those capabilities. ML-KEM-1024 is
 unsupported on native too. Production builds must select `-Dcrypto=openssl` or
 `-Dcrypto=aws-lc`.
