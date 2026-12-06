@@ -7,6 +7,11 @@ All notable changes to tls are recorded here. The format follows
 
 ### Added
 
+- `HybridPolicy.classical_fallback`: `.allow` (the default) keeps a hybrid
+  offer usable against a server that answers classically; `.reject` fails the
+  handshake with `ClassicalKeyExchangeRejected` (alert `handshake_failure`)
+  before key derivation when the selected group is not a hybrid. A resumed
+  handshake reports the group it used through `negotiatedGroup()` (#246).
 - ML-DSA authentication (#245): `SignatureScheme.mldsa44/65/87`
   (0x0904/0x0905/0x0906) and the `id-ML-DSA-44/65/87` certificate
   AlgorithmIdentifiers (2.16.840.1.101.3.4.3.17/18/19) parse, chain

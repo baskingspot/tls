@@ -195,6 +195,9 @@ pub fn alertForHandshakeError(err: HandshakeError) ?Description {
         // its signing capability. A peer-selected forbidden scheme remains an
         // illegal_parameter below.
         error.NoCommonSignatureScheme,
+        // RFC 8446 §6.2 — the caller's strict hybrid policy left no acceptable
+        // key-exchange group among the ones offered.
+        error.ClassicalKeyExchangeRejected,
         => .handshake_failure,
         // Server admission bound, not a peer violation: the ClientHello is
         // protocol-legal but offers more PSK identities than the server's
@@ -538,6 +541,7 @@ test "alertForError: previously unnamed failures map by fault" {
         .{ .err = error.MissingServerCredentials, .description = .internal_error },
         .{ .err = error.DeterministicNonceUnsupported, .description = .internal_error },
         .{ .err = error.InvalidHybridPolicy, .description = .internal_error },
+        .{ .err = error.ClassicalKeyExchangeRejected, .description = .handshake_failure },
         .{ .err = error.HybridGroupUnavailable, .description = .internal_error },
         .{ .err = error.MissingP384KeyPair, .description = .internal_error },
     };

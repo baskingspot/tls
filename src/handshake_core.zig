@@ -194,6 +194,8 @@ pub const Error = error{
     ClientCertificateRequired,
     /// A server configured with ALPN found no overlap with the client.
     NoApplicationProtocol,
+    /// The caller's hybrid policy rejects the classical group the peer chose.
+    ClassicalKeyExchangeRejected,
 } || capabilities.HybridPolicyError || hybrid_kex.Error ||
     error{
         MissingP384KeyPair,
@@ -793,6 +795,9 @@ pub const Client = struct {
         ) == null) return error.UnsupportedCipherSuite;
         if (!waiting.offer.groups.contains(parsed.key_share.group()))
             return error.UnsupportedKeyShareGroup;
+        if (self.hybrid.classical_fallback == .reject and
+            parsed.key_share.group().hybridSpec() == null)
+            return error.ClassicalKeyExchangeRejected;
         if (waiting.retry_group) |group| {
             if (self.selectedSuite() != parsed.cipher_suite) return error.IllegalParameter;
             if (parsed.key_share.group() != group) return error.IllegalParameter;

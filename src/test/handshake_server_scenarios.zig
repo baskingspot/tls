@@ -10146,6 +10146,47 @@ test "client reports a classical group when the server declines the hybrid" {
     try testing.expectEqual(classical, client.negotiatedGroup().?);
 }
 
+// RFC 10024 §2, RFC 8446 §6.2 — a client whose policy rejects classical
+// fallback aborts before key derivation when the server answers with a
+// classical group, and the failure maps to handshake_failure for the peer.
+test "client strict hybrid policy rejects a classical ServerHello" {
+    if (!capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
+        return error.SkipZigTest;
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .{
+            .supported_groups = &.{.x25519_mlkem768},
+            .initial_key_share = .x25519_mlkem768,
+            .classical_fallback = .reject,
+        },
+    });
+    client.policy.insecure_no_chain_anchor = true;
+    defer client.deinit();
+    var client_out: [4096]u8 = undefined;
+    const ch_record = try client.start(&client_out);
+    client.completeWrite();
+
+    var server: ServerHandshake = .init(
+        .{ .hybrid_groups = &.{} },
+        try testConfig(.generate()),
+    );
+    defer server.deinit();
+    var server_out: [4096]u8 = undefined;
+    const sh_record = try server.acceptClientHello(ch_record, &server_out);
+
+    try testing.expectError(
+        error.ClassicalKeyExchangeRejected,
+        client.processServerHello(sh_record[frame.header_len..]),
+    );
+    try testing.expectEqual(
+        .handshake_failure,
+        alert.alertForError(error.ClassicalKeyExchangeRejected).?,
+    );
+}
+
 // RFC 8446 §4.2.8, §7.4.2 — the server derives only the classical group the
 // client selected, and the handshake reaches application data on it.
 test "in-memory classical handshake on deferred keypairs reaches app data" {
@@ -11742,6 +11783,13 @@ test "acceptClientHello: single PSK lookup and extractEstablished wipes resumpti
     try testing.expect(client.isResumed());
     try testing.expect(server.isConnected());
     try testing.expect(server.isResumed());
+
+    // A resumed handshake still carries a key_share (this engine offers
+    // psk_dhe_ke), so both roles report the group the key exchange used.
+    try testing.expect(client.negotiatedGroup() != null);
+    try testing.expectEqual(client.negotiatedGroup().?, server.negotiatedGroup().?);
+    if (capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
+        try testing.expectEqual(.x25519_mlkem768, client.negotiatedGroup().?);
 
     var established = server.extractEstablished();
     defer established.deinit();

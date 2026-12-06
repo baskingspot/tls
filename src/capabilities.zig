@@ -421,6 +421,13 @@ pub fn validateHybridGroups(
 }
 
 /// RFC 10024 hybrid negotiation policy for one handshake role.
+/// What a client does when the server selects a classical group. RFC 10024
+/// offers hybrids alongside the classical groups, so a server may still answer
+/// X25519 or P-256; `.reject` turns that into `ClassicalKeyExchangeRejected`
+/// instead of a silent downgrade.
+pub const ClassicalFallback = enum { allow, reject };
+
+// ast-grep-ignore: public-struct-field-default -- options bag: caller sets the lists.
 pub const HybridPolicy = struct {
     /// Hybrid groups advertised in supported_groups. Caller-owned; the slice
     /// must outlive the handshake because HRR reuses it verbatim.
@@ -429,6 +436,9 @@ pub const HybridPolicy = struct {
     /// supported_groups. null advertises support without an initial share,
     /// allowing a server to select the group through HelloRetryRequest.
     initial_key_share: ?NamedGroup,
+    /// Default `.allow`: any offered classical group is accepted. `.reject`
+    /// aborts a handshake whose ServerHello selects a non-hybrid group.
+    classical_fallback: ClassicalFallback = .allow,
 
     /// Hybrid negotiation disabled: no advertised groups and no initial share.
     pub const empty: HybridPolicy = .{ .supported_groups = &.{}, .initial_key_share = null };
@@ -454,6 +464,8 @@ pub const HybridPolicy = struct {
                 return error.InvalidHybridPolicy;
         }
         try validateHybridGroups(.client, self.supported_groups);
+        if (self.classical_fallback == .reject and !hasHybridGroup(self.supported_groups))
+            return error.HybridGroupUnavailable;
     }
 
     /// Report whether this policy requires a P-384 keypair.
@@ -465,6 +477,13 @@ pub const HybridPolicy = struct {
         return false;
     }
 };
+
+fn hasHybridGroup(groups: []const NamedGroup) bool {
+    for (groups) |group| {
+        if (group.hybridSpec() != null) return true;
+    }
+    return false;
+}
 
 /// Report whether a group list requires a P-384 keypair.
 pub fn requiresP384(groups: []const NamedGroup) bool {

@@ -730,9 +730,19 @@ try tls.capabilities.validateHybridGroups(.server, &groups);
 
 Set `initial_key_share = null` to omit the hybrid share from ClientHello1. A compatible server can select the group through HelloRetryRequest.
 
-A server reads the group it settled on with `negotiatedGroup()`, so an application that must not serve classical key exchange can check it against `tls.capabilities.hybrid_groups` and close the connection.
+Both roles read the group the connection settled on with `negotiatedGroup()`, so an application that must not use classical key exchange can check it against `tls.capabilities.hybrid_groups` and close the connection. A resumed handshake reports the group used by the resumed handshake.
 
-A hybrid offer still permits classical key exchange. Invalid explicit policy never causes a silent classical fallback. A failure after hybrid selection ends the handshake.
+A hybrid offer still permits classical key exchange, because every client keeps the classical groups in `supported_groups` for peers that cannot answer a hybrid share. A client that will not accept that sets `classical_fallback = .reject`:
+
+```zig
+const policy: tls.capabilities.HybridPolicy = .{
+    .supported_groups = &.{.x25519_mlkem768},
+    .initial_key_share = .x25519_mlkem768,
+    .classical_fallback = .reject,
+};
+```
+
+A ServerHello that selects X25519 or P-256 then fails with `error.ClassicalKeyExchangeRejected`, which maps to `handshake_failure`, before any key derivation. `.reject` with no hybrid group in the policy is a configuration error (`error.HybridGroupUnavailable`). Invalid explicit policy never causes a silent classical fallback. A failure after hybrid selection ends the handshake.
 
 `error.InvalidHybridPolicy` reports malformed lists or an inconsistent initial share. `error.HybridGroupUnavailable` reports compile-time backend policy. `error.MissingP384KeyPair` reports absent P-384 material.
 

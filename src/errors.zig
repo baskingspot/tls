@@ -186,6 +186,9 @@ pub fn classify(err: HandshakeError) Class {
         // for a non-ECDSA scheme — an unusable option, not a backend
         // malfunction. Classifying it `.internal` would blame libcrypto.
         error.AlpnProtocolTooLong,
+        // The caller's strict hybrid policy rejected the peer's classical
+        // group; the option was usable, the peer did not meet it.
+        error.ClassicalKeyExchangeRejected,
         error.DeterministicNonceUnsupported,
         error.EmptyAlpnProtocol,
         error.HybridGroupUnavailable,
@@ -288,6 +291,7 @@ test "classify: remaining buckets" {
     try testing.expectEqual(Class.options, classify(error.InvalidHybridPolicy));
     try testing.expectEqual(Class.options, classify(error.InvalidServerName));
     try testing.expectEqual(Class.options, classify(error.HybridGroupUnavailable));
+    try testing.expectEqual(Class.options, classify(error.ClassicalKeyExchangeRejected));
     try testing.expectEqual(Class.options, classify(error.MissingP384KeyPair));
     try testing.expectEqual(Class.internal, classify(error.LibcryptoFailed));
     try testing.expectEqual(Class.no_alpn, classify(error.NoApplicationProtocol));
