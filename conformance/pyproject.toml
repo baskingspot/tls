@@ -3,6 +3,7 @@ name = "tls-conformance"
 version = "0.0.0"
 requires-python = ">=3.14"
 dependencies = [
+  "dilithium-py>=1.5.1",
   "kyber-py>=1.2.0",
   "pytest>=8",
   "tlsfuzzer @ git+https://github.com/tlsfuzzer/tlsfuzzer.git@bf7f579dc0e65498cfb21b60e9b152f6bd84a3bf",

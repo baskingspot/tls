@@ -21,7 +21,7 @@ const hybrid_groups = blk: {
     break :blk groups[0..count].*;
 };
 
-const Credential = enum { ecdsa, rsa };
+const Credential = enum { ecdsa, rsa, mldsa };
 const EarlyDataMode = enum { off, decline, accept };
 const ConnectionAction = enum { open, closed };
 
@@ -130,12 +130,31 @@ fn printCapabilities() void {
             tls.capabilities.supportsCertificateSignatureScheme(scheme),
         );
     }
+    for ([_]tls.SignatureScheme{ .mldsa44, .mldsa65, .mldsa87 }) |scheme| {
+        printCapability(
+            "certificate_signature",
+            @tagName(scheme),
+            tls.capabilities.supportsCertificateSignatureScheme(scheme),
+        );
+        printCapability(
+            "certificate_verify",
+            @tagName(scheme),
+            tls.capabilities.supportsCertificateVerifyScheme(scheme),
+        );
+    }
     // RSA-PSS verification does not imply RSA private-key loading or signing.
     printCapability(
         "private_key",
         "rsa_pss_rsae_sha256",
         tls.capabilities.active_backend != .native,
     );
+    // ML-DSA signing is a real key load, not a table lookup: the loader fails
+    // when the backend lacks the signing symbols.
+    printCapability("private_key", "mldsa65", blk: {
+        var key = harness.testMldsaSigner() catch break :blk false;
+        key.deinit();
+        break :blk true;
+    });
     const classical_groups = [_]tls.kex.NamedGroup{ .x25519, .secp256r1, .secp384r1 };
     for (classical_groups) |group| {
         printGroupCapability("client", group, tls.capabilities.supportsGroup(.client, group));
@@ -163,6 +182,7 @@ fn readCredential(env: *std.process.Environ.Map) !Credential {
     const value = env.get("TLS_CREDENTIAL") orelse return .ecdsa;
     if (mem.eql(u8, value, "ecdsa")) return .ecdsa;
     if (mem.eql(u8, value, "rsa")) return .rsa;
+    if (mem.eql(u8, value, "mldsa")) return .mldsa;
     return error.UnknownCredential;
 }
 
@@ -196,6 +216,7 @@ fn handleConnection(
     var signer = switch (credential) {
         .ecdsa => try harness.testSigner(),
         .rsa => try harness.testRsaSigner(),
+        .mldsa => try harness.testMldsaSigner(),
     };
     defer signer.deinit();
 
@@ -204,6 +225,7 @@ fn handleConnection(
     const cert_der = switch (credential) {
         .ecdsa => harness.testCertDer(),
         .rsa => harness.testRsaCertDer(),
+        .mldsa => harness.testMldsaCertDer(),
     };
     var hs: tls.ServerHandshake = .init(
         .{

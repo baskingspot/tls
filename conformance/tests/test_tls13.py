@@ -90,7 +90,7 @@ def tls13_extensions(
     return ext
 
 
-def tls13_handshake(node):
+def tls13_handshake(node, cv_sig_alg=None):
     node = node.add_child(ExpectServerHello())
     ccs = node.add_child(ExpectChangeCipherSpec())
     ee = ExpectEncryptedExtensions()
@@ -98,7 +98,7 @@ def tls13_handshake(node):
     ccs.next_sibling = ee
     node = ee
     node = node.add_child(ExpectCertificate())
-    node = node.add_child(ExpectCertificateVerify())
+    node = node.add_child(ExpectCertificateVerify(sig_alg=cv_sig_alg))
     node = node.add_child(ExpectFinished())
     node = node.add_child(FinishedGenerator())
     return node
@@ -157,6 +157,7 @@ def run_echo_conversation(
     ciphers,
     signature_schemes=None,
     signature_schemes_cert=None,
+    cv_sig_alg=None,
 ):
     conversation = Connect(tls_server["host"], tls_server["port"])
     node = conversation.add_child(
@@ -168,7 +169,7 @@ def run_echo_conversation(
             ),
         )
     )
-    node = tls13_handshake(node)
+    node = tls13_handshake(node, cv_sig_alg=cv_sig_alg)
     node = node.add_child(ApplicationDataGenerator(bytearray(b"tls tlsfuzzer smoke\n")))
     node = node.add_child(ExpectApplicationData())
     close_notify(node)
@@ -187,6 +188,24 @@ def test_tls13_rsa_pss_handshake_and_application_echo(rsa_server):
         CIPHERS,
         signature_schemes=[SignatureScheme.rsa_pss_rsae_sha256],
         signature_schemes_cert=[SignatureScheme.rsa_pkcs1_sha256],
+    )
+
+@pytest.fixture
+def mldsa_server(start_tls_server):
+    return start_tls_server(credential="mldsa")
+
+
+# draft-ietf-tls-mldsa-06 §3.2 — a ClientHello that offers only ML-DSA-65 gets
+# a CertificateVerify carrying 0x0905 and a signature over the ML-DSA chain;
+# the handshake and application data complete.
+@pytest.mark.requires_capability("private_key.mldsa65")
+def test_tls13_ml_dsa_65_handshake_and_application_echo(mldsa_server):
+    run_echo_conversation(
+        mldsa_server,
+        CIPHERS,
+        signature_schemes=[SignatureScheme.mldsa65],
+        signature_schemes_cert=[SignatureScheme.mldsa65],
+        cv_sig_alg=SignatureScheme.mldsa65,
     )
 
 

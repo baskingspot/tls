@@ -52,6 +52,12 @@ The report script:
 
 The parser exits 0 only when the report has no unexpected pass/fail/skipped classifications; it exits 1 when review is required. Synthetic parser tests and wrapper helper tests run in `just ci`; real TLS-Anvil server execution runs in the dedicated scheduled/manual workflow, while client execution has a manual workflow with strict normalized evidence.
 
+### ML-DSA and TLS-Anvil
+
+TLS-Anvil cannot exercise ML-DSA. The pinned v1.5.3 jar and the upstream repository (checked 2026-12-07) contain no ML-DSA signature scheme: neither the Anvil client's `signature_algorithms` nor the catalogue names 0x0904-0x0906, so a tls server configured with an ML-DSA credential has no common scheme to negotiate. Anvil runs stay on the ECDSA/RSA/Ed25519 credentials.
+
+The protocol-level ML-DSA gate is `tests/test_tls13.py::test_tls13_ml_dsa_65_handshake_and_application_echo`: the server harness starts with `TLS_CREDENTIAL=mldsa`, the ClientHello offers only ML-DSA-65, and `ExpectCertificateVerify(sig_alg=SignatureScheme.mldsa65)` makes tlslite verify the CertificateVerify signature against the ML-DSA leaf with `dilithium_py`. The OpenSSL interop tests in the repository root cover the same signature against a C implementation.
+
 ### Crypto backends
 
 The default backend is `native`, which is for development and iteration, not

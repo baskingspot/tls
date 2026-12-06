@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 
 [[package]]
@@ -9,6 +9,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d8/53/6f443c9a4a8358a93a6792e2acffb9d9d5cb0a5cfd8802644b7b1c9a02e4/colorama-0.4.6.tar.gz", hash = "sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44", size = 27697, upload-time = "2022-10-25T02:36:22.414Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl", hash = "sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6", size = 25335, upload-time = "2022-10-25T02:36:20.889Z" },
+]
+
+[[package]]
+name = "dilithium-py"
+version = "1.5.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/56/b0/3ab29e2bede7d10ae1534ee64d40d2cd42910000aebd2118a56165f11521/dilithium_py-1.5.1.tar.gz", hash = "sha256:b86b734445d1dddf41179e901f82c92412a9c22cdec98075790de8882f0bf2c1", size = 6743317, upload-time = "2026-10-13T13:40:12.29Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/90/a2/2b9d0ce0ae5354145664e10252bb87488592bbbfb58e2c8883ce35231b6c/dilithium_py-1.5.1-py3-none-any.whl", hash = "sha256:21ab0cbd56e959d22b9dca59bd8af0e2a6f73703b14ad71d483ecf70438c73d7", size = 39908, upload-time = "2026-10-13T13:40:10.419Z" },
 ]
 
 [[package]]
@@ -119,6 +128,39 @@ wheels = [
 ]
 
 [[package]]
+name = "tls-conformance"
+version = "0.0.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "dilithium-py" },
+    { name = "kyber-py" },
+    { name = "pytest" },
+    { name = "tlsfuzzer" },
+    { name = "tlslite-ng" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "ruff" },
+    { name = "ty" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "dilithium-py", specifier = ">=1.5.1" },
+    { name = "kyber-py", specifier = ">=1.2.0" },
+    { name = "pytest", specifier = ">=8" },
+    { name = "tlsfuzzer", git = "https://github.com/tlsfuzzer/tlsfuzzer.git?rev=bf7f579dc0e65498cfb21b60e9b152f6bd84a3bf" },
+    { name = "tlslite-ng", git = "https://github.com/tlsfuzzer/tlslite-ng.git?rev=02d1506badb16473faf50ebc3a413c6d789fe31f" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "ruff", specifier = ">=0.15.16" },
+    { name = "ty", specifier = ">=0.0.44" },
+]
+
+[[package]]
 name = "tlsfuzzer"
 version = "0.0.1"
 source = { git = "https://github.com/tlsfuzzer/tlsfuzzer.git?rev=bf7f579dc0e65498cfb21b60e9b152f6bd84a3bf#bf7f579dc0e65498cfb21b60e9b152f6bd84a3bf" }
@@ -158,35 +200,4 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/b5/64/0fca31db8c48dc72285f17b878e2c6a015279ab04a26e16f62abb384094f/ty-0.0.85-py3-none-win32.whl", hash = "sha256:0742d21a002481af8d2324b16ce5df210b5bb7673b0ea1096cfc02745c6b7280", size = 13410281, upload-time = "2026-10-06T22:05:34.418Z" },
     { url = "https://files.pythonhosted.org/packages/f6/a8/65d865185ecb18ee45b85cd99b34aedb3d8a4a9fe0438dab695e1390dbb7/ty-0.0.85-py3-none-win_amd64.whl", hash = "sha256:2636f8255b97c357dac1f9f50ca58f58a49642c8adb5c76643f483401a577014", size = 14112013, upload-time = "2026-10-06T22:05:36.946Z" },
     { url = "https://files.pythonhosted.org/packages/24/40/110b4f01af47fbb061f03e2f8e85cb30dd3d9ea614b2059dfaa058a044a5/ty-0.0.85-py3-none-win_arm64.whl", hash = "sha256:953574167a79d9dba7781238879955fa37fea405393710bfe53069ac82dff4d9", size = 13825189, upload-time = "2026-10-06T22:05:39.467Z" },
-]
-
-[[package]]
-name = "tls-conformance"
-version = "0.0.0"
-source = { virtual = "." }
-dependencies = [
-    { name = "kyber-py" },
-    { name = "pytest" },
-    { name = "tlsfuzzer" },
-    { name = "tlslite-ng" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "ruff" },
-    { name = "ty" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "kyber-py", specifier = ">=1.2.0" },
-    { name = "pytest", specifier = ">=8" },
-    { name = "tlsfuzzer", git = "https://github.com/tlsfuzzer/tlsfuzzer.git?rev=bf7f579dc0e65498cfb21b60e9b152f6bd84a3bf" },
-    { name = "tlslite-ng", git = "https://github.com/tlsfuzzer/tlslite-ng.git?rev=02d1506badb16473faf50ebc3a413c6d789fe31f" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "ruff", specifier = ">=0.15.16" },
-    { name = "ty", specifier = ">=0.0.44" },
 ]

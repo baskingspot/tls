@@ -26,6 +26,18 @@ pub fn testSigner() !tls.signature.PrivateKey {
     return .fromP256Scalar(scalar[0..32]);
 }
 
+pub fn testMldsaCertDer() []const u8 {
+    return &fixtures.mldsa65_leaf_mldsa_der;
+}
+
+pub fn testMldsaClientCertDer() []const u8 {
+    return &fixtures.mldsa65_client_der;
+}
+
+pub fn testMldsaSigner() !tls.signature.PrivateKey {
+    return .fromPem(.mldsa65, fixtures.mldsa65_leaf_key_pem);
+}
+
 pub fn testRsaCertDer() []const u8 {
     return &fixtures.rsa_pss_cert_der;
 }
