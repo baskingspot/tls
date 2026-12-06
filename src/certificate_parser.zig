@@ -15,6 +15,9 @@ const std = @import("std");
 const stdx = @import("stdx");
 const Io = std.Io;
 const crypto = std.crypto;
+/// Provider seam for ML-DSA, whose verification runs inside the linked
+/// libcrypto on those backends and in tree on native.
+const backend = @import("crypto");
 const mem = std.mem;
 const testing = std.testing;
 const assert = std.debug.assert;
@@ -42,6 +45,11 @@ pub const Algorithm = enum {
     rsassaPss_with_SHA256,
     rsassaPss_with_SHA384,
     rsassaPss_with_SHA512,
+    /// RFC 9881 §2 — pure ML-DSA. The parameters field is absent and the
+    /// algorithm hashes internally, so no digest is named here.
+    ml_dsa_44,
+    ml_dsa_65,
+    ml_dsa_87,
 
     pub const map = std.StaticStringMap(Algorithm).initComptime(.{
         .{ &.{ 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x05 }, .sha1WithRSAEncryption },
@@ -56,6 +64,10 @@ pub const Algorithm = enum {
         .{ &.{ 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x02 }, .md2WithRSAEncryption },
         .{ &.{ 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x04 }, .md5WithRSAEncryption },
         .{ &.{ 0x2B, 0x65, 0x70 }, .curveEd25519 },
+        // RFC 9881 §2 — id-ML-DSA-44/65/87 (2.16.840.1.101.3.4.3.17/18/19).
+        .{ &.{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11 }, .ml_dsa_44 },
+        .{ &.{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12 }, .ml_dsa_65 },
+        .{ &.{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13 }, .ml_dsa_87 },
     });
 
     pub fn Hash(comptime algorithm: Algorithm) type {
@@ -77,6 +89,11 @@ pub const Algorithm = enum {
             => crypto.hash.sha2.Sha512,
             .md2WithRSAEncryption => @compileError("unimplemented"),
             .md5WithRSAEncryption => crypto.hash.Md5,
+            // FIPS 204 §5.2 — pure ML-DSA hashes the message internally; a
+            // caller-visible digest would be HashML-DSA, which TLS does not use.
+            .ml_dsa_44, .ml_dsa_65, .ml_dsa_87 => @compileError(
+                "ML-DSA hashes internally; it has no external digest",
+            ),
         };
     }
 };
@@ -86,12 +103,18 @@ const AlgorithmCategory = enum {
     rsassa_pss,
     X9_62_id_ecPublicKey,
     curveEd25519,
+    ml_dsa_44,
+    ml_dsa_65,
+    ml_dsa_87,
 
     pub const map = std.StaticStringMap(AlgorithmCategory).initComptime(.{
         .{ &.{ 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01 }, .rsaEncryption },
         .{ &.{ 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0A }, .rsassa_pss },
         .{ &.{ 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01 }, .X9_62_id_ecPublicKey },
         .{ &.{ 0x2B, 0x65, 0x70 }, .curveEd25519 },
+        .{ &.{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11 }, .ml_dsa_44 },
+        .{ &.{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12 }, .ml_dsa_65 },
+        .{ &.{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13 }, .ml_dsa_87 },
     });
 };
 
@@ -572,6 +595,9 @@ pub const Parsed = struct {
         rsassa_pss: ?PssParameters,
         X9_62_id_ecPublicKey: NamedCurve,
         curveEd25519: void,
+        ml_dsa_44: void,
+        ml_dsa_65: void,
+        ml_dsa_87: void,
     };
 
     pub const Validity = struct {
@@ -1013,6 +1039,10 @@ pub const Parsed = struct {
         CertificateSignatureInvalid,
         CertificateSignatureUnsupportedBitCount,
         CertificateSignatureNamedCurveUnsupported,
+        /// The selected crypto backend failed inside a provider call. This is
+        /// not a verdict on the certificate; the handshake reports it as
+        /// `internal_error` (RFC 8446 §6.2).
+        LibcryptoFailed,
     };
 
     /// This function verifies:
@@ -1073,6 +1103,31 @@ pub const Parsed = struct {
             .rsassaPss_with_SHA512,
             => |algorithm| return verifyRsaPss(
                 algorithm.Hash(),
+                parsed_subject.message(),
+                parsed_subject.signature(),
+                parsed_issuer.pub_key_algo,
+                parsed_issuer.pubKey(),
+            ),
+
+            // RFC 9881 §2, draft-ietf-tls-mldsa-06 §3 — pure ML-DSA over the
+            // TBSCertificate, empty FIPS 204 context, signature scheme and
+            // issuer key parameter set must agree.
+            .ml_dsa_44 => return verifyMlDsa(
+                .mldsa44,
+                parsed_subject.message(),
+                parsed_subject.signature(),
+                parsed_issuer.pub_key_algo,
+                parsed_issuer.pubKey(),
+            ),
+            .ml_dsa_65 => return verifyMlDsa(
+                .mldsa65,
+                parsed_subject.message(),
+                parsed_subject.signature(),
+                parsed_issuer.pub_key_algo,
+                parsed_issuer.pubKey(),
+            ),
+            .ml_dsa_87 => return verifyMlDsa(
+                .mldsa87,
                 parsed_subject.message(),
                 parsed_subject.signature(),
                 parsed_issuer.pub_key_algo,
@@ -2473,6 +2528,23 @@ pub fn parse(cert: Certificate) ParseError!Parsed {
             break :pub_key_algo .{ .X9_62_id_ecPublicKey = named_curve };
         },
         .curveEd25519 => .curveEd25519,
+        // RFC 9881 §2 — the parameters field MUST be absent. A NULL or any
+        // other AlgorithmIdentifier parameter is a malformed ML-DSA SPKI.
+        .ml_dsa_44 => ml_dsa_public_key: {
+            if (pub_key_algo_elem.slice.end != pub_key_signature_algorithm.slice.end)
+                return error.CertificateFieldHasWrongDataType;
+            break :ml_dsa_public_key .ml_dsa_44;
+        },
+        .ml_dsa_65 => ml_dsa_public_key: {
+            if (pub_key_algo_elem.slice.end != pub_key_signature_algorithm.slice.end)
+                return error.CertificateFieldHasWrongDataType;
+            break :ml_dsa_public_key .ml_dsa_65;
+        },
+        .ml_dsa_87 => ml_dsa_public_key: {
+            if (pub_key_algo_elem.slice.end != pub_key_signature_algorithm.slice.end)
+                return error.CertificateFieldHasWrongDataType;
+            break :ml_dsa_public_key .ml_dsa_87;
+        },
     };
     const pub_key_elem = try der.Element.parse(cert_bytes, pub_key_signature_algorithm.slice.end);
     const pub_key = try parseBitString(cert, pub_key_elem);
@@ -3041,7 +3113,19 @@ fn parseSignatureAlgorithmIdentifier(bytes: []const u8, sig_algo: der.Element) P
     if (algo_elem.identifier.tag != .object_identifier)
         return error.CertificateFieldHasWrongDataType;
     const oid_bytes = bytes[algo_elem.slice.start..algo_elem.slice.end];
-    if (Algorithm.map.get(oid_bytes)) |alg| return alg;
+    if (Algorithm.map.get(oid_bytes)) |alg| {
+        // RFC 9881 §2 — the ML-DSA AlgorithmIdentifier parameters field MUST
+        // be absent. A NULL is the encoding an RSA-minded generator reaches
+        // for, and accepting it would admit two spellings of one algorithm.
+        switch (alg) {
+            .ml_dsa_44, .ml_dsa_65, .ml_dsa_87 => {
+                if (algo_elem.slice.end != sig_algo.slice.end)
+                    return error.CertificateFieldHasWrongDataType;
+            },
+            else => {},
+        }
+        return alg;
+    }
     if (mem.eql(u8, oid_bytes, &rsassa_pss_oid))
         return parseRsaPssSignatureAlgorithm(bytes, algo_elem.slice.end, sig_algo.slice.end);
     return error.CertificateHasUnrecognizedObjectId;
@@ -3131,6 +3215,37 @@ fn parseRsaEncryptionParameters(
 
 // RFC 4055 §2.1 — rsaEncryption AlgorithmIdentifier parameters are exactly
 // NULL, not absent, a different type, or a valid NULL followed by more data.
+// RFC 9881 §2 — an ML-DSA AlgorithmIdentifier carries no parameters. A NULL
+// after the OID is a different encoding of the same algorithm and is rejected
+// before a verifier ever sees it.
+test "ML-DSA signature AlgorithmIdentifier rejects parameters" {
+    const params_present = [_]u8{
+        0x30, 0x0d, // SEQUENCE, 13 content bytes
+        0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12, // id-ML-DSA-65
+        0x05, 0x00, // NULL
+    };
+    const element = try der.Element.parse(&params_present, 0);
+    try testing.expectError(
+        error.CertificateFieldHasWrongDataType,
+        parseSignatureAlgorithmIdentifier(&params_present, element),
+    );
+
+    const params_absent = [_]u8{
+        0x30, 0x0b, // SEQUENCE, 11 content bytes
+        0x06, 0x09,
+        0x60, 0x86,
+        0x48, 0x01,
+        0x65, 0x03,
+        0x04, 0x03,
+        0x12,
+    };
+    const absent_element = try der.Element.parse(&params_absent, 0);
+    try testing.expectEqual(
+        Algorithm.ml_dsa_65,
+        try parseSignatureAlgorithmIdentifier(&params_absent, absent_element),
+    );
+}
+
 test "rsaEncryption SubjectPublicKeyInfo parameters require exactly NULL" {
     try parseRsaEncryptionParameters("\x05\x00", 0, 2);
     try testing.expectError(
@@ -3342,6 +3457,42 @@ fn verifyEd25519(
         error.SignatureVerificationFailed => return error.CertificateSignatureInvalid,
         error.InvalidEncoding => return error.CertificateSignatureInvalid,
         error.WeakPublicKey => return error.CertificateSignatureInvalid,
+    };
+}
+
+/// RFC 9881 §2 and draft-ietf-tls-mldsa-06 §3.1 — an ML-DSA certificate
+/// signature is pure ML-DSA over the TBSCertificate with the empty FIPS 204
+/// context string. The parameter set is fixed by the issuer's key OID. Lengths
+/// are checked here so a truncated issuer key and a truncated signature keep
+/// distinct errors instead of collapsing into one backend verdict.
+fn verifyMlDsa(
+    comptime parameter_set: backend.mldsa.ParameterSet,
+    message: []const u8,
+    encoded_sig: []const u8,
+    pub_key_algo: Parsed.PubKeyAlgo,
+    encoded_pub_key: []const u8,
+) Parsed.VerifyError!void {
+    const expected_key: Parsed.PubKeyAlgo = switch (parameter_set) {
+        .mldsa44 => .ml_dsa_44,
+        .mldsa65 => .ml_dsa_65,
+        .mldsa87 => .ml_dsa_87,
+    };
+    if (std.meta.activeTag(pub_key_algo) != std.meta.activeTag(expected_key))
+        return error.CertificateSignatureAlgorithmMismatch;
+    if (encoded_pub_key.len != @as(usize, parameter_set.publicKeyLen()))
+        return error.CertificatePublicKeyInvalid;
+    if (encoded_sig.len != @as(usize, parameter_set.signatureLen()))
+        return error.CertificateSignatureInvalidLength;
+    return backend.mldsa.verify(
+        parameter_set,
+        encoded_pub_key,
+        message,
+        encoded_sig,
+    ) catch |err| switch (err) {
+        // Both lengths were checked above, so InvalidEncoding can only mean
+        // the signature no longer decodes as one FIPS 204 encoding.
+        error.InvalidEncoding, error.SignatureVerificationFailed => error.CertificateSignatureInvalid,
+        error.LibcryptoFailed => error.LibcryptoFailed,
     };
 }
 

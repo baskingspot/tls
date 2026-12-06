@@ -3,6 +3,7 @@
 //! RFC 8446 §4.4.2.2
 const std = @import("std");
 const mem = std.mem;
+const testing = std.testing;
 const capabilities = @import("capabilities.zig");
 const Certificate = @import("certificate_parser.zig");
 const fuzz_compat = @import("fuzz_compat.zig");
@@ -157,6 +158,11 @@ pub fn certificateSignatureScheme(algorithm: Certificate.Algorithm) ?SignatureSc
         .rsassaPss_with_SHA384 => .rsa_pss_rsae_sha384,
         .rsassaPss_with_SHA512 => .rsa_pss_rsae_sha512,
         .curveEd25519 => .ed25519,
+        // RFC 9881 §2, draft-ietf-tls-mldsa-06 §3 — one code point per FIPS
+        // 204 set, the same OID in chains and CertificateVerify.
+        .ml_dsa_44 => .mldsa44,
+        .ml_dsa_65 => .mldsa65,
+        .ml_dsa_87 => .mldsa87,
         else => null,
     };
 }
@@ -281,6 +287,28 @@ fn fuzzPolicy(_: void, input: []const u8) !void {
             &.{ .ecdsa_secp256r1_sha256, .rsa_pss_rsae_sha256 },
         ) catch return,
     }
+}
+
+// RFC 9881 §2 — ML-DSA certificate signatures map to their TLS code points,
+// and an accepted-scheme list without the matching scheme rejects the chain.
+test "certificate policy: ML-DSA chain schemes map and gate" {
+    try testing.expectEqual(
+        SignatureScheme.mldsa44,
+        certificateSignatureScheme(.ml_dsa_44),
+    );
+    try testing.expectEqual(
+        SignatureScheme.mldsa65,
+        certificateSignatureScheme(.ml_dsa_65),
+    );
+    try testing.expectEqual(
+        SignatureScheme.mldsa87,
+        certificateSignatureScheme(.ml_dsa_87),
+    );
+    try verifyCertificateSignatureAlgorithm(.ml_dsa_65, &.{.mldsa65});
+    try testing.expectError(
+        error.CertificateSignatureAlgorithmRejected,
+        verifyCertificateSignatureAlgorithm(.ml_dsa_65, &.{.ecdsa_secp256r1_sha256}),
+    );
 }
 
 // RFC 5280 §4.2.1.3, §4.2.1.12 and RFC 8446 §4.4.2.2 — synthetic Parsed

@@ -77,9 +77,9 @@ const native_groups: []const NamedGroup = &.{
 /// construction and is not an approved scheme.
 const approved_groups: []const NamedGroup = &.{ .secp256r1, .secp384r1 };
 
-/// Certificate-chain signature schemes (RFC 8446 §4.4.2.2). Chain signatures
-/// verify in tree on every backend, so the list does not vary.
-const chain_signature_schemes: []const SignatureScheme = &.{
+/// Certificate-chain signature schemes every backend verifies in tree
+/// (RFC 8446 §4.4.2.2).
+const classical_chain_signature_schemes: []const SignatureScheme = &.{
     .rsa_pkcs1_sha256,
     .rsa_pkcs1_sha384,
     .rsa_pkcs1_sha512,
@@ -90,6 +90,49 @@ const chain_signature_schemes: []const SignatureScheme = &.{
     .rsa_pss_rsae_sha512,
     .ed25519,
 };
+
+/// ML-DSA chain schemes, one row per parameter set with the seam's name for
+/// it. Presence follows `crypto.mldsa.supports`, which is comptime: a header
+/// set without the provider symbols drops the scheme instead of advertising
+/// it. Native always has all three in std.
+const mldsa_chain_signature_schemes = [_]struct {
+    scheme: SignatureScheme,
+    set: backend.mldsa.ParameterSet,
+}{
+    .{ .scheme = .mldsa44, .set = .mldsa44 },
+    .{ .scheme = .mldsa65, .set = .mldsa65 },
+    .{ .scheme = .mldsa87, .set = .mldsa87 },
+};
+
+/// Certificate-chain signature schemes (RFC 8446 §4.4.2.2): the classical
+/// in-tree set plus the ML-DSA sets this build can verify.
+const chain_signature_schemes: []const SignatureScheme = &chain_scheme_list;
+
+fn chainSchemeCount() usize {
+    var count: usize = classical_chain_signature_schemes.len;
+    inline for (mldsa_chain_signature_schemes) |row| {
+        if (backend.mldsa.supports(row.set)) count += 1;
+    }
+    return count;
+}
+
+fn chainSchemeList() [chainSchemeCount()]SignatureScheme {
+    var out: [chainSchemeCount()]SignatureScheme = undefined;
+    @memcpy(
+        out[0..classical_chain_signature_schemes.len],
+        classical_chain_signature_schemes,
+    );
+    var i: usize = classical_chain_signature_schemes.len;
+    inline for (mldsa_chain_signature_schemes) |row| {
+        if (backend.mldsa.supports(row.set)) {
+            out[i] = row.scheme;
+            i += 1;
+        }
+    }
+    return out;
+}
+
+const chain_scheme_list = chainSchemeList();
 
 /// Approved-only CertificateVerify keeps Ed25519 out: signing and verification
 /// run in tree, outside the linked FIPS module. This is an algorithm-policy
@@ -152,9 +195,11 @@ const openssl: Profile = .{
 ///
 /// This narrows negotiation to algorithms a NIST-approved FIPS policy covers.
 /// It is not a validation claim: tls is not a FIPS 140-3 validated module, and
-/// signature verification, the TLS key schedule, all randomness, and (on
-/// OpenSSL) the transcript hash and EC key construction run outside the linked
-/// module. `PRODUCTION_READINESS.md` lists what runs where.
+/// classical signature verification, the TLS key schedule, all randomness, and
+/// (on OpenSSL) the transcript hash and EC key construction run outside the
+/// linked module. ML-DSA chain verification is the exception: it runs inside
+/// the provider on the libcrypto backends (#245). `PRODUCTION_READINESS.md`
+/// lists what runs where.
 const openssl_approved: Profile = .{
     .cipher_suites = approved_cipher_suites,
     .client_groups = approved_groups,
@@ -171,9 +216,10 @@ const aws_lc: Profile = .{
     .certificate_signature_schemes = chain_signature_schemes,
 };
 
-/// FIPS 140-3 narrowed capability table. Signature verification is outside the
-/// validated module: certificate-chain and CertificateVerify signatures verify
-/// in-tree (#183). `-Dcrypto-approved-only=true` selects this table when
+/// FIPS 140-3 narrowed capability table. Classical signature verification is
+/// outside the validated module: certificate-chain and CertificateVerify
+/// signatures verify in-tree (#183). ML-DSA chain verification runs inside the
+/// provider (#245). `-Dcrypto-approved-only=true` selects this table when
 /// AWS-LC headers are active. The caller is responsible for ensuring the linked
 /// AWS-LC libcrypto is actually a FIPS-validated build. No runtime provider
 /// probing is performed by tls.
@@ -654,6 +700,17 @@ test "approved: chacha20_poly1305_sha256 excluded from the approved cipher_suite
         .boringssl, .native => return error.SkipZigTest,
     };
     for (suites) |suite| try testing.expect(suite != .chacha20_poly1305_sha256);
+}
+
+// draft-ietf-tls-mldsa-06 §3 — every ML-DSA chain scheme this build lists is
+// one the crypto seam can verify, and the list is empty where it cannot.
+test "certificate chain schemes follow the ML-DSA seam" {
+    inline for (.{ .mldsa44, .mldsa65, .mldsa87 }) |set| {
+        try testing.expectEqual(
+            backend.mldsa.supports(set),
+            supportsCertificateSignatureScheme(@field(SignatureScheme, @tagName(set))),
+        );
+    }
 }
 
 test "approved: x25519 excluded from the approved group capability" {

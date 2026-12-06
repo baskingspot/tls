@@ -19,6 +19,11 @@ pub const SignatureScheme = enum(u16) {
     rsa_pss_rsae_sha384 = 0x0805,
     rsa_pss_rsae_sha512 = 0x0806,
     ed25519 = 0x0807,
+    /// draft-ietf-tls-mldsa-06 §3 — pure ML-DSA, empty FIPS 204 context. The
+    /// code point serves both chain signatures and CertificateVerify.
+    mldsa44 = 0x0904,
+    mldsa65 = 0x0905,
+    mldsa87 = 0x0906,
     _,
 
     pub const supported_handshake: []const SignatureScheme = &.{
@@ -62,6 +67,9 @@ const recognized_certificate_signature_schemes = [_]SignatureScheme{
     .rsa_pss_rsae_sha384,
     .rsa_pss_rsae_sha512,
     .ed25519,
+    .mldsa44,
+    .mldsa65,
+    .mldsa87,
 };
 
 pub const max_certificate_signature_schemes = recognized_certificate_signature_schemes.len;

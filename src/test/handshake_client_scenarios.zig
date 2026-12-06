@@ -615,6 +615,48 @@ test "fuzz: HandshakeReader handles arbitrary input" {
     try fuzz_compat.fuzzBytes(fuzzHandshakeReader, {}, .{});
 }
 
+// RFC 9881 §2 and draft-ietf-tls-mldsa-06 §3.1 — the client path over a chain
+// whose root signs with ML-DSA-65 while the leaf key stays ECDSA. The chain
+// signatures verify through the provider seam; CertificateVerify still runs the
+// ordinary P-256 path.
+test "handleRecord: ML-DSA-65 root authenticates an ECDSA server leaf" {
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = "localhost",
+        .now_sec = 1_800_000_000,
+        .insecure_no_chain_anchor = true,
+        .random = .zero,
+    });
+    defer client.deinit();
+    var signer: signature.PrivateKey = try .fromP256Scalar(
+        fixtures.mldsa65_leaf_ec_scalar[0..32],
+    );
+    defer signer.deinit();
+    var server: tls.ServerHandshake = .init(.{
+        .credentials = .{ .single = try .init(
+            .init(&.{ &fixtures.mldsa65_leaf_ec_der, &fixtures.mldsa65_root_der }),
+            signer.signer(),
+        ) },
+    }, .{
+        .keypairs = try .init(.generate()),
+        .random = .zero,
+    });
+    defer server.deinit();
+
+    var client_out: [4096]u8 = undefined;
+    var server_out: [16384]u8 = undefined;
+    const hello = try client.start(&client_out);
+    client.completeWrite();
+    const sh = try server.acceptClientHello(hello, &server_out);
+    try client.processServerHello(sh[frame.header_len..]);
+    const flight = (try server.sendServerFlight(&server_out)).?;
+    var in: [16384]u8 = undefined;
+    @memcpy(in[0..flight.len], flight);
+    const event = try client.handleRecord(in[0..flight.len], &client_out);
+    try testing.expect(event == .write);
+    try testing.expect(client.isConnected());
+}
+
 // RFC 8446 §4.4.4, §5.2 — a record that verifies the server Finished but cannot
 // emit the client Finished leaves every protocol and record-key input unchanged.
 test "handleRecord: client Finished failure rolls back the whole server flight" {

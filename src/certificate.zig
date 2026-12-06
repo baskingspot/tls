@@ -2568,6 +2568,71 @@ test "chainMatchesSignatureSchemes: leaf, intermediate, and self-signed root" {
     try testing.expect(!ecdsa_only.containsAll(pss_required));
 }
 
+// RFC 9881 §2, draft-ietf-tls-mldsa-06 §3.1 — an ML-DSA certificate signature
+// is pure ML-DSA over the TBSCertificate with the empty FIPS 204 context. The
+// issuer key OID fixes the parameter set, and the chain must reject a key or a
+// signature from a different set.
+test "certificate_parser: ML-DSA-65 chain verifies and rejects tampering" {
+    const now = 1_800_000_000;
+    const parsed_root = try (Certificate{
+        .buffer = &fixtures.mldsa65_root_der,
+        .index = 0,
+    }).parse();
+    const parsed_leaf = try (Certificate{
+        .buffer = &fixtures.mldsa65_leaf_ec_der,
+        .index = 0,
+    }).parse();
+    const parsed_mldsa_leaf = try (Certificate{
+        .buffer = &fixtures.mldsa65_leaf_mldsa_der,
+        .index = 0,
+    }).parse();
+
+    try testing.expectEqual(Certificate.Algorithm.ml_dsa_65, parsed_root.signature_algorithm);
+    try testing.expectEqual(Certificate.Algorithm.ml_dsa_65, parsed_leaf.signature_algorithm);
+    try testing.expectEqual(
+        .ml_dsa_65,
+        std.meta.activeTag(parsed_root.pub_key_algo),
+    );
+    try testing.expectEqual(
+        .ml_dsa_65,
+        std.meta.activeTag(parsed_mldsa_leaf.pub_key_algo),
+    );
+
+    // Self-signed root, ECDSA leaf signed by it, ML-DSA leaf signed by it.
+    try parsed_root.verify(parsed_root, now);
+    try parsed_leaf.verify(parsed_root, now);
+    try parsed_mldsa_leaf.verify(parsed_root, now);
+
+    // The 87 root carries the same subject name and cannot stand in for the
+    // 65 root: the subject names a set the issuer key does not have.
+    const parsed_other_root = try (Certificate{
+        .buffer = &fixtures.mldsa87_root_der,
+        .index = 0,
+    }).parse();
+    try testing.expectError(
+        error.CertificateSignatureAlgorithmMismatch,
+        parsed_leaf.verify(parsed_other_root, now),
+    );
+
+    // A flipped signature byte is a verification failure, not a parse failure.
+    var tampered: [fixtures.mldsa65_leaf_ec_der.len]u8 = fixtures.mldsa65_leaf_ec_der;
+    tampered[tampered.len - 1] ^= 1;
+    const parsed_tampered = try (Certificate{
+        .buffer = &tampered,
+        .index = 0,
+    }).parse();
+    try testing.expectError(
+        error.CertificateSignatureInvalid,
+        parsed_tampered.verify(parsed_root, now),
+    );
+
+    // The chain advertises the ML-DSA code point a peer must accept.
+    const required = try chainRequiredSignatureSchemes(
+        &.{ &fixtures.mldsa65_leaf_ec_der, &fixtures.mldsa65_root_der },
+    );
+    try testing.expect(required.contains(.mldsa65));
+}
+
 // RFC 4055 §3.1, RFC 8446 §4.2.3 — an RSASSA-PSS SubjectPublicKeyInfo retains
 // its parameters, but the corresponding rsa_pss_pss_* schemes are unsupported.
 test "certificate_parser: RSASSA-PSS issuer keys return a named unsupported error" {

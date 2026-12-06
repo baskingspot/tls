@@ -7,6 +7,13 @@ All notable changes to tls are recorded here. The format follows
 
 ### Added
 
+- ML-DSA certificate-chain verification (#245): `SignatureScheme.mldsa44/65/87`
+  (0x0904/0x0905/0x0906) and the `id-ML-DSA-44/65/87` certificate
+  AlgorithmIdentifiers (2.16.840.1.101.3.4.3.17/18/19) parse, and an
+  ML-DSA-signed chain verifies through `crypto.mldsa` on native, OpenSSL,
+  AWS-LC, and BoringSSL. A `signature_algorithms_cert` offer now includes the
+  sets the selected backend can verify. CertificateVerify and ML-DSA
+  credentials are not included.
 - `ClientHandshake.negotiatedGroup()`, `ServerHandshake.negotiatedGroup()`,
   and `EstablishedSession.negotiatedGroup()`: the key-exchange group the
   connection settled on. Both roles can read it while connected and after
