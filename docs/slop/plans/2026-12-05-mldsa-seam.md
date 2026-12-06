@@ -342,3 +342,34 @@ Scratch files were in `/tmp/mldsa-probe` and `/tmp/tls-size`. They are not evide
 - Size probe: a copy of the tree with a `@compileLog` block in `src/root.zig`, `zig build test -Dcrypto=openssl`, with `crypto_max_pub_key` at 1024 and at 2592.
 
 Not run: Wycheproof or ACVP vectors, the AWS-LC and BoringSSL lanes for struct sizes, any stack-frame measurement, macOS.
+
+## Signing loader probe (2026-12-06)
+
+Corrections to the slice-5 notes above, measured after slices 1-4 landed
+(crypto `b718b53`, tls `3874f63`, `fe7afc0`). Each probe loaded the committed
+fixture seed (`/tmp/mldsa-fixtures/seed.bin`, 32 bytes) and signed
+`"baskingspot probe"`; each signature verified against the fixture SPKI with
+`d2i_PUBKEY` + one-shot `EVP_DigestVerify`.
+
+| Backend | Loader | Result |
+|---|---|---|
+| OpenSSL 3.6.5 | `EVP_PKEY_CTX_new_from_name(NULL,"ML-DSA-65",NULL)` + `EVP_PKEY_fromdata_init` + `EVP_PKEY_fromdata(..., EVP_PKEY_KEYPAIR, {OSSL_PKEY_PARAM_ML_DSA_SEED = seed, 32})` | loads, sign one-shot 3309, verifies |
+| AWS-LC 5.11.0 | `EVP_PKEY_pqdsa_new_raw_private_key(NID_MLDSA65, seed, 32)` | loads, sign one-shot 3309, verifies |
+| BoringSSL 0.20261020.0 | `EVP_PKEY_from_private_seed(EVP_pkey_ml_dsa_65(), seed, 32)` | loads, sign one-shot 3309, verifies |
+| native | `std.crypto.sign.mldsa.MLDSA65.SecretKey.fromBytes(seed)` + `signer(noise)` | API exists; not probed |
+
+The earlier "do not use `EVP_PKEY_fromdata`" line holds for verification only.
+OpenSSL's raw-private-key API rejects a 32-byte seed with "invalid key length"
+(the provider expects the expanded sk there), so `fromdata` with the seed
+parameter is the OpenSSL signing loader. BoringSSL documents the seed form as
+`EVP_PKEY_from_private_seed`, explicitly not `from_raw_private_key`.
+
+Signing is one-shot on every backend: `EVP_DigestSignInit(ctx, NULL, NULL,
+NULL, key)` then `EVP_DigestSign(ctx, sig, &len, msg, msglen)`. Signature
+lengths are the FIPS 204 sizes (3309 for 65).
+
+Open: whether the crypto seam should take the 32-byte seed or a parsed key.
+The tls side already parses PKCS#8 for Ed25519 and extracts the seed, so the
+seed is the shape that keeps DER out of the crypto dep. Open: hedged vs
+deterministic signing per backend, and whether native takes an explicit noise
+argument or draws entropy.
