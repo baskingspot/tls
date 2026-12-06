@@ -697,8 +697,20 @@ test "handleRecord: ML-DSA-65 server credential completes the handshake" {
     var in: [32768]u8 = undefined;
     @memcpy(in[0..flight.len], flight);
     const event = try client.handleRecord(in[0..flight.len], &client_out);
-    try testing.expect(event == .write);
+    const finished = switch (event) {
+        .write => |w| w,
+        else => return error.UnexpectedEvent,
+    };
+    client.completeWrite();
     try testing.expect(client.isConnected());
+
+    // The server consumes the client Finished, so both endpoints complete and
+    // the server's verification of the client's Finished covers the ML-DSA
+    // server flight it just sent.
+    var finished_copy: [4096]u8 = undefined;
+    @memcpy(finished_copy[0..finished.len], finished);
+    try server.processClientFinished(finished_copy[0..finished.len]);
+    try testing.expect(server.isConnected());
 }
 
 // RFC 8446 §4.4.4, §5.2 — a record that verifies the server Finished but cannot

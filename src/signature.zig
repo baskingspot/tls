@@ -222,21 +222,34 @@ fn decodePkcs8Pem(pem: []const u8, out: []u8) ?[]const u8 {
     return out[0..len];
 }
 
+fn isUniversal(
+    element: der.Element,
+    tag: der.Tag,
+    pc: der.PC,
+) bool {
+    return element.identifier.class == .universal and
+        element.identifier.tag == tag and
+        element.identifier.pc == pc;
+}
+
 /// RFC 9881 §2, FIPS 204 §3.2 — return the ML-DSA set when `bytes` is a
 /// PKCS#8 PrivateKeyInfo naming one, else null. Never errors: a non-PKCS#8
 /// input (SEC1, PKCS#1) is simply not ML-DSA and falls through to the backend.
 fn sniffMldsaPkcs8(bytes: []const u8) ?mldsa.ParameterSet {
     const outer = der.Element.parse(bytes, 0) catch return null;
-    if (outer.identifier.tag != .sequence or outer.slice.end != bytes.len) return null;
-    var pos = outer.slice.start;
-    const version = der.Element.parse(bytes, pos) catch return null;
-    if (version.identifier.tag != .integer) return null;
-    pos = version.slice.end;
-    const alg = der.Element.parse(bytes, pos) catch return null;
-    if (alg.identifier.tag != .sequence) return null;
+    if (!isUniversal(outer, .sequence, .constructed) or outer.slice.end != bytes.len)
+        return null;
+    const version = der.Element.parse(bytes, outer.slice.start) catch return null;
+    if (!isUniversal(version, .integer, .primitive) or
+        version.slice.end > outer.slice.end)
+        return null;
+    const alg = der.Element.parse(bytes, version.slice.end) catch return null;
+    if (!isUniversal(alg, .sequence, .constructed) or alg.slice.end > outer.slice.end)
+        return null;
     const oid = der.Element.parse(bytes, alg.slice.start) catch return null;
-    if (oid.identifier.tag != .object_identifier) return null;
-    if (oid.slice.end != alg.slice.end) return null;
+    if (!isUniversal(oid, .object_identifier, .primitive) or
+        oid.slice.end != alg.slice.end)
+        return null;
     const algorithm = CertificateParser.Algorithm.map.get(
         bytes[oid.slice.start..oid.slice.end],
     ) orelse return null;
@@ -255,13 +268,29 @@ fn parseMldsaPkcs8(bytes: []const u8, expected: mldsa.ParameterSet) ExplicitLoad
     const set = sniffMldsaPkcs8(bytes) orelse return error.InvalidEncoding;
     if (set != expected) return error.InvalidEncoding;
     const outer = der.Element.parse(bytes, 0) catch return error.InvalidEncoding;
+    if (!isUniversal(outer, .sequence, .constructed) or outer.slice.end != bytes.len)
+        return error.InvalidEncoding;
     const version = der.Element.parse(bytes, outer.slice.start) catch
+        return error.InvalidEncoding;
+    // X.509-adjacent PKCS#8 uses version 0 (RFC 5958 §2); anything else is a
+    // different structure, not another spelling of this one.
+    if (!isUniversal(version, .integer, .primitive) or
+        version.slice.end > outer.slice.end or
+        version.slice.end - version.slice.start != 1 or
+        bytes[version.slice.start] != 0)
         return error.InvalidEncoding;
     const alg = der.Element.parse(bytes, version.slice.end) catch
         return error.InvalidEncoding;
+    if (!isUniversal(alg, .sequence, .constructed) or alg.slice.end > outer.slice.end)
+        return error.InvalidEncoding;
+    const oid = der.Element.parse(bytes, alg.slice.start) catch
+        return error.InvalidEncoding;
+    if (!isUniversal(oid, .object_identifier, .primitive) or
+        oid.slice.end != alg.slice.end)
+        return error.InvalidEncoding;
     const private_key = der.Element.parse(bytes, alg.slice.end) catch
         return error.InvalidEncoding;
-    if (private_key.identifier.tag != .octetstring or
+    if (!isUniversal(private_key, .octetstring, .primitive) or
         private_key.slice.end != outer.slice.end)
         return error.InvalidEncoding;
     const inner = der.Element.parse(bytes, private_key.slice.start) catch
@@ -279,7 +308,10 @@ fn parseMldsaPkcs8(bytes: []const u8, expected: mldsa.ParameterSet) ExplicitLoad
 
 /// Derive the public key from a seed with std, which is pure key expansion on
 /// every backend; it is used by `pairsWith`, never to verify a peer.
-fn deriveMldsaPublicKey(key: MldsaKey, out: *[mldsa.ParameterSet.max_public_key_len]u8) []const u8 {
+fn deriveMldsaPublicKey(
+    key: *const MldsaKey,
+    out: *[mldsa.ParameterSet.max_public_key_len]u8,
+) []const u8 {
     return switch (key.set) {
         inline .mldsa44, .mldsa65, .mldsa87 => |set| blk: {
             const M = switch (set) {
@@ -287,7 +319,10 @@ fn deriveMldsaPublicKey(key: MldsaKey, out: *[mldsa.ParameterSet.max_public_key_
                 .mldsa65 => std.crypto.sign.mldsa.MLDSA65,
                 .mldsa87 => std.crypto.sign.mldsa.MLDSA87,
             };
-            const bytes = M.newKeyFromSeed(&key.seed).pk.toBytes();
+            // The expanded key embeds the secret vectors; wipe the expansion.
+            var key_pair = M.newKeyFromSeed(&key.seed);
+            defer secureZero(u8, mem.asBytes(&key_pair));
+            const bytes = key_pair.pk.toBytes();
             @memcpy(out[0..bytes.len], &bytes);
             break :blk out[0..bytes.len];
         },
@@ -332,6 +367,7 @@ pub const PrivateKey = struct {
     pub fn fromPem(scheme: SignatureScheme, pem: []const u8) ExplicitLoadError!PrivateKey {
         if (mldsaSetOfScheme(scheme) != null) {
             var buf: [8192]u8 = undefined;
+            defer secureZero(u8, &buf);
             const der_bytes = decodePkcs8Pem(pem, &buf) orelse
                 return error.InvalidEncoding;
             return fromDer(scheme, der_bytes);
@@ -353,6 +389,7 @@ pub const PrivateKey = struct {
     /// first handshake signature.
     pub fn fromPemAuto(pem: []const u8) LoadError!PrivateKey {
         var buf: [8192]u8 = undefined;
+        defer secureZero(u8, &buf);
         if (decodePkcs8Pem(pem, &buf)) |der_bytes| {
             if (sniffMldsaPkcs8(der_bytes)) |set| {
                 if (!mldsa.supportsSign(set)) return error.UnsupportedKeyScheme;
@@ -448,16 +485,18 @@ pub const PrivateKey = struct {
     }
 
     pub fn sign(self: *const PrivateKey, msg: []const u8, out: []u8) SignError![]const u8 {
-        switch (self.key) {
-            .mldsa => |key| {
-                if (self.scheme != mldsaSchemeOfSet(key.set))
-                    return error.UnsupportedSignatureScheme;
-                return mldsa.sign(key.set, &key.seed, msg, out) catch |err| switch (err) {
-                    error.BufferTooShort => error.BufferTooShort,
-                    error.LibcryptoFailed => error.LibcryptoFailed,
-                };
-            },
-            .provider => {},
+        if (self.key == .mldsa) {
+            const key = &self.key.mldsa;
+            if (self.scheme != mldsaSchemeOfSet(key.set))
+                return error.UnsupportedSignatureScheme;
+            // Every ML-DSA backend hedges; a caller that needs reproducible
+            // bytes cannot get them from this scheme.
+            if (self.nonce_mode == .deterministic)
+                return error.DeterministicNonceUnsupported;
+            return mldsa.sign(key.set, &key.seed, msg, out) catch |err| switch (err) {
+                error.BufferTooShort => error.BufferTooShort,
+                error.LibcryptoFailed => error.LibcryptoFailed,
+            };
         }
         if (self.scheme == .ed25519) return signEd25519(self, msg, out);
         const scheme = try toProvider(self.scheme);
@@ -489,18 +528,30 @@ pub const PrivateKey = struct {
     /// `PrivateKey` must outlive every `Signer` it handed out — swap
     /// credentials only when no in-flight handshake holds the old signer.
     pub fn pairsWith(self: *const PrivateKey, leaf_cert_der: []const u8) PairError!void {
-        switch (self.key) {
-            .mldsa => |key| {
-                const parsed = CertificateParser.parse(.{
-                    .buffer = leaf_cert_der,
-                    .index = 0,
-                }) catch return error.InvalidCertificate;
-                var storage: [mldsa.ParameterSet.max_public_key_len]u8 = undefined;
-                const derived = deriveMldsaPublicKey(key, &storage);
-                if (!mem.eql(u8, derived, parsed.pubKey())) return error.CertificateKeyMismatch;
-                return;
-            },
-            .provider => {},
+        if (self.key == .mldsa) {
+            const key = &self.key.mldsa;
+            // The contract says exactly one certificate. The certificate
+            // parser accepts trailing bytes, so check the envelope here.
+            const outer = der.Element.parse(leaf_cert_der, 0) catch
+                return error.InvalidCertificate;
+            if (!isUniversal(outer, .sequence, .constructed) or
+                outer.slice.end != leaf_cert_der.len)
+                return error.InvalidCertificate;
+            const parsed = CertificateParser.parse(.{
+                .buffer = leaf_cert_der,
+                .index = 0,
+            }) catch return error.InvalidCertificate;
+            const expected_key: CertificateParser.Parsed.PubKeyAlgo = switch (key.set) {
+                .mldsa44 => .ml_dsa_44,
+                .mldsa65 => .ml_dsa_65,
+                .mldsa87 => .ml_dsa_87,
+            };
+            if (std.meta.activeTag(parsed.pub_key_algo) != std.meta.activeTag(expected_key))
+                return error.CertificateKeyMismatch;
+            var storage: [mldsa.ParameterSet.max_public_key_len]u8 = undefined;
+            const derived = deriveMldsaPublicKey(key, &storage);
+            if (!mem.eql(u8, derived, parsed.pubKey())) return error.CertificateKeyMismatch;
+            return;
         }
         const paired = backend.sign.privateKeyPairsWithCertificate(
             self.key.provider,
@@ -617,6 +668,89 @@ test "PrivateKey.fromPemAuto: ML-DSA-65 seed signs and pairs with its leaf" {
     // The signed length is exact: one byte short is refused before signing.
     var short: [3308]u8 = undefined;
     try testing.expectError(error.BufferTooShort, key.sign(message, &short));
+}
+
+// FIPS 204 §3.2, RFC 9881 §2 — only the seed CHOICE of PKCS#8 is accepted,
+// and the envelope must be the structure it claims: version 0, universal
+// constructed SEQUENCE, absent AlgorithmIdentifier parameters, and an
+// [0] primitive OCTET STRING of exactly 32 bytes that ends the privateKey.
+test "PrivateKey.fromDer: ML-DSA PKCS#8 negatives" {
+    var buf: [256]u8 = undefined;
+    const valid = decodePkcs8Pem(fixtureMldsaLeafKeyPem(), &buf) orelse
+        return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(usize, 54), valid.len);
+    var key: PrivateKey = try .fromDer(.mldsa65, valid);
+    key.deinit();
+
+    var copy: [54]u8 = undefined;
+
+    // Version 2 is a different structure.
+    @memcpy(&copy, valid);
+    copy[4] = 2;
+    try testing.expectError(error.InvalidEncoding, PrivateKey.fromDer(.mldsa65, &copy));
+
+    // A primitive SEQUENCE is not DER.
+    @memcpy(&copy, valid);
+    copy[0] = 0x10;
+    try testing.expectError(error.InvalidEncoding, PrivateKey.fromDer(.mldsa65, &copy));
+
+    // Truncated after the seed.
+    try testing.expectError(
+        error.InvalidEncoding,
+        PrivateKey.fromDer(.mldsa65, valid[0 .. valid.len - 1]),
+    );
+
+    // A 31-byte seed.
+    @memcpy(&copy, valid);
+    copy[21] = 31;
+    try testing.expectError(error.InvalidEncoding, PrivateKey.fromDer(.mldsa65, &copy));
+
+    // The expanded-key OCTET STRING form.
+    @memcpy(&copy, valid);
+    copy[20] = 0x04;
+    try testing.expectError(error.InvalidEncoding, PrivateKey.fromDer(.mldsa65, &copy));
+
+    // The both-form SEQUENCE.
+    @memcpy(&copy, valid);
+    copy[20] = 0x30;
+    try testing.expectError(error.InvalidEncoding, PrivateKey.fromDer(.mldsa65, &copy));
+
+    // AlgorithmIdentifier parameters (NULL) after the OID.
+    const with_params = [_]u8{
+        0x30, 0x36, 0x02, 0x01, 0x00, 0x30, 0x0d, 0x06,
+        0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
+        0x03, 0x12, 0x05, 0x00, 0x04, 0x22, 0x80, 0x20,
+    } ++ valid[22..54].*;
+    try testing.expectError(
+        error.InvalidEncoding,
+        PrivateKey.fromDer(.mldsa65, &with_params),
+    );
+}
+
+// RFC 8446 §4.2.3 — a caller that asks for deterministic nonces with ML-DSA
+// gets an error, not a hedged signature that silently is not reproducible.
+test "PrivateKey.sign: ML-DSA rejects deterministic nonces" {
+    var key: PrivateKey = try .fromPem(.mldsa65, fixtureMldsaLeafKeyPem());
+    defer key.deinit();
+    key.nonce_mode = .deterministic;
+    var out: [max_certificate_verify_signature_len]u8 = undefined;
+    try testing.expectError(
+        error.DeterministicNonceUnsupported,
+        key.sign("deterministic", &out),
+    );
+}
+
+// RFC 8446 §4.4.3 — the pairsWith contract is exactly one certificate; the
+// certificate parser itself accepts trailing bytes, so the ML-DSA path checks
+// the envelope.
+test "PrivateKey.pairsWith: ML-DSA rejects trailing certificate bytes" {
+    var key: PrivateKey = try .fromPem(.mldsa65, fixtureMldsaLeafKeyPem());
+    defer key.deinit();
+    try key.pairsWith(fixtureMldsaLeafDer());
+    var padded: [fixtureMldsaLeafDer().len + 1]u8 = undefined;
+    @memcpy(padded[0..fixtureMldsaLeafDer().len], fixtureMldsaLeafDer());
+    padded[fixtureMldsaLeafDer().len] = 0;
+    try testing.expectError(error.InvalidCertificate, key.pairsWith(&padded));
 }
 
 // RFC 9881 §2 — the explicit loader pins the set and rejects a PKCS#8 whose

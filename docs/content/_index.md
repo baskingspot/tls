@@ -19,9 +19,10 @@ security review exists for native. Production builds must select
 `-Dcrypto=openssl` or `-Dcrypto=aws-lc`.
 
 Native does not support RSA signing, encrypted PEM, or ML-KEM-1024. A native
-server needs an ECDSA P-256/P-384 or Ed25519 credential. Native loads Ed25519
-keys, verifies Ed25519 chain signatures, and signs and verifies Ed25519
-CertificateVerify.
+server needs an ECDSA P-256/P-384, Ed25519, or ML-DSA credential. Native loads
+Ed25519 keys, verifies Ed25519 chain signatures, and signs and verifies
+Ed25519 CertificateVerify. It loads ML-DSA keys from a seed-only PKCS#8 and
+signs and verifies ML-DSA CertificateVerify, hedging with the entropy seam.
 
 - [Why this exists](#why-this-exists): when to reach for it, when to use something mature instead, and what the engine and libcrypto each do.
 - [Supported surface](#supported-surface): what CI exercises, what the caller owns, and what is out of scope.
@@ -165,8 +166,9 @@ framing, transcript, and record sequencing, allocates nothing on every backend.
 The protocol path is Zig. AEAD, ECDHE, CertificateVerify, and the SHA-2 under
 the key schedule come from `std.crypto` on the default native backend, or from
 libcrypto when an explicit libcrypto backend is selected. ECDSA signing and
-certificate signature verification run in-tree on every backend. Ed25519
-certificate-chain verification uses `std.crypto`. The only library C source is
+classical certificate signature verification run in-tree on every backend;
+ML-DSA verification and signing use the selected backend's implementation.
+Ed25519 certificate-chain verification uses `std.crypto`. The only library C source is
 at the edge: the partial C ABI and its example.
 
 # Supported surface

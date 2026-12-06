@@ -562,13 +562,14 @@ fn verifyIssuerNameConstraints(
 /// Verify a signature over the CertificateVerify signed content.
 ///
 /// `pub_key` is the leaf certificate's SubjectPublicKey bits: a SEC1 point for
-/// ECDSA, an RSAPublicKey for RSA. Every scheme tls accepts for CertificateVerify
-/// verifies here, on in-tree primitives rather than the crypto backend:
+/// ECDSA, an RSAPublicKey for RSA, or a raw FIPS 204 key for ML-DSA. Classical
+/// schemes verify on in-tree primitives rather than the crypto backend:
 /// std.crypto for ECDSA and Ed25519, and the RSA module in
 /// `certificate_parser.zig` for RSASSA-PSS. That module's PSS verifier had no
-/// caller before this path, so #183 is where it starts to run. No libcrypto call
-/// is reachable from here, so a peer cannot exercise the C backend through a
-/// signature. RFC 8446 §4.4.3.
+/// caller before this path, so #183 is where it starts to run. ML-DSA is the
+/// one scheme that leaves the process for verification: `crypto.mldsa.verify`
+/// runs in the linked provider on libcrypto backends, so a peer does exercise
+/// the C backend through an ML-DSA CertificateVerify (#245). RFC 8446 §4.4.3.
 fn verifySignedContent(
     scheme: SignatureScheme,
     pub_key: []const u8,
@@ -3465,12 +3466,14 @@ const fuzz_verify_schemes = [_]SignatureScheme{
     .rsa_pss_rsae_sha384,
     .rsa_pss_rsae_sha512,
     .ed25519,
+    .mldsa44,
+    .mldsa65,
+    .mldsa87,
 };
 
 /// Largest signature the target frames into a CertificateVerify message. The
-/// widest signature any accepted scheme produces is a 512-octet RSA-4096 PSS
-/// signature; anything longer is past every key the verifier takes.
-const fuzz_verify_sig_max = 1024;
+/// widest signature any accepted scheme produces is ML-DSA-87's 4,627 octets.
+const fuzz_verify_sig_max = mldsa.ParameterSet.max_signature_len;
 const fuzz_verify_header_len = 5;
 /// The CertificateVerify frame `certificateVerifyEncodedLen` reports for a
 /// signature of `fuzz_verify_sig_max` octets.

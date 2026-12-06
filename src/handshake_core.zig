@@ -3756,7 +3756,8 @@ pub const Server = struct {
         if (negotiation != null and negotiation.?.selected_psk != null) return len + 52;
         if (self.client_auth.policy != .none)
             len += certificate_request.encodedLen(capabilities.current.certificate_verify_schemes);
-        return len + creds.chain.encodedLen(&.{}) + 4 + 2 + 1 + 2 + 512 + 52;
+        return len + creds.chain.encodedLen(&.{}) + 4 + 2 + 1 +
+            4 + 2 + 2 + signature.max_certificate_verify_signature_len + 52;
     }
 
     pub fn sendNewSessionTicket(
@@ -6516,6 +6517,13 @@ test "prepared flight: flightBufferLen bounds what sendFlight writes" {
     var cert_buf: [1024]u8 = @splat(0);
     const cert = try creds.chain.encode(&cert_buf, &.{});
     try testing.expect(ee.len + cert.len + 36 < bound);
+    // The bound covers the largest CertificateVerify any credential produces,
+    // not the 512-byte RSA ceiling it used to assume (#245).
+    var max_signature: [signature.max_certificate_verify_signature_len]u8 = @splat(0);
+    try testing.expect(
+        ee.len + cert.len +
+            certificate.certificateVerifyEncodedLen(&max_signature) < bound,
+    );
 }
 
 fn coreTestPolicy() certificate.Policy {

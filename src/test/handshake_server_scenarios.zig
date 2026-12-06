@@ -3026,13 +3026,14 @@ test "record_size_limit: large flight fragmentation and short-output retry" {
         _ = try server.acceptClientHello(hello, &hello_out);
 
         if (limit == 64) {
-            const short_len = server.core.flightBufferLen(credentials, null) + frame.header_len;
-            var short: [frame.max_plaintext_len]u8 = undefined;
+            // Far shorter than any flight: the core fails on the first
+            // message it cannot fit, not on a signature-size assumption.
+            var short: [64]u8 = undefined;
             const state_before = server.core.state();
             const sequence_before = server.tx.seq;
             try testing.expectError(
                 error.BufferTooShort,
-                server.sendServerFlight(short[0..short_len]),
+                server.sendServerFlight(&short),
             );
             try testing.expectEqual(state_before, server.core.state());
             try testing.expectEqual(sequence_before, server.tx.seq);

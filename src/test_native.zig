@@ -1,6 +1,7 @@
-//! Native tests. The client engine is included so its handshake tests run on
-//! the default backend too (#249); loader tests that assert libcrypto-only
-//! behaviour skip themselves with a stated reason.
+//! Native tests. The client engine and both handshake scenario suites are
+//! included so their tests run on the default backend too (#249); loader and
+//! interop tests that assert libcrypto-only behaviour skip themselves with a
+//! stated reason.
 test {
     _ = @import("aead.zig");
     _ = @import("certificate.zig");
@@ -12,6 +13,8 @@ test {
     _ = @import("hybrid_kex.zig");
     _ = @import("mlkem.zig");
     _ = @import("RecordBuffer.zig");
+    _ = @import("test/handshake_client_scenarios.zig");
+    _ = @import("test/handshake_server_scenarios.zig");
     _ = @import("test/rsa_wycheproof.zig");
     _ = @import("x25519.zig");
 }
