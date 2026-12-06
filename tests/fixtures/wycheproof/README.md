@@ -27,3 +27,37 @@ SHA-256 checksums:
 - `rsa_pss_2048_sha256_mgf1_32_test.json`: `7f6efafc160f4816b96cbf1c12188a31051d7e3f001e27505d9edb5f2a0e325c`
 - `rsa_pss_2048_sha384_mgf1_48_test.json`: `66d464778b0b2f683a1d1a20e94f77e9472b8cc393b45f423fa08a48e677063c`
 - `rsa_pss_4096_sha512_mgf1_64_test.json`: `c93ceaa56a190c9fd4707441c5c6a75839f108202d88aec891697f9623042547`
+
+# Wycheproof ML-DSA vectors (#250)
+
+These files are unmodified Wycheproof v1 JSON vectors.
+The source revision is `c0cfeee0654850a5f407628a00381e6e685227cd`
+(main, 2026-11-29).
+The files came from `C2SP/wycheproof/testvectors_v1`.
+
+The files cover ML-DSA-44, ML-DSA-65, and ML-DSA-87 verification. They contain
+180, 210, and 241 cases respectively (the `numberOfTests` value in each file).
+The tests require every `valid` case to verify and every `invalid` case with
+an empty or absent context to fail with `InvalidEncoding` or
+`SignatureVerificationFailed`. There are no
+`acceptable` cases in this revision; if one is added, either verdict is
+accepted. Every case runs on both the OpenSSL and native backends.
+
+The vectors carry an optional `ctx` field. The seam is pure ML-DSA with the
+empty context fixed by draft-ietf-tls-mldsa-06 §3.2, so the two `valid` cases
+per file whose context is non-empty must be rejected by `crypto.mldsa.verify`.
+The driver asserts exactly two such cases per file and that each fails with
+`SignatureVerificationFailed`. The five `invalid` cases per file with a
+non-empty context are outside the seam's domain: they run, are counted in a
+separate bucket, and either verdict is accepted. Every `invalid` case with an
+empty or absent context must still fail. No case is skipped.
+
+The tests also bound every hex decode and assert that the parsed strings are
+borrowed from the embedded JSON rather than copied.
+No test downloads vectors at run time.
+
+SHA-256 checksums:
+
+- `mldsa_44_verify_test.json`: `f70759c95146ff3057ae9708438f6e8d25ba822e3af11d2e87bb20d9a9c39d0e`
+- `mldsa_65_verify_test.json`: `1ca235f61928421a173a171780beb00264ae9155dc33c52a11e1766cc7979034`
+- `mldsa_87_verify_test.json`: `54adffe10f6dad7941ffd97f77ad4e5c85cb3a54d44cf5ce1c95cb1757b9ba14`

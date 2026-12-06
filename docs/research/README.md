@@ -25,6 +25,10 @@ it.
   downstream consumers.
 - [`bettertls.md`](bettertls.md) — what Netflix's bettertls checks, and how
   the local fixtures cover the same ground.
+- [`TLS_ANVIL_MLDSA.md`](TLS_ANVIL_MLDSA.md) — why TLS-Anvil cannot exercise
+  ML-DSA, with the commands used to check.
+- [`PQC_FIPS_PROVIDER.md`](PQC_FIPS_PROVIDER.md) — what a FIPS-validated
+  ML-DSA provider would require, and what this environment provides.
 
 ## Plans
 

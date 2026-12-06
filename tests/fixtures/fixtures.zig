@@ -243,6 +243,12 @@ pub const wycheproof_rsa_pss_2048_sha384: []const u8 =
     @embedFile("wycheproof/rsa_pss_2048_sha384_mgf1_48_test.json");
 pub const wycheproof_rsa_pss_4096_sha512: []const u8 =
     @embedFile("wycheproof/rsa_pss_4096_sha512_mgf1_64_test.json");
+pub const wycheproof_mldsa44_verify: []const u8 =
+    @embedFile("wycheproof/mldsa_44_verify_test.json");
+pub const wycheproof_mldsa65_verify: []const u8 =
+    @embedFile("wycheproof/mldsa_65_verify_test.json");
+pub const wycheproof_mldsa87_verify: []const u8 =
+    @embedFile("wycheproof/mldsa_87_verify_test.json");
 
 // --- PEM key fixtures (raw, not base64-decoded) ------------------------------
 

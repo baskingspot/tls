@@ -46,6 +46,7 @@ test {
     _ = @import("test/hkdf_differential_tests.zig");
     _ = @import("test/wycheproof.zig");
     _ = @import("test/rsa_wycheproof.zig");
+    _ = @import("test/mldsa_wycheproof.zig");
     _ = @import("test/interop.zig");
     _ = @import("test/handshake_wire_goldens.zig");
     _ = @import("test/handshake_client_scenarios.zig");

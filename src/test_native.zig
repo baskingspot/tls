@@ -16,5 +16,6 @@ test {
     _ = @import("test/handshake_client_scenarios.zig");
     _ = @import("test/handshake_server_scenarios.zig");
     _ = @import("test/rsa_wycheproof.zig");
+    _ = @import("test/mldsa_wycheproof.zig");
     _ = @import("x25519.zig");
 }
