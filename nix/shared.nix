@@ -87,9 +87,12 @@ rec {
     export TLS_BORINGSSL_LIB_DIR=${pkgs.boringssl}/lib
     # The memory gate builds with the Nix loader and glibc so valgrind runs
     # inside the closure instead of against the runner's stripped system
-    # ld.so, which valgrind cannot redirect on x86_64.
-    export TLS_DYNAMIC_LINKER=${pkgs.stdenv.cc.bintools.dynamicLinker}
-    export TLS_GLIBC_LIB_DIR=${pkgs.glibc}/lib
+    # ld.so, which valgrind cannot redirect on x86_64. Linux-only: Darwin has
+    # no glibc, and the gate refuses to run there.
+    ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+      export TLS_DYNAMIC_LINKER=${pkgs.stdenv.cc.bintools.dynamicLinker}
+      export TLS_GLIBC_LIB_DIR=${pkgs.glibc}/lib
+    ''}
     # uv's managed Python does not read the NixOS CA bundle by default, so the
     # pinned tlsfuzzer driver download in
     # conformance/tests/test_tls13_mlkem.py fails certificate verification.
