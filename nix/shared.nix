@@ -7,17 +7,15 @@
 # is already short and readable; the helper `let` block was the mess.
 #
 # `pkgs` must already carry the mattware + rust-overlay overlays (applied in
-# flake.nix) so pkgs.rust-bin / pkgs.zig_0_17 / pkgs.ast-grep resolve. This file
-# never touches `inputs` (which is unavailable inside perSystem anyway).
+# flake.nix) so pkgs.rust-bin / pkgs.zig_0_17 resolve. This file never touches
+# `inputs` (which is unavailable inside perSystem anyway).
 { pkgs, lib }:
 rec {
-  ast-grep = pkgs.ast-grep {
-    ruleDirs = [ ../rules ];
-    languages.zig = {
-      grammar = pkgs.tree-sitter-grammars.tree-sitter-zig;
-      extensions = [ "zig" ];
-    };
-  };
+  # Upstream ast-grep, not a wrapper. The shared shell already supplies
+  # `baskingspot-lint` for the house rules, and `just lint-zig` passes the
+  # repo's own `rules/*.yml` with `--rule`, so a configured wrapper has no
+  # caller. The old mattware overlay provided one; nixpkgs does not.
+  ast-grep = pkgs.ast-grep;
 
   rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ../bench/rustls/rust-toolchain.toml;
 
@@ -55,11 +53,16 @@ rec {
     ];
   };
 
-  # nixpkgs-unstable flipped the default openssl to the 3.5 LTS line (2026-10-06);
-  # tls pins the 3.6 line so the default backend, the CLI interop peer, and the
-  # #121 memcheck diagnostic do not silently hop lines with a lockfile refresh.
-  # The name intentionally shadows pkgs.openssl below (the ast-grep pattern).
-  openssl = pkgs.openssl_3_6;
+  # OpenSSL 3.5 is the current LTS line. 3.6 was a feature release that went
+  # end of life upstream on 2026-11-01, so nixpkgs removes it; nixpkgs already
+  # defaults to 3.5.
+  openssl = pkgs.openssl_3_5;
+
+  # nixpkgs now ships AWS-LC with a symbol prefix (and suffixed library names).
+  # translate-c cannot evaluate the BORINGSSL_ADD_PREFIX aliases, so every
+  # shell links the unsuffixed build; build.zig still resolves the library
+  # names through pkg-config so the suffixed names keep working (#223).
+  awsLc = pkgs.aws-lc.override { symbolPrefix = null; };
 
   # commonHook is interpolated into backendShell's shellHook and used directly
   # by the base shell. It isolates the Zig caches by compiler version. The
@@ -78,8 +81,8 @@ rec {
     mkdir -p "$ZIG_GLOBAL_CACHE_DIR/tmp"
     export TLS_OPENSSL_PKG_CONFIG_PATH=${openssl.dev}/lib/pkgconfig
     export TLS_OPENSSL_LIB_DIR=${openssl.out}/lib
-    export TLS_AWS_LC_PKG_CONFIG_PATH=${pkgs.aws-lc.dev}/lib/pkgconfig
-    export TLS_AWS_LC_LIB_DIR=${pkgs.aws-lc}/lib
+    export TLS_AWS_LC_PKG_CONFIG_PATH=${awsLc.dev}/lib/pkgconfig
+    export TLS_AWS_LC_LIB_DIR=${awsLc}/lib
     export TLS_BORINGSSL_PKG_CONFIG_PATH=${boringsslPc}
     export TLS_BORINGSSL_LIB_DIR=${pkgs.boringssl}/lib
     # uv's managed Python does not read the NixOS CA bundle by default, so the
