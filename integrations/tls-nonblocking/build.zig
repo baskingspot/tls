@@ -42,7 +42,7 @@ pub fn build(b: *std.Build) void {
     report.has_side_effects = true;
     b.step("footprint", "Report per-slot TLS storage for this target").dependOn(&report.step);
 
-    const testingx = b.lazyDependency("testingx", .{ .target = target }) orelse return;
+    const testingx = b.dependencyLazy("testingx", .{ .target = target }) catch return;
     const fixtures = b.createModule(.{
         .root_source_file = tls_dep.path("tests/fixtures/fixtures.zig"),
         .target = target,

@@ -28,11 +28,11 @@ pub fn build(b: *std.Build) void {
     // testingx: plain-text test runner and comptime fixtures. Lazy — only
     // fetched when the test step is built, not when consumers use this package
     // as a dependency.
-    const testingx_dep = b.lazyDependency("testingx", .{
+    const testingx_dep: ?*std.Build.Dependency = b.dependencyLazy("testingx", .{
         // testingx declares no `optimize` option; the module is compiled at
         // the optimize mode of whatever artifact imports it.
         .target = target,
-    });
+    }) catch null;
     const test_runner: ?std.Build.Step.Compile.TestRunner = if (testingx_dep) |t|
         .{ .path = t.path("src/runner.zig"), .mode = .simple }
     else
@@ -125,10 +125,10 @@ pub fn build(b: *std.Build) void {
             },
         });
         if (example.needs_zio) {
-            const zio_dep = b.lazyDependency("zio", .{
+            const zio_dep = b.dependencyLazy("zio", .{
                 .target = target,
                 .optimize = optimize,
-            }) orelse continue;
+            }) catch continue;
             exe_mod.addImport("zio", zio_dep.module("zio"));
         }
         const example_exe = b.addExecutable(.{

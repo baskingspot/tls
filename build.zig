@@ -167,7 +167,9 @@ pub fn build(b: *Build) void {
         });
 
     if (native_crypto) {
-        const testingx_dep = b.lazyDependency("testingx", .{ .target = target });
+        const testingx_dep: ?*Build.Dependency = b.dependencyLazy("testingx", .{
+            .target = target,
+        }) catch null;
         const native_test_mod = b.createModule(.{
             .root_source_file = b.path("src/test_native.zig"),
             .target = target,
@@ -252,11 +254,11 @@ pub fn build(b: *Build) void {
     // testingx: plain-text test runner, benchmark harness, and comptime
     // fixtures. Lazy — only fetched when a development step is built, not
     // when consumers use tls as a library dependency.
-    const testingx_dep = b.lazyDependency("testingx", .{
+    const testingx_dep: ?*Build.Dependency = b.dependencyLazy("testingx", .{
         // testingx declares no `optimize` option; the module is compiled at
         // the optimize mode of whatever artifact imports it.
         .target = target,
-    });
+    }) catch null;
     const testingx_mod = if (testingx_dep) |dep| dep.module("testingx") else null;
     if (testingx_mod) |tm| test_mod.addImport("testingx", tm);
 

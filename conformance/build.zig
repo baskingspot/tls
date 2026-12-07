@@ -29,7 +29,9 @@ pub fn build(b: *std.Build) void {
     // Test fixtures module — same module as the root build. It imports
     // testingx for the comptime txtar decoders, so this build declares the
     // same lazy dependency. Lazy: only fetched when this build runs.
-    const testingx_dep = b.lazyDependency("testingx", .{ .target = target });
+    const testingx_dep: ?*std.Build.Dependency = b.dependencyLazy("testingx", .{
+        .target = target,
+    }) catch null;
     const fixtures_mod = b.createModule(.{
         .root_source_file = b.path("../tests/fixtures/fixtures.zig"),
         .target = target,

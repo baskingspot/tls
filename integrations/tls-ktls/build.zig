@@ -35,11 +35,11 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "tls", .module = tls_mod }},
     });
 
-    const testingx_dep = b.lazyDependency("testingx", .{
+    const testingx_dep: ?*std.Build.Dependency = b.dependencyLazy("testingx", .{
         // testingx declares no `optimize` option; the module is compiled at
         // the optimize mode of whatever artifact imports it.
         .target = target,
-    });
+    }) catch null;
     if (testingx_dep) |t| fixtures_mod.addImport("testingx", t.module("testingx"));
     const test_runner: ?std.Build.Step.Compile.TestRunner = if (testingx_dep) |t|
         .{ .path = t.path("src/runner.zig"), .mode = .simple }

@@ -41,7 +41,7 @@ const TlsOptions = struct {
 /// find the dependency's build.zig, which owns `addBenchExe`.
 pub fn addSteps(b: *Build, comptime root: type, opts: Options) void {
     const testingx = b.lazyImport(root, "testingx") orelse return;
-    const dep = b.lazyDependency("testingx", .{ .target = opts.target }) orelse return;
+    const dep = b.dependencyLazy("testingx", .{ .target = opts.target }) catch return;
     const testingx_mod = dep.module("testingx");
     addTlsBenchmarks(b, .{
         .target = opts.target,
@@ -61,7 +61,7 @@ pub fn addSteps(b: *Build, comptime root: type, opts: Options) void {
 /// Native registers only the tls rows. It has no libcrypto modules to import or link.
 pub fn addNativeSteps(b: *Build, comptime root: type, opts: NativeOptions) void {
     const testingx = b.lazyImport(root, "testingx") orelse return;
-    const dep = b.lazyDependency("testingx", .{ .target = opts.target }) orelse return;
+    const dep = b.dependencyLazy("testingx", .{ .target = opts.target }) catch return;
     const testingx_mod = dep.module("testingx");
     addTlsBenchmarks(b, .{
         .target = opts.target,
