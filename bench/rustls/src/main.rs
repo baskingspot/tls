@@ -305,6 +305,10 @@ fn load_config(suite: rustls::SupportedCipherSuite) -> (Arc<ClientConfig>, Arc<S
     ))
     .unwrap()
     .unwrap();
+    // The ring provider is deprecated in rustls 0.23.48 because it has no
+    // post-quantum support. This row measures the classical ring baseline;
+    // moving to aws-lc-rs would change what the benchmark reports.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::CryptoProvider {
         cipher_suites: vec![suite],
         ..ring::default_provider()
