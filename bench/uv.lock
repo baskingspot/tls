@@ -51,7 +51,7 @@ wheels = [
 [[package]]
 name = "ec2bench"
 version = "0.2.0"
-source = { git = "https://github.com/baskingspot/infra?subdirectory=harness&rev=53f1034d41ee996b61493782bc7cd743af0e4f11#53f1034d41ee996b61493782bc7cd743af0e4f11" }
+source = { git = "https://github.com/baskingspot/infra?subdirectory=harness&rev=435b055e90eb0a33f31f3c66a245de205353652a#435b055e90eb0a33f31f3c66a245de205353652a" }
 dependencies = [
     { name = "boto3" },
     { name = "click" },
@@ -227,7 +227,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "ec2bench", git = "https://github.com/baskingspot/infra?subdirectory=harness&rev=53f1034d41ee996b61493782bc7cd743af0e4f11" }]
+requires-dist = [{ name = "ec2bench", git = "https://github.com/baskingspot/infra?subdirectory=harness&rev=435b055e90eb0a33f31f3c66a245de205353652a" }]
 
 [package.metadata.requires-dev]
 dev = [

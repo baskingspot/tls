@@ -4,7 +4,7 @@ version = "0.0.0"
 description = "tls benchmark workloads for the baskingspot EC2 harness."
 requires-python = ">=3.15"
 dependencies = [
-  "ec2bench @ git+https://github.com/baskingspot/infra@53f1034d41ee996b61493782bc7cd743af0e4f11#subdirectory=harness",
+  "ec2bench @ git+https://github.com/baskingspot/infra@435b055e90eb0a33f31f3c66a245de205353652a#subdirectory=harness",
 ]
 
 [project.scripts]
