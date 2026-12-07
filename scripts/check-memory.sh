@@ -25,7 +25,22 @@ else
     output=$(mktemp -d "$PWD/zig-out/memory.XXXXXX")
 fi
 printf 'Memory evidence: %s\n' "$output"
-trap 'printf "Memory evidence retained: %s\n" "$output"' EXIT
+on_exit() {
+    local status=$?
+    if [[ $status -ne 0 ]]; then
+        # A redirected build or a silent guard can fail without a message;
+        # show the tail that explains it before the run directory is kept.
+        printf 'check-memory failed; build.log tail:\n' >&2
+        tail -n 40 "$output/build.log" >&2 || true
+        if [[ -f $output/provider-binding.log ]]; then
+            printf 'provider-binding.log tail:\n' >&2
+            tail -n 20 "$output/provider-binding.log" >&2 || true
+        fi
+    fi
+    printf 'Memory evidence retained: %s\n' "$output"
+    exit "$status"
+}
+trap on_exit EXIT
 
 git rev-parse HEAD > "$output/revision.txt"
 git status --porcelain=v1 > "$output/worktree.txt"
