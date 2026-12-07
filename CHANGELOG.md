@@ -5,6 +5,8 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-07
+
 ### Added
 
 - `HybridPolicy.classical_fallback`: `.allow` (the default) keeps a hybrid
