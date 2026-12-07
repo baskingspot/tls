@@ -85,6 +85,11 @@ rec {
     export TLS_AWS_LC_LIB_DIR=${awsLc}/lib
     export TLS_BORINGSSL_PKG_CONFIG_PATH=${boringsslPc}
     export TLS_BORINGSSL_LIB_DIR=${pkgs.boringssl}/lib
+    # The memory gate builds with the Nix loader and glibc so valgrind runs
+    # inside the closure instead of against the runner's stripped system
+    # ld.so, which valgrind cannot redirect on x86_64.
+    export TLS_DYNAMIC_LINKER=${pkgs.stdenv.cc.bintools.dynamicLinker}
+    export TLS_GLIBC_LIB_DIR=${pkgs.glibc}/lib
     # uv's managed Python does not read the NixOS CA bundle by default, so the
     # pinned tlsfuzzer driver download in
     # conformance/tests/test_tls13_mlkem.py fails certificate verification.
@@ -111,6 +116,7 @@ rec {
       jq
       llvm
       openssl.bin
+      patchelf # check-memory points the diagnostics at the closure loader.
       pkg-config
       rustToolchain
       uv
