@@ -27,6 +27,10 @@ All notable changes to tls are recorded here. The format follows
   to 4,627 bytes, so a server with an ML-DSA certificate needs a flight buffer
   large enough for the 4,627-byte signature and, for client auth, a leaf
   storage large enough for the certificate.
+- The C ABI gains `BASKINGSPOT_TLS_MAX_RECORD_LEN` (16,645) and
+  `baskingspot_tls_max_record_len()`, the largest record a caller must be able
+  to receive after the post-quantum default. `examples/c_client.c` asserts the
+  header and the engine agree, so the two cannot drift.
 - `ClientHandshake.negotiatedGroup()`, `ServerHandshake.negotiatedGroup()`,
   and `EstablishedSession.negotiatedGroup()`: the key-exchange group the
   connection settled on. Both roles can read it while connected and after
