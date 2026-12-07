@@ -32,9 +32,15 @@ on_exit() {
         # show the tail that explains it before the run directory is kept.
         printf 'check-memory failed; build.log tail:\n' >&2
         tail -n 40 "$output/build.log" >&2 || true
-        if [[ -f $output/provider-binding.log ]]; then
-            printf 'provider-binding.log tail:\n' >&2
-            tail -n 20 "$output/provider-binding.log" >&2 || true
+        for log in provider-binding test-valgrind test; do
+            if [[ -f $output/$log.log ]]; then
+                printf '%s.log tail:\n' "$log" >&2
+                tail -n 30 "$output/$log.log" >&2 || true
+            fi
+        done
+        if [[ -f $output/benchmark-valgrind.log ]]; then
+            printf 'benchmark-valgrind.log tail:\n' >&2
+            tail -n 30 "$output/benchmark-valgrind.log" >&2 || true
         fi
     fi
     printf 'Memory evidence retained: %s\n' "$output"
