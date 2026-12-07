@@ -15,11 +15,11 @@
         // `examples/zio_client.zig` proving the integration. Lazy so a consumer
         // of tls-std never fetches an I/O runtime it did not ask for.
         .zio = .{
-            // v0.19.1 is the first tagged release past the old commit pin. It
-            // carries zio #735, which drops the reserved AArch64 FFR clobber
-            // that made Zig report a successful build as a failure (#104).
-            .url = "git+https://github.com/lalinsky/zio?ref=v0.19.1#4daa0c0a9522a37c4d28e3dcec2515cc955abe71",
-            .hash = "zio-0.19.1-xHbVVJXzKwAKLRAABWeDvQG9Dg1kf9FM3haWG0YqtScn",
+            // v0.20.1 carries zio #735, which drops the reserved AArch64 FFR
+            // clobber that made Zig report a successful build as a failure
+            // (#104).
+            .url = "https://github.com/lalinsky/zio/archive/refs/tags/v0.20.1.tar.gz",
+            .hash = "zio-0.20.1-xHbVVI0wLwDgE2dXWDCWH0UfCQYEhnBYHs1Td12oAGeR",
             .lazy = true,
         },
         // Test-only: plain-text test runner. Lazy so consumers never fetch it.
