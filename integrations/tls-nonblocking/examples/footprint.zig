@@ -1,5 +1,6 @@
 //! Connection-slot storage, excluding shared credentials and backend allocations.
 const std = @import("std");
+const print = std.debug.print;
 const transport = @import("tls_nonblocking");
 const tls = transport.core;
 
@@ -28,7 +29,7 @@ const ClientSlot = struct {
 };
 
 pub fn main() void {
-    std.debug.print(
+    print(
         \\Server: {d} bytes
         \\Server RX record storage: {d} bytes
         \\Server TX record storage: {d} bytes
