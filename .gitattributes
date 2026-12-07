@@ -1,1 +1,3 @@
 docs/ export-ignore
+# Test-only vectors; the release tarball keeps them out of every consumer download.
+tests/fixtures/wycheproof/ export-ignore
