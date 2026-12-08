@@ -100,6 +100,10 @@ All notable changes to tls are recorded here. The format follows
 - Hybrid groups lead `supported_groups` and `key_share` in the client hello, so
   a server that breaks ties by client order reaches the post-quantum group
   first. A classical hello is byte-identical to before.
+- The client hello grows by about 20 bytes on every backend that verifies
+  ML-DSA: `signature_algorithms` and `signature_algorithms_cert` name the
+  ML-DSA sets, which adds four schemes to the first list and six to the
+  second. A captured 0.5 hello or an exact-size fixture no longer matches.
 - **Breaking:** `handshake_core.Client.acceptHelloRetryRequest` now rejects an
   HRR that names a group the ClientHello did not advertise
   (`error.UnsupportedKeyShareGroup`) or one it already shared
