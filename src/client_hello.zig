@@ -66,14 +66,13 @@ const SniNameType = enum(u8) {
 
 const sni_overhead = 2 + 1 + 2; // ServerNameList length + NameType + name length field
 
-fn bodyFixedLen(cipher_count: usize) usize {
-    return 2 + // legacy_version
-        32 + // random
-        1 + // legacy_session_id length
-        2 + cipher_count * 2 + // cipher_suites
-        2 + // legacy_compression_methods
-        2; // extensions length
-}
+const body_fixed_len =
+    2 + // legacy_version
+    32 + // random
+    1 + // legacy_session_id length
+    2 + cipher_suite_count * 2 + // cipher_suites
+    2 + // legacy_compression_methods
+    2; // extensions length
 
 const ext_supported_versions_len = ext_header_len + 1 + 2;
 /// psk_key_exchange_modes (RFC 8446 §4.2.9): ext header + 1-byte list len +
@@ -230,46 +229,24 @@ const ExtensionsLenError = error{
 /// twin, psk_key_exchange_modes, and key_share. Caller-supplied extensions are
 /// counted by each caller, because each flight frames them in a different
 /// position relative to pre_shared_key.
-fn shareEntryLen(group: NamedGroup, params: EncodeParams) usize {
-    const data_len: usize = switch (group) {
-        .x25519 => x25519.public_length,
-        .secp256r1 => p256.public_length,
-        .secp384r1 => p384.public_length,
-        .x25519_mlkem768, .secp256r1_mlkem768, .secp384r1_mlkem1024 => blk: {
-            const share = params.hybrid_share orelse return 0;
-            break :blk share.data.len;
-        },
-        else => 0,
-    };
-    return 2 + 2 + data_len;
-}
-
 fn baseExtensionsLen(
-    params: EncodeParams,
+    server_name: ?[]const u8,
+    alpn_protocols: AlpnProtocols,
+    include_p256: bool,
+    include_p384: bool,
+    hybrid_groups: []const NamedGroup,
+    kem: ?KemShare,
 ) ExtensionsLenError!u16 {
-    const server_name = params.server_name;
-    const alpn_protocols = params.alpn_protocols;
-    const include_p256 = params.public_key_p256 != null;
-    const include_p384 = params.public_key_p384 != null;
     const sni: usize = if (server_name) |n| try sniExtLen(n) else 0;
     const alpn: usize = if (alpn_protocols.len == 0) 0 else try alpnExtLen(alpn_protocols);
-    const groups_len: usize = if (params.key_share_groups) |groups|
-        2 + groups.len * 2
-    else
-        2 + groupCount(include_p256, include_p384, params.hybrid_groups) * 2;
-    const shares_len: usize = if (params.key_share_groups) |groups| blk: {
-        var total: usize = 2;
-        for (groups) |group| total += shareEntryLen(group, params);
-        break :blk total;
-    } else 2 + keySharesLen(include_p256, include_p384, params.hybrid_share);
     const total: usize = sni +
         alpn +
         ext_supported_versions_len +
-        ext_header_len + groups_len +
+        ext_header_len + 2 + groupCount(include_p256, include_p384, hybrid_groups) * 2 +
         ext_sig_algs_len +
         ext_sig_algs_cert_len +
         ext_psk_kem_len +
-        ext_header_len + shares_len;
+        ext_header_len + 2 + keySharesLen(include_p256, include_p384, kem);
     if (total > std.math.maxInt(u16)) return error.ExtensionTooLong;
     return @intCast(total);
 }
@@ -280,10 +257,6 @@ fn baseExtensionsLen(
 // ast-grep-ignore: public-struct-field-default -- options bag: call sites override one knob
 pub const EncodeParams = struct {
     random: Random,
-    /// Cipher suites offered in this flight, in order. The default is the
-    /// build's capability table; an override must be non-empty and every entry
-    /// must be one this build implements.
-    cipher_suites: []const CipherSuite = supported_cipher_suites,
     /// The X25519 share. Emitted only when this build advertises X25519, so an
     /// approved-only build needs `public_key_p256` to carry the first flight.
     public_key: x25519.PublicKey,
@@ -298,10 +271,6 @@ pub const EncodeParams = struct {
     /// how a HelloRetryRequest is provoked.
     hybrid_groups: []const NamedGroup = &.{},
     hybrid_share: ?KemShare = null,
-    /// Replaces supported_groups and the key_share entries entirely, in order.
-    /// Null keeps the hybrid groups, the present keypairs, and one share per
-    /// present keypair.
-    key_share_groups: ?[]const NamedGroup = null,
     /// RFC 8449 §4 — the largest TLSInnerPlaintext this client can receive.
     record_size_limit: ?u16 = null,
     /// Extensions the engine frames verbatim after its own. `pre_shared_key`
@@ -315,12 +284,6 @@ pub const EncodeParams = struct {
 /// error here instead of a silent widening of the public surface.
 pub const EncodeError = error{
     BufferTooShort,
-    EmptyKeyShareGroups,
-    UnsupportedGroup,
-    /// The cipher-suite list is empty or names a suite this build does not
-    /// implement.
-    EmptyCipherSuites,
-    UnsupportedCipherSuite,
     /// Server name policy (RFC 6066 §3, RFC 1035 §2.3.4).
     InvalidServerName,
     ServerNameTooLong,
@@ -341,35 +304,7 @@ pub const EncodeError = error{
 
 /// Reject the caller's configuration before any size arithmetic runs, so
 /// `encodedLen` and `encode` agree on every rejection.
-const CipherSuiteListError = error{ EmptyCipherSuites, UnsupportedCipherSuite };
-
-fn validateCipherSuites(suites: []const CipherSuite) CipherSuiteListError!void {
-    if (suites.len == 0) return error.EmptyCipherSuites;
-    for (suites) |suite| {
-        if (mem.findScalar(CipherSuite, supported_cipher_suites, suite) == null)
-            return error.UnsupportedCipherSuite;
-    }
-}
-
 fn validateEncodeParams(params: EncodeParams) EncodeError!void {
-    try validateCipherSuites(params.cipher_suites);
-    if (params.key_share_groups) |groups| {
-        if (groups.len == 0) return error.EmptyKeyShareGroups;
-        var hybrid_count: usize = 0;
-        for (groups) |group| switch (group) {
-            .x25519, .secp256r1 => {},
-            .secp384r1 => if (params.public_key_p384 == null)
-                return error.UnsupportedGroup,
-            .x25519_mlkem768, .secp256r1_mlkem768, .secp384r1_mlkem1024 => {
-                hybrid_count += 1;
-                if (hybrid_count > 1) return error.InvalidHybridPolicy;
-                const share = params.hybrid_share orelse
-                    return error.InvalidHybridPolicy;
-                if (share.group != group) return error.InvalidHybridPolicy;
-            },
-            else => return error.UnsupportedGroup,
-        };
-    }
     try extension_type.validateExtraExtensions(params.extra_extensions);
     try validateHybridGroups(params.hybrid_groups, params.hybrid_share);
     if (params.record_size_limit) |limit| {
@@ -380,8 +315,14 @@ fn validateEncodeParams(params: EncodeParams) EncodeError!void {
 /// Extensions block length for `params`, including the caller's extras.
 fn encodeExtLen(params: EncodeParams) EncodeError!u16 {
     try validateEncodeParams(params);
-    const total: usize = try baseExtensionsLen(params) +
-        (if (params.record_size_limit != null) record_size_limit_ext_len else 0) +
+    const total: usize = try baseExtensionsLen(
+        params.server_name,
+        params.alpn_protocols,
+        params.public_key_p256 != null,
+        params.public_key_p384 != null,
+        params.hybrid_groups,
+        params.hybrid_share,
+    ) + (if (params.record_size_limit != null) record_size_limit_ext_len else 0) +
         try extension_type.extraExtensionsLen(params.extra_extensions);
     if (total > std.math.maxInt(u16)) return error.ExtensionTooLong;
     return @intCast(total);
@@ -391,24 +332,19 @@ fn encodeExtLen(params: EncodeParams) EncodeError!u16 {
 /// this rather than trusting a buffer size: every rejection `encode` reports
 /// for the same params is reported here first.
 pub fn encodedLen(params: EncodeParams) EncodeError!usize {
-    return handshake_header_len + bodyFixedLen(params.cipher_suites.len) + try encodeExtLen(params);
+    return handshake_header_len + body_fixed_len + try encodeExtLen(params);
 }
 
 /// Handshake header plus the fixed ClientHello body fields, through the
 /// extensions-length field. RFC 8446 §4.1.2.
-fn writePrologue(
-    w: *wire.Writer,
-    random: Random,
-    cipher_suites: []const CipherSuite,
-    ext_len: u16,
-) void {
+fn writePrologue(w: *wire.Writer, random: Random, ext_len: u16) void {
     w.appendAssumeCapacity(handshake.Type, .client_hello);
-    w.appendAssumeCapacity(u24, @intCast(bodyFixedLen(cipher_suites.len) + ext_len));
+    w.appendAssumeCapacity(u24, @intCast(body_fixed_len + ext_len));
     w.appendAssumeCapacity(ProtocolVersion, legacy_version);
     w.appendSliceAssumeCapacity(&random.data);
     w.appendAssumeCapacity(u8, 0x00); // legacy_session_id: empty
-    w.appendAssumeCapacity(u16, @intCast(cipher_suites.len * 2));
-    for (cipher_suites) |cs| w.appendAssumeCapacity(CipherSuite, cs);
+    w.appendAssumeCapacity(u16, cipher_suite_count * 2);
+    inline for (supported_cipher_suites) |cs| w.appendAssumeCapacity(CipherSuite, cs);
     w.appendAssumeCapacity(u8, 0x01); // legacy_compression_methods length
     w.appendAssumeCapacity(CompressionMethod, .no_compression);
     w.appendAssumeCapacity(u16, ext_len);
@@ -545,47 +481,6 @@ fn writeRecordSizeLimit(w: *wire.Writer, limit: ?u16) void {
     w.appendAssumeCapacity(u16, value);
 }
 
-fn writeSupportedGroupsOverride(w: *wire.Writer, groups: []const NamedGroup) void {
-    w.appendAssumeCapacity(ExtensionType, .supported_groups);
-    w.appendAssumeCapacity(u16, @intCast(2 + groups.len * 2));
-    w.appendAssumeCapacity(u16, @intCast(groups.len * 2));
-    for (groups) |group| w.appendAssumeCapacity(NamedGroup, group);
-}
-
-fn writeKeySharesOverride(
-    w: *wire.Writer,
-    groups: []const NamedGroup,
-    params: EncodeParams,
-) void {
-    var entries_len: usize = 0;
-    for (groups) |group| entries_len += shareEntryLen(group, params);
-    w.appendAssumeCapacity(ExtensionType, .key_share);
-    w.appendAssumeCapacity(u16, @intCast(2 + entries_len));
-    w.appendAssumeCapacity(u16, @intCast(entries_len));
-    for (groups) |group| {
-        w.appendAssumeCapacity(NamedGroup, group);
-        switch (group) {
-            .x25519 => {
-                w.appendAssumeCapacity(u16, x25519.public_length);
-                w.appendSliceAssumeCapacity(&params.public_key.data);
-            },
-            .secp256r1 => {
-                w.appendAssumeCapacity(u16, p256.public_length);
-                w.appendSliceAssumeCapacity(&params.public_key_p256.?.data);
-            },
-            .secp384r1 => {
-                w.appendAssumeCapacity(u16, p384.public_length);
-                w.appendSliceAssumeCapacity(&params.public_key_p384.?.data);
-            },
-            else => {
-                const share = params.hybrid_share.?;
-                w.appendAssumeCapacity(u16, @intCast(share.data.len));
-                w.appendSliceAssumeCapacity(share.data);
-            },
-        }
-    }
-}
-
 /// Caller-supplied extensions, verbatim and last. `pre_shared_key` is reserved
 /// by `validateExtraExtensions`, so appending here keeps it free to be patched
 /// in afterwards (RFC 8446 §4.2.11).
@@ -606,36 +501,28 @@ fn writeExtras(w: *wire.Writer, extras: []const extension_type.ExtraExtension) v
 /// RFC 8446 §4.1.2
 pub fn encode(out: []u8, params: EncodeParams) EncodeError![]u8 {
     const ext_len = try encodeExtLen(params);
-    const encoded_len = handshake_header_len + bodyFixedLen(params.cipher_suites.len) + ext_len;
+    const encoded_len = handshake_header_len + body_fixed_len + ext_len;
     if (out.len < encoded_len) return error.BufferTooShort;
 
     var w: wire.Writer = .init(out);
-    writePrologue(&w, params.random, params.cipher_suites, ext_len);
+    writePrologue(&w, params.random, ext_len);
     try writeNameAndAlpn(&w, params.server_name, params.alpn_protocols);
     writeSupportedVersions(&w);
-    if (params.key_share_groups) |groups| {
-        writeSupportedGroupsOverride(&w, groups);
-    } else {
-        writeSupportedGroups(
-            &w,
-            params.public_key_p256 != null,
-            params.public_key_p384 != null,
-            params.hybrid_groups,
-        );
-    }
+    writeSupportedGroups(
+        &w,
+        params.public_key_p256 != null,
+        params.public_key_p384 != null,
+        params.hybrid_groups,
+    );
     writeSignatureAlgorithms(&w);
     writePskKeyExchangeModes(&w, .psk_dhe_ke);
-    if (params.key_share_groups) |groups| {
-        writeKeySharesOverride(&w, groups, params);
-    } else {
-        writeKeyShares(
-            &w,
-            params.public_key,
-            params.public_key_p256,
-            params.public_key_p384,
-            params.hybrid_share,
-        );
-    }
+    writeKeyShares(
+        &w,
+        params.public_key,
+        params.public_key_p256,
+        params.public_key_p384,
+        params.hybrid_share,
+    );
     writeRecordSizeLimit(&w, params.record_size_limit);
     writeExtras(&w, params.extra_extensions);
     return w.buffered();
@@ -644,9 +531,6 @@ pub fn encode(out: []u8, params: EncodeParams) EncodeError![]u8 {
 /// Errors from `encodeRetry`.
 pub const RetryEncodeError = error{
     BufferTooShort,
-    EmptyKeyShareGroups,
-    EmptyCipherSuites,
-    UnsupportedCipherSuite,
     InvalidServerName,
     ServerNameTooLong,
     IdentityTooLong,
@@ -702,9 +586,6 @@ fn singleKeyShareLen(
 // ast-grep-ignore: public-struct-field-default -- options bag: call sites override one knob
 pub const RetryParams = struct {
     random: Random,
-    /// ClientHello2 must offer the same cipher suites as ClientHello1
-    /// (RFC 8446 §4.1.4).
-    cipher_suites: []const CipherSuite = supported_cipher_suites,
     /// The client's existing ephemeral keys. RFC 8446 §4.1.4 does not require
     /// a fresh key for the selected group, so the matching one is reused.
     x25519_public_key: x25519.PublicKey,
@@ -718,9 +599,6 @@ pub const RetryParams = struct {
     /// Must still list the selected group, per RFC 8446 §4.1.2 continuity.
     hybrid_groups: []const NamedGroup = &.{},
     hybrid_share: ?KemShare = null,
-    /// Same replacement list as ClientHello1; ClientHello2 advertises exactly
-    /// these groups and keys only the selected one.
-    key_share_groups: ?[]const NamedGroup = null,
     /// RFC 8446 §4.1.2 requires the RFC 8449 offer to survive a retry.
     record_size_limit: ?u16 = null,
     /// A compatible PSK stays in ClientHello2 with a recomputed binder.
@@ -742,14 +620,11 @@ fn retryExtensionsLen(params: RetryParams) RetryEncodeError!u16 {
     else
         0;
     const ks = try singleKeyShareLen(params.selected_group, params.hybrid_share);
-    const groups_len: usize = if (params.key_share_groups) |groups|
-        2 + groups.len * 2
-    else
-        2 + groupCount(true, params.p384_public_key != null, params.hybrid_groups) * 2;
     const total: usize = sni +
         alpn +
         ext_supported_versions_len +
-        ext_header_len + groups_len +
+        ext_header_len + 2 +
+        groupCount(true, params.p384_public_key != null, params.hybrid_groups) * 2 +
         ext_sig_algs_len +
         ext_sig_algs_cert_len +
         ext_header_len + 2 + ks +
@@ -763,12 +638,6 @@ fn retryExtensionsLen(params: RetryParams) RetryEncodeError!u16 {
 
 /// Reject what the wire format cannot express, before any size arithmetic.
 fn validateRetryParams(params: RetryParams) RetryEncodeError!void {
-    try validateCipherSuites(params.cipher_suites);
-    if (params.key_share_groups) |groups| {
-        if (groups.len == 0) return error.EmptyKeyShareGroups;
-        if (mem.findScalar(NamedGroup, groups, params.selected_group) == null)
-            return error.UnsupportedGroup;
-    }
     if (params.record_size_limit) |limit| {
         if (limit < min_record_size_limit) return error.RecordSizeLimitTooSmall;
     }
@@ -879,20 +748,16 @@ fn writeRetryPsk(w: *wire.Writer, psk: ?RetryPsk) PskEncodeResult {
 pub fn encodeRetry(out: []u8, params: RetryParams) RetryEncodeError!PskEncodeResult {
     try validateRetryParams(params);
     const ext_len = try retryExtensionsLen(params);
-    const encoded_len = handshake_header_len + bodyFixedLen(params.cipher_suites.len) + ext_len;
+    const encoded_len = handshake_header_len + body_fixed_len + ext_len;
     if (out.len < encoded_len) return error.BufferTooShort;
 
     var w: wire.Writer = .init(out);
-    writePrologue(&w, params.random, params.cipher_suites, ext_len);
+    writePrologue(&w, params.random, ext_len);
     try writeNameAndAlpn(&w, params.server_name, params.alpn_protocols);
     writeSupportedVersions(&w);
     // ClientHello2 keeps ClientHello1's supported_groups unchanged, so P-256
     // stays listed even when its key went unused in the first flight.
-    if (params.key_share_groups) |groups| {
-        writeSupportedGroupsOverride(&w, groups);
-    } else {
-        writeSupportedGroups(&w, true, params.p384_public_key != null, params.hybrid_groups);
-    }
+    writeSupportedGroups(&w, true, params.p384_public_key != null, params.hybrid_groups);
     writeSignatureAlgorithms(&w);
     try writeSelectedKeyShare(&w, params);
     writePskKeyExchangeModes(&w, if (params.psk) |offer| offer.mode else .psk_dhe_ke);
@@ -1130,10 +995,6 @@ pub const PskParams = struct {
 /// Errors from `encodeWithPsk`.
 pub const PskEncodeError = error{
     BufferTooShort,
-    EmptyKeyShareGroups,
-    UnsupportedGroup,
-    EmptyCipherSuites,
-    UnsupportedCipherSuite,
     InvalidServerName,
     ServerNameTooLong,
     IdentityTooLong,
@@ -1158,7 +1019,14 @@ fn validatePskParams(psk: PskParams) PskEncodeError!void {
 /// early_data when offered, the caller's extras, and pre_shared_key.
 fn pskExtLen(params: EncodeParams, psk: PskParams) PskEncodeError!u16 {
     try validateEncodeParams(params);
-    const base: usize = try baseExtensionsLen(params);
+    const base: usize = try baseExtensionsLen(
+        params.server_name,
+        params.alpn_protocols,
+        params.public_key_p256 != null,
+        params.public_key_p384 != null,
+        params.hybrid_groups,
+        params.hybrid_share,
+    );
     const early: usize = if (psk.early_data == .offer) ext_header_len else 0;
     const offer: usize = ext_header_len + 2 + 2 + psk.identity.len + 4 + 2 + 1 + psk.binder_len;
     const total = base + early + offer +
@@ -1217,35 +1085,27 @@ pub fn encodeWithPsk(
 ) PskEncodeError!PskEncodeResult {
     try validatePskParams(psk);
     const ext_len = try pskExtLen(params, psk);
-    const encoded_len = handshake_header_len + bodyFixedLen(params.cipher_suites.len) + ext_len;
+    const encoded_len = handshake_header_len + body_fixed_len + ext_len;
     if (out.len < encoded_len) return error.BufferTooShort;
 
     var w: wire.Writer = .init(out);
-    writePrologue(&w, params.random, params.cipher_suites, ext_len);
+    writePrologue(&w, params.random, ext_len);
     try writeNameAndAlpn(&w, params.server_name, params.alpn_protocols);
     writeSupportedVersions(&w);
-    if (params.key_share_groups) |groups| {
-        writeSupportedGroupsOverride(&w, groups);
-    } else {
-        writeSupportedGroups(
-            &w,
-            params.public_key_p256 != null,
-            params.public_key_p384 != null,
-            params.hybrid_groups,
-        );
-    }
+    writeSupportedGroups(
+        &w,
+        params.public_key_p256 != null,
+        params.public_key_p384 != null,
+        params.hybrid_groups,
+    );
     writeSignatureAlgorithms(&w);
-    if (params.key_share_groups) |groups| {
-        writeKeySharesOverride(&w, groups, params);
-    } else {
-        writeKeyShares(
-            &w,
-            params.public_key,
-            params.public_key_p256,
-            params.public_key_p384,
-            params.hybrid_share,
-        );
-    }
+    writeKeyShares(
+        &w,
+        params.public_key,
+        params.public_key_p256,
+        params.public_key_p384,
+        params.hybrid_share,
+    );
     writePskKeyExchangeModes(&w, psk.mode);
     writeEarlyData(&w, psk.early_data);
     writeRecordSizeLimit(&w, params.record_size_limit);
@@ -1662,7 +1522,7 @@ fn clientHelloWithSniForTest(out: []u8, name: ?[]const u8) ![]const u8 {
         w.appendSliceAssumeCapacity(n);
     }
     const total_len = base.len + ext_header_len + 2 + list_len;
-    const extensions_at = handshake_header_len + bodyFixedLen(cipher_suite_count) - 2;
+    const extensions_at = handshake_header_len + body_fixed_len - 2;
     const extensions_len = mem.readInt(u16, out[extensions_at..][0..2], .big);
     mem.writeInt(u16, out[extensions_at..][0..2], @intCast(
         @as(usize, extensions_len) + total_len - base.len,
@@ -3077,7 +2937,7 @@ test "parse: retains signature_algorithms_cert and falls back when omitted" {
         buf[ext_offset + removed .. encoded.len],
     );
     const new_len = encoded.len - removed;
-    const extensions_at = handshake_header_len + bodyFixedLen(cipher_suite_count) - 2;
+    const extensions_at = handshake_header_len + body_fixed_len - 2;
     const extensions_len = memx.readInt(u16, buf[extensions_at..][0..2]);
     memx.writeInt(u16, buf[extensions_at..][0..2], extensions_len - @as(u16, @intCast(removed)));
     memx.writeInt(u24, buf[1..4], @intCast(new_len - handshake_header_len));

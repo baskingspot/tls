@@ -292,8 +292,6 @@ pub fn alertForHandshakeError(err: HandshakeError) ?Description {
         error.DeterministicNonceUnsupported,
         error.InvalidHybridPolicy,
         error.HybridGroupUnavailable,
-        error.EmptyCipherSuites,
-        error.EmptyKeyShareGroups,
         error.UnsupportedPrimitive,
         error.MissingP384KeyPair,
         error.MissingKeyPairs,

@@ -283,12 +283,6 @@ pub const Client = struct {
     /// The caller's ephemeral keypairs. Secret state is zeroized in `deinit`.
     keypairs: ?KeyPairs,
     hybrid: capabilities.HybridPolicy,
-    /// Cipher suites offered in ClientHello. The capability table unless the
-    /// caller pins a subset; validated by the record adapter.
-    cipher_suites: []const CipherSuite,
-    /// Replaces supported_groups and the first flight's key_share entries.
-    /// Null uses the hybrid policy's groups and the present keypairs.
-    key_share_groups: ?[]const kex.NamedGroup,
     kem_key: ?hybrid_kex.ClientKeyPair,
     /// EncryptedExtensions policy and its diagnostic, borrowed from the caller.
     required_extensions: []const u16,
@@ -429,8 +423,6 @@ pub const Client = struct {
             .early = null,
             .keypairs = null,
             .hybrid = .empty,
-            .cipher_suites = capabilities.current.cipher_suites,
-            .key_share_groups = null,
             .kem_key = null,
             .required_extensions = &.{},
             .missing_extension = 0,
@@ -1021,7 +1013,6 @@ pub const Client = struct {
         self.server_name = host;
         const encoded = try client_hello.encode(out, .{
             .random = random,
-            .cipher_suites = self.cipher_suites,
             .public_key = keypairs.x25519.public_key,
             .public_key_p256 = keypairs.p256.public_key,
             .public_key_p384 = if (keypairs.p384) |pair| pair.public_key else null,
@@ -1029,7 +1020,6 @@ pub const Client = struct {
             .alpn_protocols = alpn,
             .hybrid_groups = self.hybrid.supported_groups,
             .hybrid_share = share,
-            .key_share_groups = self.key_share_groups,
             .record_size_limit = self.record_size_limit,
             .extra_extensions = extras,
         });
@@ -1046,12 +1036,6 @@ pub const Client = struct {
         if (self.hybrid.requiresP384() and keypairs.p384 == null)
             return error.MissingP384KeyPair;
         const group = self.hybrid.initial_key_share orelse return null;
-        if (self.key_share_groups) |groups| {
-            // A replacement group list that omits the hybrid group advertises
-            // it without keying it; a server can still ask for it through
-            // HelloRetryRequest, which generates the key then.
-            if (mem.findScalar(kex.NamedGroup, groups, group) == null) return null;
-        }
         if (self.kem_key == null or self.kem_key.?.group != group) {
             if (self.kem_key) |*old| old.deinit();
             self.kem_key = try .generate(group);
@@ -1165,7 +1149,6 @@ pub const Client = struct {
         self.server_name = host;
         const result = try client_hello.encodeWithPsk(out, .{
             .random = random,
-            .cipher_suites = self.cipher_suites,
             .public_key = keypairs.x25519.public_key,
             .public_key_p256 = keypairs.p256.public_key,
             .public_key_p384 = if (keypairs.p384) |pair| pair.public_key else null,
@@ -1173,7 +1156,6 @@ pub const Client = struct {
             .alpn_protocols = alpn,
             .hybrid_groups = self.hybrid.supported_groups,
             .hybrid_share = share,
-            .key_share_groups = self.key_share_groups,
             .record_size_limit = self.record_size_limit,
         }, .{
             .mode = .psk_dhe_ke,
@@ -1325,7 +1307,6 @@ pub const Client = struct {
         const retry_psk = retryPskOffer(retry.psk);
         const result = try client_hello.encodeRetry(out, .{
             .random = random,
-            .cipher_suites = self.cipher_suites,
             .x25519_public_key = keypairs.x25519.public_key,
             .p256_public_key = keypairs.p256.public_key,
             .p384_public_key = if (keypairs.p384) |pair| pair.public_key else null,
@@ -1335,7 +1316,6 @@ pub const Client = struct {
             .alpn_protocols = self.alpn,
             .hybrid_groups = self.hybrid.supported_groups,
             .hybrid_share = share,
-            .key_share_groups = self.key_share_groups,
             .record_size_limit = self.record_size_limit,
             .psk = retry_psk,
         });
