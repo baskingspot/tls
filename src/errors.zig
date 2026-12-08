@@ -191,6 +191,8 @@ pub fn classify(err: HandshakeError) Class {
         error.ClassicalKeyExchangeRejected,
         error.DeterministicNonceUnsupported,
         error.EmptyAlpnProtocol,
+        error.EmptyCipherSuites,
+        error.EmptyKeyShareGroups,
         error.HybridGroupUnavailable,
         error.UnsupportedPrimitive,
         error.IdentityTooLong,
