@@ -25,14 +25,31 @@ pub const Libraries = struct {
     ssl: []const u8,
 };
 
+/// The libcrypto family this build was told to use. `auto` keeps the
+/// discovery order; an explicit backend must name its own modules even when a
+/// second family's pkg-config files are on the path.
+pub const Backend = enum { auto, openssl, @"aws-lc", boringssl };
+
 pub fn resolve(b: *Build) Libraries {
+    return resolveFor(b, .auto);
+}
+
+pub fn resolveFor(b: *Build, backend: Backend) Libraries {
     return .{
-        .crypto = moduleName(b, "libcrypto"),
-        .ssl = moduleName(b, "libssl"),
+        .crypto = moduleName(b, "libcrypto", backend),
+        .ssl = moduleName(b, "libssl", backend),
     };
 }
 
-fn moduleName(b: *Build, unsuffixed: []const u8) []const u8 {
+fn moduleName(b: *Build, unsuffixed: []const u8, backend: Backend) []const u8 {
+    // An explicit aws-lc build picks the suffixed module first. A shell that
+    // carries both OpenSSL and aws-lc puts `libcrypto.pc` on the path too, and
+    // the unqualified lookup would translate OpenSSL's headers under an
+    // aws-lc build.
+    if (backend == .@"aws-lc") {
+        const suffixed = b.fmt("{s}-awslc", .{unsuffixed});
+        if (hasModule(b, suffixed)) return suffixed;
+    }
     if (hasModule(b, unsuffixed)) return unsuffixed;
     const suffixed = b.fmt("{s}-awslc", .{unsuffixed});
     if (hasModule(b, suffixed)) return suffixed;

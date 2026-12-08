@@ -27,6 +27,14 @@ pub fn cryptoLibs(b: *Build) crypto_libs.Libraries {
     return crypto_libs.resolve(b);
 }
 
+/// The same resolution pinned to one backend. A consumer whose C module links
+/// libcrypto itself uses this when its pkg-config path carries more than one
+/// family: an aws-lc build gets `libcrypto-awslc` even when OpenSSL's
+/// `libcrypto.pc` is also present.
+pub fn cryptoLibsFor(b: *Build, backend: crypto_libs.Backend) crypto_libs.Libraries {
+    return crypto_libs.resolveFor(b, backend);
+}
+
 /// The default target must be the host (#229). Zig's aarch64 Linux CPU
 /// detection uses the host's system registers; an explicit CPU model in
 /// `default_target` drops every feature the model lacks and can emit
@@ -87,10 +95,17 @@ pub fn build(b: *Build) void {
     // #223 — resolve the libcrypto family through pkg-config once: the aws-lc
     // packaging may name the modules `libcrypto-awslc`/`libssl-awslc`. The
     // native backend links no libcrypto, so it resolves nothing.
+    const libs_backend: crypto_libs.Backend = switch (crypto_backend) {
+        .auto => .auto,
+        .native => .auto, // unused: native links no libcrypto.
+        .openssl => .openssl,
+        .@"aws-lc" => .@"aws-lc",
+        .boringssl => .boringssl,
+    };
     const c_libs: ?crypto_libs.Libraries = if (native_crypto)
         null
     else
-        crypto_libs.resolve(b);
+        crypto_libs.resolveFor(b, libs_backend);
 
     // Fixed-capacity containers and memory scans. A production dependency:
     // the library imports it, so it is resolved before the consumer early
