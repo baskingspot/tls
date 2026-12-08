@@ -282,6 +282,103 @@ test "start: the default policy sends an X25519MLKEM768 share" {
     try testing.expectEqual(.x25519_mlkem768, parsed.hybrid_key_shares.get(0).group);
 }
 
+// A caller that pins one cipher suite and one key share gets exactly that
+// first flight; the capability table is the default, not a floor.
+test "start: cipher_suites and key_share_groups pin the first flight" {
+    if (comptime !capabilities.supportsGroup(.client, .x25519))
+        return error.SkipZigTest;
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    var client: ClientHandshake = .init(.{
+        .keypairs = keypairs,
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .empty,
+        .cipher_suites = &.{.aes_128_gcm_sha256},
+        .key_share_groups = &.{.x25519},
+    });
+    defer client.deinit();
+
+    var out: [max_out_len]u8 = undefined;
+    const record = try client.start(&out);
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
+    try testing.expectEqualSlices(
+        u8,
+        &[_]u8{ 0x13, 0x01 },
+        parsed.cipher_suites,
+    );
+    try testing.expect(parsed.public_key != null);
+    try testing.expect(parsed.public_key_p256 == null);
+    try testing.expect(parsed.public_key_p384 == null);
+    try testing.expectEqual(@as(usize, 0), parsed.hybrid_key_shares.len);
+}
+
+// The hybrid lane pins its share the same way: one group, one share, no
+// classical entries.
+test "start: key_share_groups can pin the hybrid share alone" {
+    if (comptime !capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
+        return error.SkipZigTest;
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    var client: ClientHandshake = .init(.{
+        .keypairs = keypairs,
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .recommended,
+        .key_share_groups = &.{.x25519_mlkem768},
+    });
+    defer client.deinit();
+
+    var out: [max_out_len]u8 = undefined;
+    const record = try client.start(&out);
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
+    try testing.expectEqual(@as(usize, 1), parsed.hybrid_key_shares.len);
+    try testing.expectEqual(.x25519_mlkem768, parsed.hybrid_key_shares.get(0).group);
+    try testing.expect(parsed.public_key == null);
+    try testing.expect(parsed.public_key_p256 == null);
+    try testing.expect(parsed.public_key_p384 == null);
+}
+
+test "validate: the cipher and group pins refuse unusable values" {
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    const base: Config = .{
+        .keypairs = keypairs,
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .empty,
+    };
+
+    var empty_suites = base;
+    empty_suites.cipher_suites = &.{};
+    try testing.expectError(error.EmptyCipherSuites, empty_suites.validate());
+
+    var empty_groups = base;
+    empty_groups.key_share_groups = &.{};
+    try testing.expectError(error.EmptyKeyShareGroups, empty_groups.validate());
+
+    var missing_p384 = base;
+    missing_p384.key_share_groups = &.{.secp384r1};
+    try testing.expectError(error.MissingP384KeyPair, missing_p384.validate());
+
+    var unkeyed_hybrid = base;
+    unkeyed_hybrid.key_share_groups = &.{.x25519_mlkem768};
+    if (capabilities.supportsGroup(.client, .x25519_mlkem768)) {
+        try testing.expectError(error.InvalidHybridPolicy, unkeyed_hybrid.validate());
+    } else {
+        try testing.expectError(error.HybridGroupUnavailable, unkeyed_hybrid.validate());
+    }
+
+    if (!capabilities.supportsCipherSuite(.chacha20_poly1305_sha256)) {
+        var unoffered_suite = base;
+        unoffered_suite.cipher_suites = &.{.chacha20_poly1305_sha256};
+        try testing.expectError(error.UnsupportedCipherSuite, unoffered_suite.validate());
+    }
+}
+
 // RFC 8446 §4.2.8 — every KeyShareEntry carries the sender's real public
 // key. A deferred server-side key is all zero, so init refuses it (#136).
 test "init refuses deferred X25519 or P-256 keypairs" {
@@ -323,7 +420,14 @@ pub const HybridPolicy = capabilities.HybridPolicy;
 // ast-grep-ignore: public-struct-field-default -- options bag: call sites override one knob
 pub const Config = struct {
     pub const ValidationError = HybridPolicyError ||
-        error{ MissingP384KeyPair, RecordSizeLimitTooSmall, RecordSizeLimitTooLarge };
+        error{
+            MissingP384KeyPair,
+            RecordSizeLimitTooSmall,
+            RecordSizeLimitTooLarge,
+            EmptyCipherSuites,
+            UnsupportedCipherSuite,
+            EmptyKeyShareGroups,
+        };
 
     /// Fresh ephemeral shares for ClientHello and any hybrid retry.
     keypairs: KeyPairs,
@@ -342,6 +446,16 @@ pub const Config = struct {
     /// RFC 10024 hybrid key exchange. `.recommended` advertises and shares
     /// X25519MLKEM768, or `.empty` for a classical first flight.
     hybrid: HybridPolicy = .recommended,
+    /// Cipher suites offered in ClientHello, in order. Null offers the build's
+    /// capability table; an override must be non-empty and name only suites
+    /// this build implements.
+    cipher_suites: ?[]const CipherSuite = null,
+    /// Replaces supported_groups and the first flight's key_share entries, in
+    /// order: nothing else is advertised or shared. Every classical group
+    /// needs its keypair; the one hybrid group must be
+    /// `hybrid.initial_key_share`. Null keeps the hybrid policy's groups and
+    /// one share per present keypair.
+    key_share_groups: ?[]const NamedGroup = null,
     /// Caller-owned storage for handshake messages spanning records.
     reassembly: ?[]u8 = null,
     /// Optional retention of the verified peer chain, leaf first.
@@ -359,6 +473,32 @@ pub const Config = struct {
             if (limit > frame.max_plaintext_len + 1) return error.RecordSizeLimitTooLarge;
         }
         try validateHybridPolicy(self.hybrid, &self.keypairs);
+        if (self.cipher_suites) |suites| {
+            if (suites.len == 0) return error.EmptyCipherSuites;
+            for (suites) |suite| {
+                if (!capabilities.supportsCipherSuite(suite))
+                    return error.UnsupportedCipherSuite;
+            }
+        }
+        if (self.key_share_groups) |groups| {
+            if (groups.len == 0) return error.EmptyKeyShareGroups;
+            for (groups, 0..) |group, index| {
+                if (mem.findScalar(NamedGroup, groups[0..index], group) != null)
+                    return error.InvalidHybridPolicy;
+                if (!capabilities.supportsGroup(.client, group))
+                    return error.HybridGroupUnavailable;
+                switch (group) {
+                    .x25519, .secp256r1 => {},
+                    .secp384r1 => if (self.keypairs.p384 == null)
+                        return error.MissingP384KeyPair,
+                    .x25519_mlkem768, .secp256r1_mlkem768, .secp384r1_mlkem1024 => {
+                        if (self.hybrid.initial_key_share != group)
+                            return error.InvalidHybridPolicy;
+                    },
+                    else => return error.InvalidHybridPolicy,
+                }
+            }
+        }
     }
 };
 
@@ -440,6 +580,8 @@ pub fn init(config: Config) ClientHandshake {
     core.alpn = config.alpn_protocols;
     core.record_size_limit = config.record_size_limit;
     core.hybrid = config.hybrid;
+    if (config.cipher_suites) |suites| core.cipher_suites = suites;
+    core.key_share_groups = config.key_share_groups;
     core.credentials = config.credentials;
     core.allowed_extensions = config.extra_extensions;
     core.required_extensions = config.required_extensions;
@@ -572,7 +714,7 @@ pub fn negotiatedGroup(self: *const ClientHandshake) ?NamedGroup {
     return self.core.negotiatedGroup();
 }
 
-pub const StartError = CoreError || error{TicketServerNameMismatch};
+pub const StartError = CoreError || ConfigError || error{TicketServerNameMismatch};
 pub const ServerHelloError = CoreError;
 pub const HelloRetryRequestError = CoreError;
 pub const FlightError = CoreError;

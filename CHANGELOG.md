@@ -7,6 +7,16 @@ All notable changes to tls are recorded here. The format follows
 
 ## [0.6.1] - 2026-12-08
 
+### Added
+
+- `ClientHandshake.Config.cipher_suites` and `key_share_groups`: pin the first
+  flight's cipher suites, and replace its `supported_groups` and `key_share`
+  entries with an explicit list. Null keeps the capability table and the
+  hybrid policy's groups plus one share per present keypair; a pinned list is
+  validated at `Config.validate`, so a group without a keypair is a
+  configuration error. Both the shipped benchmark harness and a consumer that
+  pins a comparable hello can use these instead of editing ClientHello bytes.
+
 ### Fixed
 
 - An explicit `-Dcrypto=aws-lc` build in a devshell that also carries OpenSSL
