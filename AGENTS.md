@@ -502,3 +502,14 @@ diff, then commit and push it yourself. Dispatch the repo's `release.yml` with
 the same version afterwards: the workflow only tags that commit and opens the
 GitHub release, and it refuses to run when the changelog or the manifest does
 not already name the version. Do not tag by hand.
+
+**A tag needs a consumer build of that exact commit.** `just ci` runs in this
+repo's own devshell with this repo's fixtures, so it cannot see a consumer's
+package set, pkg-config path, or dependency pin. Before dispatching
+`release.yml`, the release commit must have a recorded consumer run:
+`just qualify-candidate <tls-sha> <handoff-sha> <z53-sha> <out-dir>` when both
+consumers are current, or the affected consumer's own gates against the release
+SHA when one is not. A red or absent consumer run holds the tag. The 0.6.0
+release is the example: it passed `just ci`, then handoff hit the aws-lc 5.14
+symbol prefix and the mixed pkg-config path within hours, and 0.6.1 had to
+follow the next day.
