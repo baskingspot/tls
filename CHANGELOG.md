@@ -13,7 +13,10 @@ All notable changes to tls are recorded here. The format follows
   present keypair, and null shares one entry per advertised group the client
   can key. A share group must appear in the advertised set, and a hybrid group
   may be advertised without being shared, so a HelloRetryRequest can ask for
-  it. To reproduce 0.6.1's behavior, set both fields to the same list (#252).
+  it. Set `advertised_groups = null` with a `key_share_groups` list to
+  advertise everything the configuration can offer while sharing only the
+  listed groups. To reproduce 0.6.1's behavior, set both fields to the same
+  list (#252).
 
 ## [0.6.1] - 2026-12-08
 
