@@ -97,6 +97,14 @@ PKG_CONFIG_PATH = "${pkgs.openssl.dev}/lib/pkgconfig";
 Without the `.pc` file a libcrypto build fails while translating the headers
 with a message about the dynamic system library `crypto` and no search paths.
 
+An `aws-lc` package built with a symbol prefix (nixpkgs 5.14 and later ships
+one, with a populated `openssl/boringssl_prefix_symbols.h`) cannot be
+translated: Zig's translate-c cannot evaluate the `BORINGSSL_ADD_PREFIX`
+aliases, and defining `BORINGSSL_PREFIX` on the command line fails the same
+way. Build the unprefixed package for the dependency,
+`aws-lc.override { symbolPrefix = null; }`. It still installs
+`libcrypto-awslc.so`, which tls resolves through pkg-config.
+
 Native verifies RSA PKCS#1 v1.5 certificate-chain signatures and RSA-PSS
 CertificateVerify with SHA-256, SHA-384, and SHA-512. It loads unencrypted
 P-256/P-384 PKCS#8 and SEC1 keys from PEM and DER, plus Ed25519 seeds from

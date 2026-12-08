@@ -223,6 +223,14 @@ seed-only PKCS#8. RSA signing and encrypted PEM remain unsupported. Use
 unsupported on native too. Production builds must select `-Dcrypto=openssl` or
 `-Dcrypto=aws-lc`.
 
+An `aws-lc` package built with a symbol prefix (nixpkgs 5.14 and later) cannot
+be translated by Zig's translate-c: its populated
+`openssl/boringssl_prefix_symbols.h` defines aliases whose paste target is a
+bare identifier, and defining `BORINGSSL_PREFIX` on the command line fails the
+same way. Build the unprefixed variant for the dependency,
+`aws-lc.override { symbolPrefix = null; }`; the package still installs
+`libcrypto-awslc.so`, which tls resolves through pkg-config.
+
 All three RFC 10024 groups use provider-backed pure ML-KEM with engine-owned
 hybrid composition on OpenSSL, AWS-LC, and BoringSSL. Approved-only builds do
 not advertise them: FIPS 203 approves ML-KEM, but the RFC 10024 composition is
