@@ -5,6 +5,16 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `ClientHandshake.Config.key_share_groups` now replaces only the
+  first flight's `key_share` entries. `advertised_groups` separately replaces
+  `supported_groups`; null advertises the hybrid policy's groups and every
+  present keypair, and null shares one entry per advertised group the client
+  can key. A share group must appear in the advertised set, and a hybrid group
+  may be advertised without being shared, so a HelloRetryRequest can ask for
+  it. To reproduce 0.6.1's behavior, set both fields to the same list (#252).
+
 ## [0.6.1] - 2026-12-08
 
 ### Added

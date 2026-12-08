@@ -192,6 +192,7 @@ pub fn classify(err: HandshakeError) Class {
         error.DeterministicNonceUnsupported,
         error.EmptyAlpnProtocol,
         error.EmptyCipherSuites,
+        error.EmptyAdvertisedGroups,
         error.EmptyKeyShareGroups,
         error.HybridGroupUnavailable,
         error.UnsupportedPrimitive,

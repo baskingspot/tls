@@ -282,9 +282,10 @@ test "start: the default policy sends an X25519MLKEM768 share" {
     try testing.expectEqual(.x25519_mlkem768, parsed.hybrid_key_shares.get(0).group);
 }
 
-// A caller that pins one cipher suite and one key share gets exactly that
-// first flight; the capability table is the default, not a floor.
-test "start: cipher_suites and key_share_groups pin the first flight" {
+// A caller that pins one cipher suite, one advertised group, and one share
+// gets exactly that first flight; the capability table is the default, not a
+// floor.
+test "start: cipher_suites, advertised_groups, and key_share_groups pin the first flight" {
     if (comptime !capabilities.supportsGroup(.client, .x25519))
         return error.SkipZigTest;
     var keypairs: KeyPairs = try .init(.generate());
@@ -296,6 +297,7 @@ test "start: cipher_suites and key_share_groups pin the first flight" {
         .random = .zero,
         .hybrid = .empty,
         .cipher_suites = &.{.aes_128_gcm_sha256},
+        .advertised_groups = &.{.x25519},
         .key_share_groups = &.{.x25519},
     });
     defer client.deinit();
@@ -308,15 +310,18 @@ test "start: cipher_suites and key_share_groups pin the first flight" {
         &[_]u8{ 0x13, 0x01 },
         parsed.cipher_suites,
     );
+    try testing.expect(parsed.groups.contains(.x25519));
+    try testing.expect(!parsed.groups.contains(.secp256r1));
+    try testing.expect(!parsed.groups.contains(.x25519_mlkem768));
     try testing.expect(parsed.public_key != null);
     try testing.expect(parsed.public_key_p256 == null);
     try testing.expect(parsed.public_key_p384 == null);
     try testing.expectEqual(@as(usize, 0), parsed.hybrid_key_shares.len);
 }
 
-// The hybrid lane pins its share the same way: one group, one share, no
-// classical entries.
-test "start: key_share_groups can pin the hybrid share alone" {
+// The hybrid lane pins its offer and its share the same way: one group, one
+// share, no classical entries.
+test "start: advertised_groups and key_share_groups pin the hybrid share alone" {
     if (comptime !capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
         return error.SkipZigTest;
     var keypairs: KeyPairs = try .init(.generate());
@@ -327,6 +332,7 @@ test "start: key_share_groups can pin the hybrid share alone" {
         .now_sec = 0,
         .random = .zero,
         .hybrid = .recommended,
+        .advertised_groups = &.{.x25519_mlkem768},
         .key_share_groups = &.{.x25519_mlkem768},
     });
     defer client.deinit();
@@ -334,11 +340,94 @@ test "start: key_share_groups can pin the hybrid share alone" {
     var out: [max_out_len]u8 = undefined;
     const record = try client.start(&out);
     const parsed = try client_hello.parse(record[frame.header_len..], .{});
+    try testing.expect(parsed.groups.contains(.x25519_mlkem768));
+    try testing.expect(!parsed.groups.contains(.x25519));
+    try testing.expect(!parsed.groups.contains(.secp256r1));
     try testing.expectEqual(@as(usize, 1), parsed.hybrid_key_shares.len);
     try testing.expectEqual(.x25519_mlkem768, parsed.hybrid_key_shares.get(0).group);
     try testing.expect(parsed.public_key == null);
     try testing.expect(parsed.public_key_p256 == null);
     try testing.expect(parsed.public_key_p384 == null);
+}
+
+// advertised_groups alone decides both what is offered and which default
+// shares follow: the advertised list is the source, not a filter on a fixed
+// share set.
+test "start: advertised_groups alone sets the offer and its shares" {
+    if (comptime !capabilities.supportsGroup(.client, .secp256r1))
+        return error.SkipZigTest;
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    var client: ClientHandshake = .init(.{
+        .keypairs = keypairs,
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .empty,
+        .advertised_groups = &.{.secp256r1},
+    });
+    defer client.deinit();
+
+    var out: [max_out_len]u8 = undefined;
+    const record = try client.start(&out);
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
+    try testing.expect(parsed.groups.contains(.secp256r1));
+    try testing.expect(!parsed.groups.contains(.x25519));
+    try testing.expect(parsed.public_key == null);
+    try testing.expect(parsed.public_key_p256 != null);
+}
+
+// key_share_groups trims only the shares; the default advertised set is
+// unchanged, so the flight still advertises groups it did not key.
+test "start: key_share_groups trims the shares, not the offer" {
+    if (comptime !capabilities.supportsGroup(.client, .x25519))
+        return error.SkipZigTest;
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    var client: ClientHandshake = .init(.{
+        .keypairs = keypairs,
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .empty,
+        .key_share_groups = &.{.x25519},
+    });
+    defer client.deinit();
+
+    var out: [max_out_len]u8 = undefined;
+    const record = try client.start(&out);
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
+    try testing.expect(parsed.groups.contains(.x25519));
+    try testing.expect(parsed.groups.contains(.secp256r1));
+    try testing.expect(parsed.public_key != null);
+    try testing.expect(parsed.public_key_p256 == null);
+}
+
+// An advertised hybrid group with no share is the HRR case: the server can
+// ask for it, and the retry path keys it then.
+test "start: advertised hybrid without a share is offered but unkeyed" {
+    if (comptime !capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
+        return error.SkipZigTest;
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    var client: ClientHandshake = .init(.{
+        .keypairs = keypairs,
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .recommended,
+        .advertised_groups = &.{ .x25519, .x25519_mlkem768 },
+        .key_share_groups = &.{.x25519},
+    });
+    defer client.deinit();
+
+    var out: [max_out_len]u8 = undefined;
+    const record = try client.start(&out);
+    const parsed = try client_hello.parse(record[frame.header_len..], .{});
+    try testing.expect(parsed.groups.contains(.x25519));
+    try testing.expect(parsed.groups.contains(.x25519_mlkem768));
+    try testing.expectEqual(@as(usize, 0), parsed.hybrid_key_shares.len);
+    try testing.expect(parsed.public_key != null);
 }
 
 test "validate: the cipher and group pins refuse unusable values" {
@@ -360,9 +449,38 @@ test "validate: the cipher and group pins refuse unusable values" {
     empty_groups.key_share_groups = &.{};
     try testing.expectError(error.EmptyKeyShareGroups, empty_groups.validate());
 
+    var empty_advertised = base;
+    empty_advertised.advertised_groups = &.{};
+    try testing.expectError(error.EmptyAdvertisedGroups, empty_advertised.validate());
+
     var missing_p384 = base;
     missing_p384.key_share_groups = &.{.secp384r1};
     try testing.expectError(error.MissingP384KeyPair, missing_p384.validate());
+
+    var advertised_missing_p384 = base;
+    advertised_missing_p384.advertised_groups = &.{.secp384r1};
+    try testing.expectError(error.MissingP384KeyPair, advertised_missing_p384.validate());
+
+    if (capabilities.supportsGroup(.client, .x25519)) {
+        var share_not_advertised = base;
+        share_not_advertised.advertised_groups = &.{.x25519};
+        share_not_advertised.key_share_groups = &.{.secp256r1};
+        try testing.expectError(error.InvalidHybridPolicy, share_not_advertised.validate());
+    }
+
+    var advertised_hybrid_without_policy = base;
+    advertised_hybrid_without_policy.advertised_groups = &.{.x25519_mlkem768};
+    if (capabilities.supportsGroup(.client, .x25519_mlkem768)) {
+        try testing.expectError(
+            error.InvalidHybridPolicy,
+            advertised_hybrid_without_policy.validate(),
+        );
+    } else {
+        try testing.expectError(
+            error.HybridGroupUnavailable,
+            advertised_hybrid_without_policy.validate(),
+        );
+    }
 
     var unkeyed_hybrid = base;
     unkeyed_hybrid.key_share_groups = &.{.x25519_mlkem768};
@@ -426,6 +544,7 @@ pub const Config = struct {
             RecordSizeLimitTooLarge,
             EmptyCipherSuites,
             UnsupportedCipherSuite,
+            EmptyAdvertisedGroups,
             EmptyKeyShareGroups,
         };
 
@@ -450,11 +569,14 @@ pub const Config = struct {
     /// capability table; an override must be non-empty and name only suites
     /// this build implements.
     cipher_suites: ?[]const CipherSuite = null,
-    /// Replaces supported_groups and the first flight's key_share entries, in
-    /// order: nothing else is advertised or shared. Every classical group
-    /// needs its keypair; the one hybrid group must be
-    /// `hybrid.initial_key_share`. Null keeps the hybrid policy's groups and
-    /// one share per present keypair.
+    /// Replaces supported_groups, in order. Null advertises the hybrid
+    /// policy's groups and every present keypair. Every `key_share_groups`
+    /// entry must appear here; a hybrid group without a share is advertised
+    /// only, so a HelloRetryRequest can ask for it.
+    advertised_groups: ?[]const NamedGroup = null,
+    /// Replaces the first flight's key_share entries, in order. Null shares
+    /// one entry per advertised group the keypairs can answer. A share group
+    /// must appear in the advertised set.
     key_share_groups: ?[]const NamedGroup = null,
     /// Caller-owned storage for handshake messages spanning records.
     reassembly: ?[]u8 = null,
@@ -466,6 +588,22 @@ pub const Config = struct {
     required_extensions: []const u16 = &.{},
     peer_extensions: ?*encrypted_extensions.ExtensionSink = null,
     traffic_secrets: ?*traffic_secrets.TrafficSecrets = null,
+
+    /// Whether this configuration offers `group`: the override when present,
+    /// otherwise the default advertised set.
+    fn advertises(self: *const Config, group: NamedGroup) bool {
+        if (self.advertised_groups) |groups| {
+            return mem.findScalar(NamedGroup, groups, group) != null;
+        }
+        if (mem.findScalar(NamedGroup, self.hybrid.supported_groups, group) != null)
+            return true;
+        return switch (group) {
+            .x25519 => capabilities.supportsGroup(.client, .x25519),
+            .secp256r1 => true,
+            .secp384r1 => self.keypairs.p384 != null,
+            else => false,
+        };
+    }
 
     pub fn validate(self: *const Config) ValidationError!void {
         if (self.record_size_limit) |limit| {
@@ -480,23 +618,50 @@ pub const Config = struct {
                     return error.UnsupportedCipherSuite;
             }
         }
-        if (self.key_share_groups) |groups| {
-            if (groups.len == 0) return error.EmptyKeyShareGroups;
+        if (self.advertised_groups) |groups| {
+            if (groups.len == 0) return error.EmptyAdvertisedGroups;
             for (groups, 0..) |group, index| {
                 if (mem.findScalar(NamedGroup, groups[0..index], group) != null)
                     return error.InvalidHybridPolicy;
-                if (!capabilities.supportsGroup(.client, group))
-                    return error.HybridGroupUnavailable;
                 switch (group) {
-                    .x25519, .secp256r1 => {},
+                    .x25519 => if (!capabilities.supportsGroup(.client, .x25519))
+                        return error.HybridGroupUnavailable,
+                    .secp256r1 => {},
                     .secp384r1 => if (self.keypairs.p384 == null)
                         return error.MissingP384KeyPair,
                     .x25519_mlkem768, .secp256r1_mlkem768, .secp384r1_mlkem1024 => {
+                        if (!capabilities.supportsGroup(.client, group))
+                            return error.HybridGroupUnavailable;
+                        if (mem.findScalar(NamedGroup, self.hybrid.supported_groups, group) == null)
+                            return error.InvalidHybridPolicy;
+                    },
+                    else => return error.InvalidHybridPolicy,
+                }
+            }
+        }
+        if (self.key_share_groups) |groups| {
+            if (groups.len == 0) return error.EmptyKeyShareGroups;
+            var hybrid_count: usize = 0;
+            for (groups, 0..) |group, index| {
+                if (mem.findScalar(NamedGroup, groups[0..index], group) != null)
+                    return error.InvalidHybridPolicy;
+                switch (group) {
+                    .x25519 => if (!capabilities.supportsGroup(.client, .x25519))
+                        return error.HybridGroupUnavailable,
+                    .secp256r1 => {},
+                    .secp384r1 => if (self.keypairs.p384 == null)
+                        return error.MissingP384KeyPair,
+                    .x25519_mlkem768, .secp256r1_mlkem768, .secp384r1_mlkem1024 => {
+                        if (!capabilities.supportsGroup(.client, group))
+                            return error.HybridGroupUnavailable;
+                        hybrid_count += 1;
+                        if (hybrid_count > 1) return error.InvalidHybridPolicy;
                         if (self.hybrid.initial_key_share != group)
                             return error.InvalidHybridPolicy;
                     },
                     else => return error.InvalidHybridPolicy,
                 }
+                if (!self.advertises(group)) return error.InvalidHybridPolicy;
             }
         }
     }
@@ -581,6 +746,7 @@ pub fn init(config: Config) ClientHandshake {
     core.record_size_limit = config.record_size_limit;
     core.hybrid = config.hybrid;
     if (config.cipher_suites) |suites| core.cipher_suites = suites;
+    core.advertised_groups = config.advertised_groups;
     core.key_share_groups = config.key_share_groups;
     core.credentials = config.credentials;
     core.allowed_extensions = config.extra_extensions;

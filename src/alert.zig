@@ -293,6 +293,7 @@ pub fn alertForHandshakeError(err: HandshakeError) ?Description {
         error.InvalidHybridPolicy,
         error.HybridGroupUnavailable,
         error.EmptyCipherSuites,
+        error.EmptyAdvertisedGroups,
         error.EmptyKeyShareGroups,
         error.UnsupportedPrimitive,
         error.MissingP384KeyPair,

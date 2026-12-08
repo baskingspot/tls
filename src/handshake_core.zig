@@ -286,8 +286,11 @@ pub const Client = struct {
     /// Cipher suites offered in ClientHello. The capability table unless the
     /// caller pins a subset; validated by the record adapter.
     cipher_suites: []const CipherSuite,
-    /// Replaces supported_groups and the first flight's key_share entries.
-    /// Null uses the hybrid policy's groups and the present keypairs.
+    /// Replaces supported_groups. Null uses the hybrid policy's groups and
+    /// the present keypairs.
+    advertised_groups: ?[]const kex.NamedGroup,
+    /// Replaces the first flight's key_share entries. Null shares one entry
+    /// per advertised group this flight can key.
     key_share_groups: ?[]const kex.NamedGroup,
     kem_key: ?hybrid_kex.ClientKeyPair,
     /// EncryptedExtensions policy and its diagnostic, borrowed from the caller.
@@ -430,6 +433,7 @@ pub const Client = struct {
             .keypairs = null,
             .hybrid = .empty,
             .cipher_suites = capabilities.current.cipher_suites,
+            .advertised_groups = null,
             .key_share_groups = null,
             .kem_key = null,
             .required_extensions = &.{},
@@ -1029,6 +1033,7 @@ pub const Client = struct {
             .alpn_protocols = alpn,
             .hybrid_groups = self.hybrid.supported_groups,
             .hybrid_share = share,
+            .advertised_groups = self.advertised_groups,
             .key_share_groups = self.key_share_groups,
             .record_size_limit = self.record_size_limit,
             .extra_extensions = extras,
@@ -1046,9 +1051,14 @@ pub const Client = struct {
         if (self.hybrid.requiresP384() and keypairs.p384 == null)
             return error.MissingP384KeyPair;
         const group = self.hybrid.initial_key_share orelse return null;
+        if (self.advertised_groups) |groups| {
+            // An advertised list that omits the hybrid group does not offer
+            // it at all; keep the key out of the flight.
+            if (mem.findScalar(kex.NamedGroup, groups, group) == null) return null;
+        }
         if (self.key_share_groups) |groups| {
-            // A replacement group list that omits the hybrid group advertises
-            // it without keying it; a server can still ask for it through
+            // A share list that omits the hybrid group advertises it without
+            // keying it; a server can still ask for it through
             // HelloRetryRequest, which generates the key then.
             if (mem.findScalar(kex.NamedGroup, groups, group) == null) return null;
         }
@@ -1173,6 +1183,7 @@ pub const Client = struct {
             .alpn_protocols = alpn,
             .hybrid_groups = self.hybrid.supported_groups,
             .hybrid_share = share,
+            .advertised_groups = self.advertised_groups,
             .key_share_groups = self.key_share_groups,
             .record_size_limit = self.record_size_limit,
         }, .{
@@ -1335,7 +1346,7 @@ pub const Client = struct {
             .alpn_protocols = self.alpn,
             .hybrid_groups = self.hybrid.supported_groups,
             .hybrid_share = share,
-            .key_share_groups = self.key_share_groups,
+            .advertised_groups = self.advertised_groups,
             .record_size_limit = self.record_size_limit,
             .psk = retry_psk,
         });
