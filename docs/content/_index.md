@@ -223,11 +223,12 @@ seed-only PKCS#8. RSA signing and encrypted PEM remain unsupported. Use
 unsupported on native too. Production builds must select `-Dcrypto=openssl` or
 `-Dcrypto=aws-lc`.
 
-An `aws-lc` package built with a symbol prefix (nixpkgs 5.14 and later) cannot
-be translated by Zig's translate-c: its populated
-`openssl/boringssl_prefix_symbols.h` defines aliases whose paste target is a
-bare identifier, and defining `BORINGSSL_PREFIX` on the command line fails the
-same way. Build the unprefixed variant for the dependency,
+The symbol prefix is a packaging choice, not an aws-lc default: nixpkgs
+enables it (`symbolPrefix = "AWS_LC"`, nixpkgs 5.14 and later), while
+distribution builds such as Wolfi's ship the library unprefixed. Zig's
+translate-c cannot evaluate the prefixed header's `BORINGSSL_ADD_PREFIX`
+aliases, and defining `BORINGSSL_PREFIX` on the command line fails the same
+way. Under nixpkgs, build the unprefixed variant for the dependency,
 `aws-lc.override { symbolPrefix = null; }`; the package still installs
 `libcrypto-awslc.so`, which tls resolves through pkg-config.
 

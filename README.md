@@ -97,11 +97,12 @@ PKG_CONFIG_PATH = "${pkgs.openssl.dev}/lib/pkgconfig";
 Without the `.pc` file a libcrypto build fails while translating the headers
 with a message about the dynamic system library `crypto` and no search paths.
 
-An `aws-lc` package built with a symbol prefix (nixpkgs 5.14 and later ships
-one, with a populated `openssl/boringssl_prefix_symbols.h`) cannot be
-translated: Zig's translate-c cannot evaluate the `BORINGSSL_ADD_PREFIX`
+The symbol prefix is a packaging choice, not an aws-lc default: nixpkgs
+enables it (`symbolPrefix = "AWS_LC"`, nixpkgs 5.14 and later), while
+distribution builds such as Wolfi's ship the library unprefixed. Zig's
+translate-c cannot evaluate the prefixed header's `BORINGSSL_ADD_PREFIX`
 aliases, and defining `BORINGSSL_PREFIX` on the command line fails the same
-way. Build the unprefixed package for the dependency,
+way. Under nixpkgs, build the unprefixed package for the dependency,
 `aws-lc.override { symbolPrefix = null; }`. It still installs
 `libcrypto-awslc.so`, which tls resolves through pkg-config.
 
