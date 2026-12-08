@@ -5,6 +5,14 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-08
+
+### Fixed
+
+- An explicit `-Dcrypto=aws-lc` build in a devshell that also carries OpenSSL
+  now resolves aws-lc's pkg-config modules (`libcrypto-awslc`) instead of
+  translating OpenSSL's headers and failing the backend check.
+
 ## [0.6.0] - 2026-12-07
 
 ### Added
