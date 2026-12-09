@@ -51,7 +51,10 @@ pub const Class = enum {
     /// client-certificate retention storage (`ClientCertificateTooLarge`: the
     /// leaf DER was verified fine, only the caller's buffer cannot hold it).
     buffer,
-    /// Caller-supplied options were unusable, or the peer met no configured policy.
+    /// Caller-supplied options were unusable, or the peer met no configured
+    /// policy. The two need different handling: a policy refusal
+    /// (`KeyExchangePolicyRejected`, `ClassicalKeyExchangeRejected`) is a peer
+    /// mismatch, not a misconfiguration. Branch on the error name.
     options,
     /// Our fault: backend failure, counter overflow, broken invariant.
     internal,

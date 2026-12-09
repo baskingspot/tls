@@ -18,7 +18,8 @@ All notable changes to tls are recorded here. The format follows
   configured `hybrid_groups` and `classical_groups` now fails with
   `KeyExchangePolicyRejected` instead of `UnsupportedKeyShare`.
   `ServerHandshake.AcceptError` gains that member, so an exhaustive caller
-  switch stops compiling. The alert remains `handshake_failure` (#257).
+  switch stops compiling. Matching by error name is unaffected. The alert
+  remains `handshake_failure` (#257).
 - **Breaking:** `ClientHandshake.Config.key_share_groups` now replaces only the
   first flight's `key_share` entries. `advertised_groups` separately replaces
   `supported_groups`; null advertises the hybrid policy's groups and every
