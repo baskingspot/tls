@@ -112,7 +112,7 @@ fn addTlsBenchmarks(
         .module = testingx_mod,
         .root_source_file = b.path("src/bench.zig"),
         .target = opts.target,
-        .optimize = .ReleaseFast,
+        .optimize = .fast,
         .imports = imports[0..import_count],
     });
     if (opts.libs) |libs| {
@@ -128,7 +128,7 @@ fn addReplayFixtureGenerator(b: *Build, opts: Options) void {
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/bench/generate_replay_fixtures.zig"),
             .target = opts.target,
-            .optimize = .ReleaseFast,
+            .optimize = .fast,
             .imports = &.{
                 .{ .name = "tls", .module = opts.tls_mod },
             },
