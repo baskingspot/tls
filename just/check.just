@@ -15,7 +15,12 @@ test-release-fast:
 
 [doc("The per-version gate: the Debug and release-mode test suites")]
 [group("check")]
-check: test test-release-safe test-release-fast
+check: test test-release-safe test-release-fast check-crypto-consumer-configure
+
+[doc("Configure a libcrypto consumer that has no libssl pkg-config module (#253)")]
+[group("check")]
+check-crypto-consumer-configure:
+    ./scripts/check-crypto-consumer-configure.sh
 
 [doc("Test native primitives, handshakes, and conformance; verify that the test binary has no libcrypto linkage")]
 [group("check")]
