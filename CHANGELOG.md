@@ -18,6 +18,13 @@ All notable changes to tls are recorded here. The format follows
   listed groups. To reproduce 0.6.1's behavior, set both fields to the same
   list (#252).
 
+### Fixed
+
+- The `tls_std` and `tls_ktls` modules exported by the package no longer add a
+  libc dependency on Linux, so a `-Dcrypto=native` consumer of either module
+  links statically. macOS keeps libc for `tls_std`, where
+  `trust_store.loadSystem` calls `Certificate.Bundle.rescan` (#254).
+
 ## [0.6.1] - 2026-12-08
 
 ### Added

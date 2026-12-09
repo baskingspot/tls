@@ -154,7 +154,11 @@ pub fn build(b: *Build) void {
         // One PEM-to-`Bundle` decoder for both transports: tls-std's trust-store
         // walk delegates the decode to tls-nonblocking's `anchors`.
         std_mod.addImport("tls_nonblocking", nonblocking_mod);
-        std_mod.link_libc = true;
+        // `trust_store.zig` calls `Certificate.Bundle.rescan` only on macOS and
+        // Mac Catalyst; Linux reads PEM files itself, so only those targets
+        // need libc (#254).
+        std_mod.link_libc = target.result.os.tag == .macos or
+            target.result.os.tag == .maccatalyst;
 
         const ktls_mod = b.addModule("tls_ktls", .{
             .root_source_file = b.path("integrations/tls-ktls/src/root.zig"),
@@ -162,7 +166,8 @@ pub fn build(b: *Build) void {
             .optimize = optimize,
         });
         ktls_mod.addImport("tls", mod);
-        ktls_mod.link_libc = true;
+        // tls-ktls is Linux-only and reaches the kernel through std.os.linux
+        // syscalls, so it needs no libc (#254).
     }
 
     // Dependency consumers need only the exported modules. Keeping the
