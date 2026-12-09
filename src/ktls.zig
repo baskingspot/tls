@@ -13,7 +13,7 @@
 //! The install helpers call `linux.setsockopt`, never `std.posix.setsockopt`:
 //! the posix wrapper maps EINVAL to `unreachable`, and EINVAL is a legitimate
 //! answer for this API (a `tls_crypto_info.version` or `cipher_type` the
-//! kernel does not know). In ReleaseFast that `unreachable` is UB; a typed
+//! kernel does not know). In fast mode that `unreachable` is UB; a typed
 //! error is not. Every errno decode here is total. The installs are
 //! meaningful only with Linux `setsockopt(TLS_*)`; on other targets they
 //! compile but report `error.Unavailable`, the contract's "stay in

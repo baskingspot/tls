@@ -56,7 +56,7 @@ obviously correct beats a 30-line one that might be.
 
 **Profile, disassemble, benchmark before claiming something is fast.** Use
 `perf` on Linux, `Instruments` on macOS. Inspect asm with `objdump -d` or
-`llvm-objdump`. Build with `-Doptimize=ReleaseFast` for benchmarks. Gut
+`llvm-objdump`. Build with `-Doptimize=fast` for benchmarks. Gut
 feelings about performance are wrong until measured.
 
 ---
@@ -74,7 +74,7 @@ checks in `nix develop --command` unless there is evidence the current shell is
 missing the updated environment.
 
 The tree builds on Zig 0.17, the current stable. `nix develop` is the one shell.
-`just check` runs the Debug, ReleaseSafe, and ReleaseFast suites; CI runs `ci`,
+`just check` runs the debug, safe, and fast suites; CI runs `ci`,
 `check`, and the distribution smoke on 0.17. `just lint` uses `ziglint-0-17`.
 
 `just ci` is the gate before a push, run by CI and by hand. `just test` and
@@ -453,7 +453,7 @@ returning them by value.
 `narrow_type + comptime_int` in the narrow type before widening for the
 comparison. A bounds check like `if (remaining < len + N)` where `len` is a
 `u8`/`u16`/`u24` overflows the narrow type when `len` is near its max, causing
-a panic (Debug/ReleaseSafe) or UB (ReleaseFast) before the comparison rejects
+a panic (debug and safe) or UB (fast mode) before the comparison rejects
 the oversized input. This is a remote DoS class on any parser that reads an
 attacker-controlled length field — #72 found 14 sites. Always write the
 addition in `usize`: `if (remaining < @as(usize, len) + N)`. `ziglint` does

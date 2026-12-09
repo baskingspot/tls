@@ -102,7 +102,7 @@ fn benchClientHandshakeReplay(comptime suite: Suite) testingx.Function {
             const replay = struct {
                 fn run(captured: []const u8, dest: []u8) void {
                     replay_fixture.replayHandshake(captured, dest) catch |err| {
-                        // The bench is ReleaseFast, where `unreachable` is UB.
+                        // The bench is fast, where `unreachable` is UB.
                         // Name the reason instead: a regenerated capture this
                         // replay cannot consume must fail readably, and
                         // `openssl_replay_gate.zig` is the gate that should
@@ -132,7 +132,7 @@ fn deterministicServerKeypair() !tls.x25519.KeyPair {
 fn deterministicClientHandshake() tls.ClientHandshake {
     // Bench-only setup on fixed seeds; the calls cannot fail for these inputs,
     // but they are fallible now (#88), so a failure must be a loud panic, not
-    // `unreachable` UB in ReleaseFast.
+    // `unreachable` UB in fast mode.
     return .init(.{
         .keypairs = KeyPairs.init(
             deterministicClientKeypair() catch @panic("x25519 keygen failed"),

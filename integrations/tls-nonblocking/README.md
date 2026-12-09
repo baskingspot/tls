@@ -276,8 +276,8 @@ From this directory:
 
 ```sh
 just ci
-zig build test -Doptimize=ReleaseSafe
-zig build test -Doptimize=ReleaseFast
+zig build test -Doptimize=safe
+zig build test -Doptimize=fast
 ```
 
 The OpenSSL server test forces three-byte writes and seven-byte reads over a real

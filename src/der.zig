@@ -3,8 +3,8 @@
 //! `std.crypto.Certificate.der.Element.parse` reads `bytes[index]` and
 //! `bytes[index + 1]` without checking either against the buffer, and computes
 //! an element end with no check that it fits. Zig 0.16.0 and 0.17.0 both do
-//! this. A truncated certificate therefore panics a Debug or ReleaseSafe
-//! build, and reads past the buffer in ReleaseFast.
+//! this. A truncated certificate therefore panics a debug or safe
+//! build, and reads past the buffer in fast mode.
 //!
 //! That is std's parser, and it is not the one this engine parses with: tls
 //! forks the certificate parser precisely to bound those reads (#72). But

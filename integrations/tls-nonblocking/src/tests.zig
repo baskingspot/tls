@@ -1608,7 +1608,7 @@ test "server transport: close_notify is not closed" {
 }
 
 // std's Bundle.parseCert walks a certificate with unchecked reads, so a short
-// or truncated DER panics in Debug and reads out of bounds in ReleaseFast.
+// or truncated DER panics in debug and reads out of bounds in fast mode.
 // Caller-supplied PEM reaches it, so the outer TLV is rejected first. Each case
 // below panicked through the loader before the guard existed.
 test "anchors: structurally invalid DER is an error, not a crash" {

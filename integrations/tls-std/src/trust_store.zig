@@ -4,8 +4,8 @@
 //! `addCertsFromFile`, which decodes each block and passes it straight to
 //! `parseCert`. That parser reaches `der.Element.parse`, whose index reads are
 //! unchecked in Zig 0.16.0 and 0.17.0, so one truncated certificate in the OS
-//! store panics a Debug or ReleaseSafe process and reads out of bounds in
-//! ReleaseFast (#177). Nothing outside std can guard `rescan` itself, because
+//! store panics a debug or safe process and reads out of bounds in
+//! fast mode (#177). Nothing outside std can guard `rescan` itself, because
 //! `rescan` owns the file walk.
 //!
 //! This module owns the walk instead and rejects a block whose DER envelope

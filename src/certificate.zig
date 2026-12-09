@@ -3293,7 +3293,7 @@ test "verifySignedContent: exponent-3 RSA key is accepted and fails on the signa
 // RFC 8017 §8.1.2 step 2c — when modBits ≡ 1 (mod 8), which for a full-width
 // modulus means a leading octet of 0x01, emLen is one less than the modulus
 // length and I2OSP must drop a zero octet. The modulus is the peer's choice, so
-// without that a 2041-bit leaf key panics a Debug or ReleaseSafe build from the
+// without that a 2041-bit leaf key panics a debug or safe build from the
 // network.
 test "verifySignedContent: RSA-PSS rejects a short-leading-octet modulus without panicking" {
     // 256-byte odd modulus with a 0x01 leading octet: 2041 bits, which clears

@@ -68,7 +68,7 @@ consumer wiring.
    record buffer, handshake reassembly buffer, and both `Io` interfaces point
    into the struct. Declare `undefined`, `connect`/`accept` in place, never move
    the value afterward (the `std.Thread.Pool` pattern). A moved Stream trips an
-   assert in Debug/ReleaseSafe instead of corrupting memory silently. The caller
+   assert in debug and safe builds instead of corrupting memory silently. The caller
    chooses placement (stack for one connection, heap/arena for many).
 8. **Fatal errors reach the peer.** RFC 8446 §6.2 says a fatal error SHOULD be
    reported with an alert. A failed `connect` sends `bad_certificate` /
@@ -96,7 +96,7 @@ cannot determine how many encrypted bytes reached the peer.
 
 Call `abort()` to wake blocked halves without clearing their state. Do not race
 `abort()` with `close()` or `deinit()`. Join both tasks first. The join and
-single-reader/single-writer rules use assertions; ReleaseFast does not check
+single-reader/single-writer rules use assertions; fast mode does not check
 violations and cannot make premature teardown memory-safe.
 
 ## Public API

@@ -106,7 +106,7 @@ Legitimate bools: packed-struct bits, `atomic.Value(bool)`, presence (semantical
 
 ## Arithmetic and safety (TigerStyle-descended)
 
-ReleaseFast: `+`/`-` wrap silently, `@intCast` truncates unchecked, `std.debug.assert` is erased. Choose by where operands come from:
+In fast mode: `+`/`-` wrap silently, `@intCast` truncates unchecked, `std.debug.assert` is erased. Choose by where operands come from:
 - User/wire-controlled lengths, counts, offsets → validate in EVERY build mode; error-return when recoverable. Check-before-mutate, ordered so the check can't itself wrap.
 - External-contract values (FFI/kernel-reported sizes) → checked method in every mode.
 - Programmer invariants (capacity contracts, refcounts) → `std.debug.assert` is correct; pair `x`/`xAssumeCapacity` conventions.
@@ -125,7 +125,7 @@ Structured key-value, not printf: `log.info("connection accepted", .{ .fd = fd, 
 - **No manually-allocated list slices.** `gpa.alloc(T, n)` for a list that the type owns → `std.ArrayList(T)`. For a fixed-capacity table (the common case here): `initCapacity(gpa, n)` + `expandToCapacity()` — two calls, exact allocation, `items.len` set to capacity. NOT the `.empty + ensureTotalCapacity + resize` dance. `.empty` is for growable lists only. For appending when capacity is known-good: `appendAssumeCapacity` (not `append` + `catch unreachable`). `deinit(gpa)` in teardown. (Owner-corrected 2026-09-16 — the mechanical refactor used the wrong idiom.)
 - **No hand-rolled `buffer` + `len` pairs.** Append-shaped → `ArrayBuffer(T)`; read-cursor (len + pos) → `SliceBuffer(T)`. Port from `~/code/tls/src/array_buffer.zig` with attribution (not exported from tls root). Keep the no-secureZero-on-views contract: clear the backing storage where it is declared (tls #81).
 - **The devShell is the tool contract.** Scripts in this repo do NOT carry runtime tool guards (require_tools / command -v checks) — every tool a script needs goes in flake.nix's devShell. A missing tool is a flake fix, never a script check. The only legitimate preflight is for build artifacts the script consumes (e.g. the compiled proxy binary).
-- **Zeroing: `crypto.secureZero` for anything that has ever held secret material; `@memset` only for never-secret contract hygiene, with a comment saying why the content is not secret.** The distinction is dead-store elimination: `@memset` on a dead buffer can be elided by the optimizer in ReleaseFast; `secureZero` cannot. Classify by what the buffer CAN hold, not what it holds at the zeroing site. (Owner-raised 2026-09-16.)
+- **Zeroing: `crypto.secureZero` for anything that has ever held secret material; `@memset` only for never-secret contract hygiene, with a comment saying why the content is not secret.** The distinction is dead-store elimination: `@memset` on a dead buffer can be elided by the optimizer in fast mode; `secureZero` cannot. Classify by what the buffer CAN hold, not what it holds at the zeroing site. (Owner-raised 2026-09-16.)
 
 ## Sockets (0.16 idiom, from tls examples/net_compat)
 

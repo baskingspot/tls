@@ -860,7 +860,7 @@ AVX-512 memmove, and malloc.
 
 The evidence is three n=10 captures: a `c7i.2xlarge` (Intel Xeon, x86_64), a
 `c7g.2xlarge` (Graviton3, aarch64), and an M1 Max (macOS). OpenSSL 3.6.3,
-rustls 0.23.4x, Zig 0.15.2 ReleaseFast, captured before the library required Zig
+rustls 0.23.4x, Zig 0.15.2 fast mode, captured before the library required Zig
 0.16; the relative deltas stand and the absolute numbers are historical. The
 smallest win over rustls on a comparable AES-GCM row is +69.86% on x86_64,
 +39.30% on aarch64, and +59.51% on macOS. The smallest win over libssl is

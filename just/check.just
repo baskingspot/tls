@@ -1,21 +1,21 @@
-[doc("Unit tests (Debug)")]
+[doc("Unit tests (debug)")]
 [group("check")]
 test:
     zig build test -Dcrypto=openssl --summary all
 
-[doc("Unit tests (ReleaseSafe): the option matrix, because lazy analysis hides code that only instantiates in release modes")]
+[doc("Unit tests (safe): the option matrix, because lazy analysis hides code that only instantiates in release modes")]
 [group("check")]
-test-release-safe:
-    zig build test -Dcrypto=openssl -Doptimize=ReleaseSafe --summary all
+test-safe:
+    zig build test -Dcrypto=openssl -Doptimize=safe --summary all
 
-[doc("Unit tests (ReleaseFast)")]
+[doc("Unit tests (fast)")]
 [group("check")]
-test-release-fast:
-    zig build test -Dcrypto=openssl -Doptimize=ReleaseFast --summary all
+test-fast:
+    zig build test -Dcrypto=openssl -Doptimize=fast --summary all
 
-[doc("The per-version gate: the Debug and release-mode test suites")]
+[doc("The per-version gate: the debug, safe, and fast test suites")]
 [group("check")]
-check: test test-release-safe test-release-fast check-crypto-consumer-configure
+check: test test-safe test-fast check-crypto-consumer-configure
 
 [doc("Configure a libcrypto consumer that has no libssl pkg-config module (#253)")]
 [group("check")]
@@ -28,8 +28,8 @@ check-native:
     #!/usr/bin/env bash
     set -euo pipefail
     zig build test -Dcrypto=native --summary all
-    zig build test -Dcrypto=native -Doptimize=ReleaseSafe --summary all
-    zig build test -Dcrypto=native -Doptimize=ReleaseFast --summary all
+    zig build test -Dcrypto=native -Doptimize=safe --summary all
+    zig build test -Dcrypto=native -Doptimize=fast --summary all
     zig build test -Dcrypto=openssl -Dcpu=baseline --summary all
     zig build test -Dcrypto=native -Dcpu=baseline --summary all
     zig build test-bin --summary all
@@ -54,15 +54,15 @@ check-native:
 # Run the whole libcrypto `test` step, not one filtered target. Zig 0.17's
 # Maker/Fuzz.zig can return success after a mutation-time failure, so the
 # wrapper gates on its diagnostics and crash artifact as well as the exit code.
-[doc("Fuzz every libcrypto target for RUNS iterations under ReleaseSafe")]
+[doc("Fuzz every libcrypto target for RUNS iterations under safe mode")]
 [group("dev")]
 fuzz $RUNS="1000":
-    CRYPTO=openssl OPTIMIZE=ReleaseSafe scripts/run-fuzz.sh
+    CRYPTO=openssl OPTIMIZE=safe scripts/run-fuzz.sh
 
-[doc("Fuzz the native-reachable targets for RUNS iterations under ReleaseSafe")]
+[doc("Fuzz the native-reachable targets for RUNS iterations under safe mode")]
 [group("dev")]
 fuzz-native $RUNS="1000":
-    CRYPTO=native OPTIMIZE=ReleaseSafe scripts/run-fuzz.sh
+    CRYPTO=native OPTIMIZE=safe scripts/run-fuzz.sh
 
 [doc("Check unit and handshake-replay ownership with Linux Memcheck")]
 [group("check")]

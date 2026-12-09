@@ -3,7 +3,7 @@ set -euo pipefail
 
 : "${RUNS:?Set RUNS to the per-target fuzz iteration limit.}"
 crypto=${CRYPTO:-openssl}
-optimize=${OPTIMIZE:-ReleaseSafe}
+optimize=${OPTIMIZE:-safe}
 output_dir=${FUZZ_OUTPUT_DIR:-zig-out/fuzz}
 cache_dir="$output_dir/cache"
 log="$output_dir/fuzz.log"

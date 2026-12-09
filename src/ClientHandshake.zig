@@ -5209,7 +5209,7 @@ fn encodeHrrWithCookieForTest(
 // exact pre-message wait_sh state; a following valid ServerHello is processed
 // under the original invariants and reaches wait_ee. The pre-fix code left
 // the transcript union collapsed, so the second ServerHello read the
-// inactive .buffering arm (ReleaseSafe panic, ReleaseFast UB).
+// inactive .buffering arm (safe-mode panic, fast-mode UB).
 test "processServerHello: failed key exchange rolls back the transcript union" {
     try skipOutsideDefaultFirstFlight();
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));

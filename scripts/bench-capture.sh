@@ -205,7 +205,7 @@ assert_linked_under "OpenSSL libssl benchmark ssl" "${linked_libssl_ssl}" "${TLS
     echo "git_dirty=true"
   fi
   echo "zig_version=$(zig version)"
-  echo "zig_optimization_mode=ReleaseFast"
+  echo "zig_optimization_mode=fast"
   echo "crypto_backend=${crypto_backend}"
   echo "openssl_pkg_config_path=${openssl_pkg_config_path}"
   if [[ "${crypto_backend}" == "aws-lc" ]]; then

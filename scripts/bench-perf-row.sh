@@ -256,7 +256,7 @@ fi
   fi
   echo "kernel=$(uname -r)"
   echo "cpu_model=${cpu_model}"
-  echo "optimization_mode=ReleaseFast"
+  echo "optimization_mode=fast"
   echo "zig_version=$(zig version)"
   if [[ "${impl}" == "rustls" ]]; then
     echo "rustc_version=$(rustc --version 2>/dev/null || true)"

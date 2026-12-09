@@ -65,7 +65,7 @@ sha256sum "$provider/lib/libcrypto.so.3" > "$output/provider.sha256"
 : "${TLS_DYNAMIC_LINKER:?Run inside the tls Nix development shell.}"
 : "${TLS_GLIBC_LIB_DIR:?Run inside the tls Nix development shell.}"
 PKG_CONFIG_PATH="$TLS_OPENSSL_PKG_CONFIG_PATH" zig build "${build_steps[@]}" \
-    -Dcrypto=openssl -Doptimize=ReleaseFast -Dcpu=baseline \
+    -Dcrypto=openssl -Doptimize=fast -Dcpu=baseline \
     --prefix "$output/bin" > "$output/build.log" 2>&1
 # Point the diagnostic binaries at the Nix loader so valgrind instruments a
 # closure-local ld.so; the runner's stripped system loader cannot be

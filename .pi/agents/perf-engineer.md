@@ -35,7 +35,7 @@ Do not optimize by gut. Tiger Style says sketch first; AGENTS.md says gut feelin
 
 Every optimization runs this loop. A change without the remeasure is a guess.
 
-1. **Reproduce the baseline.** Build with `-Doptimize=ReleaseFast`. Run the relevant `just bench*` recipe (see recipe inventory below). Confirm the baseline number is stable before changing anything.
+1. **Reproduce the baseline.** Build with `-Doptimize=fast`. Run the relevant `just bench*` recipe (see recipe inventory below). Confirm the baseline number is stable before changing anything.
 2. **Profile.** `just bench-perf` (Linux) produces `zig-out/benchmark.perf.data`. Use `perf report` / `perf stat` to find the hot symbol and its characteristics (cycles, instructions, branches, misses). For cache/branch behavior, `perf stat -e ...` with explicit events beats the default.
 3. **Disassemble.** `just bench-disasm` (tls) and `just bench-disasm-libcrypto` (libcrypto on Linux). Read the hot symbol's asm. Confirm the compiler did what you think: inlining, vectorization, unrolled loops, no surprise calls. If the hot work is in libcrypto, that is a backend-bound row — name it as such, do not claim a tls win.
 4. **Form one hypothesis.** State the bottleneck in one sentence tied to the evidence: "record header scan branches per byte because X," "AES-GCM is backend-bound," "a memcpy of size N sits on the encrypt path." One hypothesis per pass.

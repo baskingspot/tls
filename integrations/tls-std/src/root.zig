@@ -895,7 +895,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         /// Set by `finishInit` to catch a moved or copied Stream. `rb`, the
         /// reassembly buffer, and both `Io` interfaces point into this struct,
         /// so relocating the value silently corrupts memory. Checked with
-        /// `assert`, so it costs nothing in ReleaseFast.
+        /// `assert`, so it costs nothing in fast mode.
         pinned: *const Self = undefined,
         fn assertPinned(s: *const Self) void {
             assert(s.pinned == s);
@@ -1249,7 +1249,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         /// Flush, send `close_notify`, and close the underlying socket.
         /// Idempotent. Does not drain application data the peer may still be
         /// sending. The caller must join both halves before this call. This
-        /// ownership check is an assertion and is absent in ReleaseFast.
+        /// ownership check is an assertion and is absent in fast mode.
         pub fn close(s: *Self) void {
             s.assertPinned();
             if (s.hasFlag(.closed)) return;
@@ -1262,7 +1262,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         /// Always-callable teardown after both halves join. It closes the
         /// socket and clears every wrapper-owned buffer. It is idempotent after
         /// a failed `connect` or `accept`. The join precondition is checked by
-        /// assertions outside ReleaseFast.
+        /// assertions outside fast mode.
         pub fn deinit(s: *Self) void {
             if (s.hasFlag(.closed)) return;
             s.assertPinned();
@@ -1809,7 +1809,7 @@ pub fn ServerWith(comptime config: Config) type {
 /// A TLS 1.3 client connection with default buffers (~148 KB). Self-referential
 /// and large: declare it `undefined`, initialize in place with `connect`, and
 /// never move or copy the value afterward (the `std.Thread.Pool` pattern). A
-/// moved Stream trips an assert in Debug/ReleaseSafe rather than corrupting
+/// moved Stream trips an assert in debug and safe builds rather than corrupting
 /// silently. Use `ClientWith` to resize the buffers.
 pub const Client = ClientWith(.{});
 

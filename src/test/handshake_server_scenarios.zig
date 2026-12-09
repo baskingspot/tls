@@ -5922,7 +5922,7 @@ test "extractEstablished: engine is consumed and immediate deinit is safe" {
 // traffic keys, and on OpenSSL they are the key/IV duplicates plus stale
 // context pointers. The session's moved copies stay live. The all-zero
 // assertion is deliberately exact so it also fails under Debug
-// `= undefined` poison (0xaa) and under ReleaseFast, where `= undefined`
+// `= undefined` poison (0xaa) and under fast mode, where `= undefined`
 // is a no-op — see the ReleaseFast mutation record in PRODUCTION_READINESS.
 test "extractEstablished: moved-from rx/tx are wiped, the session's copies stay live" {
     var server = try connectedTestServer();

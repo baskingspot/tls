@@ -47,7 +47,7 @@ jobs:
           key: tls-fuzz-${{ runner.os }}-${{ hashFiles('build.zig', 'build.zig.zon', 'src/**') }}
           restore-keys: tls-fuzz-${{ runner.os }}-
 
-      - name: Fuzz all libcrypto targets under ReleaseSafe
+      - name: Fuzz all libcrypto targets under safe mode
         timeout-minutes: 20
         run: nix develop --command just fuzz "$RUNS"
 

@@ -52,7 +52,7 @@ const fd: i32 = @intCast(try rc(rc));   // rc() from the error-mapping recipe
 
 ### The std.posix.setsockopt EINVAL landmine
 
-`std.posix.setsockopt(fd, level: i32, optname: u32, opt: []const u8)` maps `.INVAL => unreachable`. In ReleaseFast that `unreachable` is UB; in Debug/ReleaseSafe a panic that kills the process. Use it only for options where EINVAL really is a programming bug (TCP_NODELAY, SO_REUSEADDR); any option whose EINVAL is a legitimate runtime failure must use `linux.setsockopt` directly with explicit errno handling.
+`std.posix.setsockopt(fd, level: i32, optname: u32, opt: []const u8)` maps `.INVAL => unreachable`. In fast mode that `unreachable` is UB; in debug and safe builds a panic that kills the process. Use it only for options where EINVAL really is a programming bug (TCP_NODELAY, SO_REUSEADDR); any option whose EINVAL is a legitimate runtime failure must use `linux.setsockopt` directly with explicit errno handling.
 
 ### splice — no wrapper, hand-roll
 
