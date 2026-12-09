@@ -51,7 +51,7 @@ pub const Class = enum {
     /// client-certificate retention storage (`ClientCertificateTooLarge`: the
     /// leaf DER was verified fine, only the caller's buffer cannot hold it).
     buffer,
-    /// Caller-supplied options were unusable.
+    /// Caller-supplied options were unusable, or the peer met no configured policy.
     options,
     /// Our fault: backend failure, counter overflow, broken invariant.
     internal,
@@ -186,9 +186,10 @@ pub fn classify(err: HandshakeError) Class {
         // for a non-ECDSA scheme — an unusable option, not a backend
         // malfunction. Classifying it `.internal` would blame libcrypto.
         error.AlpnProtocolTooLong,
-        // The caller's strict hybrid policy rejected the peer's classical
-        // group; the option was usable, the peer did not meet it.
+        // The caller's strict key-exchange policy rejected the peer's groups;
+        // the option was usable, the peer did not meet it.
         error.ClassicalKeyExchangeRejected,
+        error.KeyExchangePolicyRejected,
         error.DeterministicNonceUnsupported,
         error.EmptyAlpnProtocol,
         error.EmptyCipherSuites,
@@ -206,6 +207,8 @@ pub fn classify(err: HandshakeError) Class {
         error.EmptyCertificateChain,
         error.InvalidCertificate,
         error.InvalidHybridPolicy,
+        error.InvalidClassicalPolicy,
+        error.ClassicalGroupUnavailable,
         error.InvalidServerName,
         error.MissingP384KeyPair,
         error.MissingKeyPairs,
@@ -292,9 +295,12 @@ test "classify: remaining buckets" {
     try testing.expectEqual(Class.options, classify(error.DeterministicNonceUnsupported));
     try testing.expectEqual(Class.options, classify(error.InvalidBinderLength));
     try testing.expectEqual(Class.options, classify(error.InvalidHybridPolicy));
+    try testing.expectEqual(Class.options, classify(error.InvalidClassicalPolicy));
+    try testing.expectEqual(Class.options, classify(error.ClassicalGroupUnavailable));
     try testing.expectEqual(Class.options, classify(error.InvalidServerName));
     try testing.expectEqual(Class.options, classify(error.HybridGroupUnavailable));
     try testing.expectEqual(Class.options, classify(error.ClassicalKeyExchangeRejected));
+    try testing.expectEqual(Class.options, classify(error.KeyExchangePolicyRejected));
     try testing.expectEqual(Class.options, classify(error.MissingP384KeyPair));
     try testing.expectEqual(Class.internal, classify(error.LibcryptoFailed));
     try testing.expectEqual(Class.no_alpn, classify(error.NoApplicationProtocol));

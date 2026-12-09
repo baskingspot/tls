@@ -155,6 +155,8 @@ fn sendTestFlight(self: *ServerHandshake, out: []u8) ![]const u8 {
     return record;
 }
 
+// RFC 8446 §4.2.7 and RFC 10024 §4.1 — configured group lists contain only
+// unique, implemented groups of their own kind.
 test "ServerConfig.validate reports invalid lists and missing P-384 material" {
     var keypairs: KeyPairs = try .init(.generate());
     defer keypairs.secureZero();
@@ -168,6 +170,85 @@ test "ServerConfig.validate reports invalid lists and missing P-384 material" {
     } else {
         try testing.expectError(error.HybridGroupUnavailable, config.validate(&keypairs));
     }
+
+    config.hybrid_groups = &.{};
+    config.classical_groups = &.{.x25519_mlkem768};
+    try testing.expectError(error.InvalidClassicalPolicy, config.validate(&keypairs));
+    config.classical_groups = &.{ .secp256r1, .secp256r1 };
+    try testing.expectError(error.InvalidClassicalPolicy, config.validate(&keypairs));
+    config.classical_groups = &.{@fromBackingInt(@intCast(0x00ff))};
+    try testing.expectError(error.InvalidClassicalPolicy, config.validate(&keypairs));
+    if (comptime !capabilities.supportsGroup(.server, .x25519)) {
+        config.classical_groups = &.{.x25519};
+        try testing.expectError(error.ClassicalGroupUnavailable, config.validate(&keypairs));
+    }
+}
+
+// RFC 8446 §4.2.7 — explicitly accepting P-384 requires the keypair needed to
+// answer a P-384 key share, unlike the null default's capability-dependent list.
+test "ServerConfig.validate requires P-384 material for an explicit P-384 list" {
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    const config: ServerConfig = .{
+        .hybrid_groups = &.{},
+        .classical_groups = &.{.secp384r1},
+    };
+    try testing.expectError(error.MissingP384KeyPair, config.validate(&keypairs));
+}
+
+// RFC 8446 §4.2.7 and RFC 10024 §4.1 — a supported hybrid and an explicit
+// classical list with its P-384 keypair form a valid combined policy.
+test "ServerConfig.validate accepts supported hybrid and classical lists" {
+    if (!capabilities.supportsHybridGroup(.server, .x25519_mlkem768) or
+        !capabilities.supportsGroup(.server, .x25519))
+    {
+        return error.SkipZigTest;
+    }
+    var config: Config = try testConfigWithP384();
+    defer config.keypairs.secureZero();
+    const server_config: ServerConfig = .{
+        .hybrid_groups = &.{.x25519_mlkem768},
+        .classical_groups = &.{ .x25519, .secp384r1 },
+    };
+    try server_config.validate(&config.keypairs);
+}
+
+// RFC 8446 §4.2.7 and RFC 10024 §4.1 — an empty classical list is valid when
+// a supported hybrid list still gives the server a key-exchange group.
+test "ServerConfig.validate accepts hybrid-required groups" {
+    if (comptime capabilities.supportsHybridGroup(.server, .x25519_mlkem768)) {
+        var keypairs: KeyPairs = try .init(.generate());
+        defer keypairs.secureZero();
+        const config: ServerConfig = .{
+            .hybrid_groups = &.{.x25519_mlkem768},
+            .classical_groups = &.{},
+        };
+        try config.validate(&keypairs);
+    }
+}
+
+// RFC 8446 §4.2.7 — an empty hybrid list and null classical list retain the
+// classical build default, including on a backend with no hybrid groups.
+test "ServerConfig.validate accepts classical-only default groups" {
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    const config: ServerConfig = .{
+        .hybrid_groups = &.{},
+        .classical_groups = null,
+    };
+    try config.validate(&keypairs);
+}
+
+// RFC 8446 §4.2.7, §4.2.9 — this engine offers only psk_dhe_ke, so two empty
+// lists leave no way to complete a handshake and are invalid configuration.
+test "ServerConfig.validate rejects two empty key-exchange group lists" {
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    const config: ServerConfig = .{
+        .hybrid_groups = &.{},
+        .classical_groups = &.{},
+    };
+    try testing.expectError(error.NoKeyExchangeGroups, config.validate(&keypairs));
 }
 
 // RFC 8449 §4 — server policy accepts the complete TLS 1.3 range and rejects
@@ -482,6 +563,37 @@ fn testConfig(keypair: x25519.KeyPair) !Config {
     var keypairs: KeyPairs = try .init(keypair);
     keypairs.p256 = try .generateDeterministic(.init(@splat(0x54)));
     return .{ .keypairs = keypairs, .random = .zero };
+}
+
+fn testConfigWithP384() !Config {
+    return .{
+        .keypairs = .initWithP256P384(
+            .generate(),
+            try .generateDeterministic(.init(test_p256_seed_b)),
+            try .generateDeterministic(.init(test_p384_seed_b)),
+        ),
+        .random = .zero,
+    };
+}
+
+fn acceptClientHelloMessageForTest(
+    server: *ServerHandshake,
+    msg: []const u8,
+    record: []u8,
+    out: []u8,
+) ![]const u8 {
+    const header: frame.Header = .init(.handshake, @intCast(msg.len));
+    header.write(record[0..frame.header_len]);
+    @memcpy(record[frame.header_len..][0..msg.len], msg);
+    return server.acceptClientHello(record[0 .. frame.header_len + msg.len], out);
+}
+
+fn helloRetryGroupForTest(record: []const u8) !NamedGroup {
+    const header = try frame.parseHeader(record);
+    const hrr = try server_hello.parseHelloRetryRequest(
+        record[frame.header_len..][0..header.length()],
+    );
+    return hrr.selected_group.?;
 }
 
 fn rewriteSignatureSchemeListForTest(ext_data: []u8, schemes: []const SignatureScheme) void {
@@ -1051,6 +1163,308 @@ test "acceptClientHello: emits HelloRetryRequest for missing secp256r1 key share
         hrr_record[frame.header_len..][0..hrr_hdr.length()],
     );
     try testing.expectEqual(NamedGroup.secp256r1, hrr.selected_group.?);
+}
+
+// RFC 8446 §4.2.7 — a null classical list preserves the default server
+// preference rather than following the ClientHello's share order.
+test "acceptClientHello: null classical_groups preserves default selection" {
+    const client_x25519: x25519.KeyPair = .generate();
+    const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
+    var ch_buf: [768]u8 = undefined;
+    const ch: []const u8 = if (comptime capabilities.supportsGroup(.client, .x25519))
+        try client_hello.encode(&ch_buf, .{
+            .random = .zero,
+            .public_key = client_x25519.public_key,
+            .public_key_p256 = client_p256.public_key,
+            .advertised_groups = &.{ .secp256r1, .x25519 },
+            .key_share_groups = &.{ .secp256r1, .x25519 },
+        })
+    else
+        try client_hello.encode(&ch_buf, .{
+            .random = .zero,
+            .public_key = client_x25519.public_key,
+            .public_key_p256 = client_p256.public_key,
+            .advertised_groups = &.{.secp256r1},
+            .key_share_groups = &.{.secp256r1},
+        });
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = null,
+    }, try testConfig(.generate()));
+    defer server.deinit();
+    var record: [1024]u8 = undefined;
+    var out: [512]u8 = undefined;
+    _ = try acceptClientHelloMessageForTest(&server, ch, &record, &out);
+    try testing.expectEqual(firstFlightGroupForTest(), server.negotiatedGroup().?);
+}
+
+// RFC 8446 §4.2.7 — an empty classical list refuses an X25519-only offer,
+// leaves the engine rolled back, and writes no response bytes.
+test "acceptClientHello: empty classical_groups rejects X25519-only ClientHello" {
+    try skipOutsideDefaultFirstFlight();
+    const client_x25519: x25519.KeyPair = .generate();
+    var ch_buf: [512]u8 = undefined;
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = client_x25519.public_key,
+        .advertised_groups = &.{.x25519},
+        .key_share_groups = &.{.x25519},
+    });
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = &.{},
+    }, try testConfig(.generate()));
+    defer server.deinit();
+    var record: [1024]u8 = undefined;
+    var out: [512]u8 = @splat(0xa5);
+    try testing.expectError(
+        error.KeyExchangePolicyRejected,
+        acceptClientHelloMessageForTest(&server, ch, &record, &out),
+    );
+    try testing.expectEqual(State.wait_ch, server.state());
+    try testing.expect(mem.allEqual(u8, &out, 0xa5));
+}
+
+// RFC 8446 §4.2.7 and RFC 10024 §4.1 — an implemented hybrid outside the
+// configured hybrid list is a policy rejection when classical groups are empty.
+test "acceptClientHello: excluded hybrid group is a key-exchange policy rejection" {
+    const group: NamedGroup = .secp256r1_mlkem768;
+    if (!capabilities.supportsHybridGroup(.client, group) or
+        !capabilities.supportsHybridGroup(.server, .x25519_mlkem768))
+    {
+        return error.SkipZigTest;
+    }
+    var client_keys: KeyPairs = .initWithP256(
+        .generate(),
+        try .generateDeterministic(.init(test_p256_seed_a)),
+    );
+    defer client_keys.secureZero();
+    var hybrid_key = try hybrid_kex.ClientKeyPair.generate(group);
+    defer hybrid_key.deinit();
+    var hybrid_public: [hybrid_kex.max_client_share_len]u8 = undefined;
+    const share: client_hello.KemShare = .{
+        .group = group,
+        .data = try hybrid_key.publicKey(&client_keys, &hybrid_public),
+    };
+    var ch_buf: [2048]u8 = undefined;
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = client_keys.x25519.public_key,
+        .hybrid_groups = &.{group},
+        .hybrid_share = share,
+        .advertised_groups = &.{group},
+        .key_share_groups = &.{group},
+    });
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{.x25519_mlkem768},
+        .classical_groups = &.{},
+    }, try testConfig(.generate()));
+    defer server.deinit();
+    var record: [4096]u8 = undefined;
+    var out: [512]u8 = undefined;
+    try testing.expectError(
+        error.KeyExchangePolicyRejected,
+        acceptClientHelloMessageForTest(&server, ch, &record, &out),
+    );
+}
+
+// RFC 8446 §4.2.7 — the null default still names P-384 without a P-384
+// keypair, so this is an unusable share rather than a configured exclusion.
+test "acceptClientHello: null default without P-384 keypair keeps UnsupportedKeyShare" {
+    const client_p384 = try p384.KeyPair.generateDeterministic(.init(test_p384_seed_a));
+    var ch_buf: [768]u8 = undefined;
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = .zero,
+        .public_key_p384 = client_p384.public_key,
+        .advertised_groups = &.{.secp384r1},
+        .key_share_groups = &.{.secp384r1},
+    });
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = null,
+    }, try testConfig(.generate()));
+    defer server.deinit();
+    var record: [1024]u8 = undefined;
+    var out: [512]u8 = undefined;
+    try testing.expectError(
+        error.UnsupportedKeyShare,
+        acceptClientHelloMessageForTest(&server, ch, &record, &out),
+    );
+}
+
+// RFC 8446 §4.2.7 and RFC 10024 §4.1 — direct initialization cannot bypass
+// per-ClientHello validation by putting a hybrid codepoint in the classical list.
+test "acceptClientHello: revalidates classical_groups without ServerConfig.validate" {
+    const client_x25519: x25519.KeyPair = .generate();
+    var ch_buf: [512]u8 = undefined;
+    const ch = try encodeClientHelloForTest(&ch_buf, client_x25519.public_key, null, &.{});
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = &.{.x25519_mlkem768},
+    }, try testConfig(.generate()));
+    defer server.deinit();
+    var record: [1024]u8 = undefined;
+    var out: [512]u8 = undefined;
+    try testing.expectError(
+        error.InvalidClassicalPolicy,
+        acceptClientHelloMessageForTest(&server, ch, &record, &out),
+    );
+}
+
+// RFC 8446 §4.2.8 — a P-384-only server requests P-384 through HRR when the
+// client advertises that group but shares only P-256.
+test "acceptClientHello: P-384-only policy requests advertised P-384 with HRR" {
+    const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
+    const client_p384 = try p384.KeyPair.generateDeterministic(.init(test_p384_seed_a));
+    var ch_buf: [768]u8 = undefined;
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = .zero,
+        .public_key_p256 = client_p256.public_key,
+        .public_key_p384 = client_p384.public_key,
+        .advertised_groups = &.{ .secp256r1, .secp384r1 },
+        .key_share_groups = &.{.secp256r1},
+    });
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = &.{.secp384r1},
+    }, try testConfigWithP384());
+    defer server.deinit();
+    var record: [1024]u8 = undefined;
+    var out: [512]u8 = undefined;
+    const hrr = try acceptClientHelloMessageForTest(&server, ch, &record, &out);
+    try testing.expectEqual(NamedGroup.secp384r1, try helloRetryGroupForTest(hrr));
+}
+
+// RFC 8446 §4.2.8 — an excluded P-256 share does not cause refusal while an
+// accepted, advertised P-384 group can still be requested through HRR.
+test "acceptClientHello: configured HRR group wins over excluded P-256 share" {
+    try skipOutsideDefaultFirstFlight();
+    const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
+    const client_p384 = try p384.KeyPair.generateDeterministic(.init(test_p384_seed_a));
+    var ch_buf: [768]u8 = undefined;
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = .zero,
+        .public_key_p256 = client_p256.public_key,
+        .public_key_p384 = client_p384.public_key,
+        .advertised_groups = &.{ .secp256r1, .secp384r1 },
+        .key_share_groups = &.{.secp256r1},
+    });
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = &.{ .x25519, .secp384r1 },
+    }, try testConfigWithP384());
+    defer server.deinit();
+    var record: [1024]u8 = undefined;
+    var out: [512]u8 = undefined;
+    const hrr = try acceptClientHelloMessageForTest(&server, ch, &record, &out);
+    try testing.expectEqual(NamedGroup.secp384r1, try helloRetryGroupForTest(hrr));
+}
+
+// RFC 8446 §4.1.4, §4.2.8 — after the configured list drives HRR to P-384,
+// ClientHello2 carries that share and the server completes ServerHello with it.
+test "acceptClientHello: configured HRR completes ClientHello2 with P-384" {
+    try skipOutsideDefaultFirstFlight();
+    const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
+    const client_p384 = try p384.KeyPair.generateDeterministic(.init(test_p384_seed_a));
+    const advertised_groups = [_]NamedGroup{ .secp256r1, .secp384r1 };
+    var ch1_buf: [768]u8 = undefined;
+    const ch1 = try client_hello.encode(&ch1_buf, .{
+        .random = .zero,
+        .public_key = .zero,
+        .public_key_p256 = client_p256.public_key,
+        .public_key_p384 = client_p384.public_key,
+        .advertised_groups = &advertised_groups,
+        .key_share_groups = &.{.secp256r1},
+    });
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = &.{ .x25519, .secp384r1 },
+    }, try testConfigWithP384());
+    defer server.deinit();
+    var record: [1024]u8 = undefined;
+    var out: [512]u8 = undefined;
+    const hrr = try acceptClientHelloMessageForTest(&server, ch1, &record, &out);
+    try testing.expectEqual(NamedGroup.secp384r1, try helloRetryGroupForTest(hrr));
+
+    var ch2_buf: [768]u8 = undefined;
+    const ch2 = (try client_hello.encodeRetry(&ch2_buf, .{
+        .random = .zero,
+        .x25519_public_key = .zero,
+        .p256_public_key = client_p256.public_key,
+        .p384_public_key = client_p384.public_key,
+        .selected_group = .secp384r1,
+        .advertised_groups = &advertised_groups,
+    })).msg;
+    const sh_record = try acceptClientHelloMessageForTest(&server, ch2, &record, &out);
+    const header = try frame.parseHeader(sh_record);
+    const sh = try server_hello.parse(sh_record[frame.header_len..][0..header.length()]);
+    try testing.expectEqual(NamedGroup.secp384r1, sh.key_share.group());
+    try testing.expectEqual(NamedGroup.secp384r1, server.negotiatedGroup().?);
+    try testing.expectEqual(State.wait_client_finished, server.state());
+}
+
+// RFC 8446 §4.2.7 — a P-256-only offer has no group accepted by a P-384-only
+// server, so policy rejection is distinct from an unimplemented-group offer.
+test "acceptClientHello: P-256-only ClientHello rejected by P-384-only policy" {
+    const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
+    var ch_buf: [512]u8 = undefined;
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = .zero,
+        .public_key_p256 = client_p256.public_key,
+        .advertised_groups = &.{.secp256r1},
+        .key_share_groups = &.{.secp256r1},
+    });
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = &.{.secp384r1},
+    }, try testConfigWithP384());
+    defer server.deinit();
+    var record: [1024]u8 = undefined;
+    var out: [512]u8 = undefined;
+    try testing.expectError(
+        error.KeyExchangePolicyRejected,
+        acceptClientHelloMessageForTest(&server, ch, &record, &out),
+    );
+    try testing.expectEqual(State.wait_ch, server.state());
+}
+
+// RFC 8446 §4.2.7 — the configured list, not ClientHello order, chooses among
+// usable shares; reversing the server list reverses the selection.
+test "acceptClientHello: classical_groups order chooses between two shares" {
+    try skipOutsideDefaultFirstFlight();
+    const client_x25519: x25519.KeyPair = .generate();
+    const client_p384 = try p384.KeyPair.generateDeterministic(.init(test_p384_seed_a));
+    var ch_buf: [768]u8 = undefined;
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = client_x25519.public_key,
+        .public_key_p384 = client_p384.public_key,
+        .advertised_groups = &.{ .secp384r1, .x25519 },
+        .key_share_groups = &.{ .secp384r1, .x25519 },
+    });
+    const Case = struct {
+        preference: []const NamedGroup,
+        expected: NamedGroup,
+    };
+    const cases = [_]Case{
+        .{ .preference = &.{ .x25519, .secp384r1 }, .expected = .x25519 },
+        .{ .preference = &.{ .secp384r1, .x25519 }, .expected = .secp384r1 },
+    };
+    for (cases) |case| {
+        var server: ServerHandshake = .init(.{
+            .hybrid_groups = &.{},
+            .classical_groups = case.preference,
+        }, try testConfigWithP384());
+        defer server.deinit();
+        var record: [1024]u8 = undefined;
+        var out: [512]u8 = undefined;
+        _ = try acceptClientHelloMessageForTest(&server, ch, &record, &out);
+        try testing.expectEqual(case.expected, server.negotiatedGroup().?);
+    }
 }
 
 // RFC 8446 §4.1.2 — after HelloRetryRequest, ClientHello2 may differ from

@@ -5,8 +5,20 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `ServerHandshake.ServerConfig.classical_groups`: set the classical groups a
+  server accepts and their preference order. Null keeps the existing default,
+  `&.{}` refuses classical key exchange, and a policy-excluded ClientHello
+  fails with `KeyExchangePolicyRejected` (`handshake_failure`) (#257).
+
 ### Changed
 
+- **Breaking:** A ClientHello whose implemented groups all fall outside the
+  configured `hybrid_groups` and `classical_groups` now fails with
+  `KeyExchangePolicyRejected` instead of `UnsupportedKeyShare`.
+  `ServerHandshake.AcceptError` gains that member, so an exhaustive caller
+  switch stops compiling. The alert remains `handshake_failure` (#257).
 - **Breaking:** `ClientHandshake.Config.key_share_groups` now replaces only the
   first flight's `key_share` entries. `advertised_groups` separately replaces
   `supported_groups`; null advertises the hybrid policy's groups and every

@@ -117,11 +117,17 @@ pub const ConfiguredCredentials = union(enum) {
     }
 };
 
+pub const ClassicalPolicyError = error{
+    InvalidClassicalPolicy,
+    ClassicalGroupUnavailable,
+    MissingP384KeyPair,
+};
+
 /// Listener-wide policy borrowed by each connection.
 // ast-grep-ignore: public-struct-field-default -- options bag: call sites override one knob
 pub const ServerConfig = struct {
-    pub const ValidationError = capabilities.HybridPolicyError ||
-        error{ MissingP384KeyPair, InvalidRecordSizeLimit } || CredentialError;
+    pub const ValidationError = capabilities.HybridPolicyError || ClassicalPolicyError ||
+        error{ NoKeyExchangeGroups, InvalidRecordSizeLimit } || CredentialError;
 
     supported_suites: []const CipherSuite = default_supported_suites,
     alpn_protocols: root.AlpnProtocols = &.{},
@@ -134,18 +140,33 @@ pub const ServerConfig = struct {
     /// RFC 10024 hybrid groups accepted, in server preference order.
     /// Defaults to both ML-KEM-768 hybrids, which need no extra keypair;
     /// `secp384r1_mlkem1024` requires a P-384 keypair and stays opt-in.
-    /// `&.{}` serves classical key exchange only.
+    /// `&.{}` serves classical key exchange only. A non-empty list does not
+    /// refuse classical clients; set `classical_groups = &.{}` to require a
+    /// hybrid group, the server analogue of `HybridPolicy.classical_fallback = .reject`.
     hybrid_groups: []const NamedGroup = capabilities.recommended_server_groups,
+    /// Classical groups accepted, in server preference order, after
+    /// `hybrid_groups`. Null accepts the build default (X25519, P-256, and
+    /// P-384), filtered by the build and available key material. An explicit
+    /// list replaces the whole set and is never padded with defaults. `&.{}`
+    /// refuses classical key exchange, but a handshake still needs a group from
+    /// one of the two lists. A group absent from both is never selected or requested.
+    classical_groups: ?[]const NamedGroup = null,
     early_data_skip_limit: u32 = default_early_data_skip_limit,
     /// RFC 8449 §4 — the TLSInnerPlaintext limit advertised to offering clients.
     record_size_limit: ?u16 = null,
 
     pub fn validate(self: *const ServerConfig, keypairs: *const KeyPairs) ValidationError!void {
+        if (self.hybrid_groups.len == 0) {
+            if (self.classical_groups) |groups| {
+                if (groups.len == 0) return error.NoKeyExchangeGroups;
+            }
+        }
         if (self.record_size_limit) |limit| {
             if (limit < 64) return error.InvalidRecordSizeLimit;
             if (limit > frame.max_plaintext_len + 1) return error.InvalidRecordSizeLimit;
         }
         try validateHybridPolicy(self.hybrid_groups, keypairs);
+        if (self.classical_groups) |groups| try validateClassicalPolicy(groups, keypairs);
         try self.credentials.validate();
     }
 };
@@ -224,6 +245,7 @@ pub fn init(server_config: ServerConfig, config: Config) ServerHandshake {
     core.keypairs = config.keypairs;
     core.alpn = server_config.alpn_protocols;
     core.hybrid_groups = server_config.hybrid_groups;
+    core.classical_groups = server_config.classical_groups;
     core.early_data_skip_limit = server_config.early_data_skip_limit;
     core.psk_lookup = server_config.psk_lookup;
     core.client_auth = .{
@@ -520,7 +542,15 @@ pub fn sendNewSessionTicket(
 }
 
 pub const AcceptError = frame.ParseError || client_hello.ParseError || CoreError ||
-    error{ IncompleteRecord, UnexpectedRecord };
+    ClassicalPolicyError || error{
+    IncompleteRecord,
+    UnexpectedRecord,
+    /// The ClientHello offered no group this server's `hybrid_groups` or
+    /// `classical_groups` accepts. Nothing was written to `out` and the engine
+    /// remains in `wait_ch`, so the connection must be aborted: the engine will
+    /// accept another ClientHello on it.
+    KeyExchangePolicyRejected,
+};
 
 pub const FlightError = CoreError || RecordLayer.EncryptError || error{PendingWrite};
 pub const ClientFinishedError = CoreError || RecordLayer.DecryptError || frame.ParseError ||
@@ -603,6 +633,26 @@ fn validateHybridPolicy(
         return error.MissingP384KeyPair;
 }
 
+fn validateClassicalPolicy(
+    groups: []const NamedGroup,
+    keypairs: *const KeyPairs,
+) ClassicalPolicyError!void {
+    for (groups, 0..) |group, index| {
+        switch (group) {
+            .x25519, .secp256r1, .secp384r1 => {},
+            else => return error.InvalidClassicalPolicy,
+        }
+        if (mem.findScalar(NamedGroup, groups[0..index], group) != null)
+            return error.InvalidClassicalPolicy;
+        if (!capabilities.supportsGroup(.server, group))
+            return error.ClassicalGroupUnavailable;
+    }
+    if (mem.findScalar(NamedGroup, groups, .secp384r1) != null and keypairs.p384 == null)
+        return error.MissingP384KeyPair;
+}
+
+/// `error.KeyExchangePolicyRejected` means the peer offered only groups excluded
+/// by this server's policy; its contract above requires aborting the connection.
 pub fn acceptClientHello(
     self: *ServerHandshake,
     record: []const u8,
@@ -625,6 +675,8 @@ fn processClientHelloMessage(
     if (out.len < frame.header_len) return error.BufferTooShort;
     const parsed = try client_hello.parse(msg, .{});
     try validateHybridPolicy(self.core.hybrid_groups, &self.core.keypairs.?);
+    if (self.core.classical_groups) |groups|
+        try validateClassicalPolicy(groups, &self.core.keypairs.?);
     const suite = if (self.core.state() == .wait_client_hello2)
         self.core.selectedSuite().?
     else
@@ -705,7 +757,8 @@ fn encodeHelloRetryRequest(
     parsed: client_hello.Parsed,
     out: []u8,
 ) AcceptError![]const u8 {
-    const group = self.core.preferredRetryGroup() orelse return error.UnsupportedKeyShare;
+    const group = self.core.preferredRetryGroup() orelse
+        return self.core.keyExchangeRejection();
     const msg = try self.core.sendHelloRetryRequest(
         group,
         parsed.legacy_session_id,

@@ -196,6 +196,8 @@ pub const Error = error{
     NoApplicationProtocol,
     /// The caller's hybrid policy rejects the classical group the peer chose.
     ClassicalKeyExchangeRejected,
+    /// The caller's server group policy excludes every group the peer offered.
+    KeyExchangePolicyRejected,
 } || capabilities.HybridPolicyError || hybrid_kex.Error ||
     error{
         MissingP384KeyPair,
@@ -2023,6 +2025,7 @@ pub const Server = struct {
     /// RFC 6066 §3 — owned storage keeps SNI independent of record reuse.
     client_server_name: buffer.Array(u8, client_hello.max_server_name_len),
     hybrid_groups: []const kex.NamedGroup,
+    classical_groups: ?[]const kex.NamedGroup,
     early_data_skip_limit: u32,
     psk_lookup: ?PskLookup,
     client_auth: ClientAuthState,
@@ -2292,6 +2295,7 @@ pub const Server = struct {
             .advertised_record_size_limit = null,
             .client_server_name = .empty,
             .hybrid_groups = &.{},
+            .classical_groups = null,
             .early_data_skip_limit = default_early_data_skip_limit,
             .psk_lookup = null,
             .client_auth = .{
@@ -2965,11 +2969,15 @@ pub const Server = struct {
             if (self.supportsHybridGroup(group) and negotiation.offered_groups.contains(group))
                 return null;
         }
-        for (group_preference) |group| {
+        for (self.classicalGroups()) |group| {
             if (!self.supportsClassicalGroup(group)) continue;
             if (self.peerShare(group) != null) return group;
         }
         return null;
+    }
+
+    fn classicalGroups(self: *const Server) []const kex.NamedGroup {
+        return self.classical_groups orelse &group_preference;
     }
 
     /// RFC 8446 §4.2.8, RFC 10024 §4.1 — when no usable share exists, choose
@@ -2983,14 +2991,37 @@ pub const Server = struct {
             if (self.supportsHybridGroup(group) and negotiation.offered_groups.contains(group))
                 return group;
         }
-        for (group_preference) |group| {
+        for (self.classicalGroups()) |group| {
             if (self.supportsClassicalGroup(group) and negotiation.offered_groups.contains(group))
                 return group;
         }
         return null;
     }
 
+    /// Distinguish caller policy from a peer that offered no implemented group.
+    /// The null default lists P-384 whether or not a keypair is present, so a
+    /// P-384-only offer without one stays UnsupportedKeyShare as before #257.
+    /// An explicit list cannot reach that case because validation requires the keypair.
+    pub fn keyExchangeRejection(
+        self: *const Server,
+    ) error{ UnsupportedKeyShare, KeyExchangePolicyRejected } {
+        assert(self.phase == .wait_server_hello);
+        const offered = self.phase.wait_server_hello.offered_groups;
+        var implemented = false;
+        for (capabilities.current.server_groups) |group| {
+            if (!offered.contains(group)) continue;
+            implemented = true;
+            const configured = if (group.hybridSpec() != null)
+                mem.findScalar(kex.NamedGroup, self.hybrid_groups, group) != null
+            else
+                mem.findScalar(kex.NamedGroup, self.classicalGroups(), group) != null;
+            if (configured) return error.UnsupportedKeyShare;
+        }
+        return if (implemented) error.KeyExchangePolicyRejected else error.UnsupportedKeyShare;
+    }
+
     fn supportsClassicalGroup(self: *const Server, group: kex.NamedGroup) bool {
+        if (group.hybridSpec() != null) return false;
         if (!capabilities.supportsGroup(.server, group)) return false;
         if (group != .secp384r1) return true;
         return if (self.keypairs) |*pairs| pairs.p384 != null else false;
@@ -3113,7 +3144,7 @@ pub const Server = struct {
         if (self.phase != .wait_server_hello) return error.UnexpectedMessage;
         if (self.phase.wait_server_hello.psk_status == .invalid_binder)
             return error.InvalidPskBinder;
-        const group = self.selectedGroup() orelse return error.UnsupportedKeyShare;
+        const group = self.selectedGroup() orelse return self.keyExchangeRejection();
         var server_share: buffer.Array(u8, hybrid_kex.max_server_share_len) = .empty;
         var secret: [hybrid_kex.max_shared_secret_len]u8 = undefined;
         defer crypto.secureZero(u8, &secret);
@@ -4842,6 +4873,33 @@ const stand_in_hybrid_share: [1216]u8 = @splat(0x5c);
 
 comptime {
     assert(stand_in_hybrid_share.len == kex.NamedGroup.x25519_mlkem768.publicKeyLen().?);
+}
+
+// RFC 8446 §4.2.7 — a direct core caller cannot smuggle a hybrid codepoint
+// through classical_groups into either selection or HelloRetryRequest.
+test "core server: classical_groups cannot select or retry a hybrid group" {
+    if (!capabilities.supportsHybridGroup(.server, .x25519_mlkem768))
+        return error.SkipZigTest;
+    var server_keys: KeyPairs = try .init(.generate());
+    defer server_keys.secureZero();
+    var ch_buf: [2048]u8 = undefined;
+    const ch = clientHelloWithShares(
+        &ch_buf,
+        &.{.x25519_mlkem768},
+        &.{.{ .group = .x25519_mlkem768, .key = &stand_in_hybrid_share }},
+    );
+    var share_storage: [peer_share_storage_len]u8 = undefined;
+    var slots: [16]level.Output = undefined;
+    var server: Server = .init(&slots);
+    defer server.deinit();
+    server.useKeypairs(server_keys);
+    server.usePeerShareStorage(&share_storage);
+    server.classical_groups = &.{.x25519_mlkem768};
+    try server.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
+    const selected = server.selectedGroup();
+    const retry = server.preferredRetryGroup();
+    try testing.expectEqual(@as(?kex.NamedGroup, null), selected);
+    try testing.expectEqual(@as(?kex.NamedGroup, null), retry);
 }
 
 // RFC 8446 §4.2.8 - the server selects one of the offered shares it supports.

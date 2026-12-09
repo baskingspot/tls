@@ -190,6 +190,9 @@ pub fn alertForHandshakeError(err: HandshakeError) ?Description {
         error.RecordTooLarge => .record_overflow,
         error.UnsupportedCipherSuite,
         error.UnsupportedKeyShare,
+        // RFC 8446 §4.2.7 and §6.2 — the server's configured group policy
+        // excluded every implemented group the ClientHello offered.
+        error.KeyExchangePolicyRejected,
         // RFC 8446 §4.2.3, §4.4.3, and §6.2 — no offered CertificateVerify
         // scheme overlaps this build or matches the configured credential and
         // its signing capability. A peer-selected forbidden scheme remains an
@@ -291,7 +294,9 @@ pub fn alertForHandshakeError(err: HandshakeError) ?Description {
         error.UnsupportedCertificateSignatureAlgorithm,
         error.DeterministicNonceUnsupported,
         error.InvalidHybridPolicy,
+        error.InvalidClassicalPolicy,
         error.HybridGroupUnavailable,
+        error.ClassicalGroupUnavailable,
         error.EmptyCipherSuites,
         error.EmptyAdvertisedGroups,
         error.EmptyKeyShareGroups,
@@ -473,6 +478,7 @@ test "alertForError: parser and semantic failures map to protocol alerts" {
         .{ .err = error.UnsupportedCipherSuite, .description = .handshake_failure },
         .{ .err = error.TooManyPskIdentities, .description = .handshake_failure },
         .{ .err = error.UnsupportedKeyShare, .description = .handshake_failure },
+        .{ .err = error.KeyExchangePolicyRejected, .description = .handshake_failure },
         .{ .err = error.NoCommonSignatureScheme, .description = .handshake_failure },
         .{ .err = error.NoApplicationProtocol, .description = .no_application_protocol },
         .{ .err = error.DuplicateExtension, .description = .illegal_parameter },
@@ -544,8 +550,10 @@ test "alertForError: previously unnamed failures map by fault" {
         .{ .err = error.MissingServerCredentials, .description = .internal_error },
         .{ .err = error.DeterministicNonceUnsupported, .description = .internal_error },
         .{ .err = error.InvalidHybridPolicy, .description = .internal_error },
+        .{ .err = error.InvalidClassicalPolicy, .description = .internal_error },
         .{ .err = error.ClassicalKeyExchangeRejected, .description = .handshake_failure },
         .{ .err = error.HybridGroupUnavailable, .description = .internal_error },
+        .{ .err = error.ClassicalGroupUnavailable, .description = .internal_error },
         .{ .err = error.MissingP384KeyPair, .description = .internal_error },
     };
     for (cases) |case| try testing.expectEqual(case.description, alertForError(case.err).?);
@@ -554,6 +562,15 @@ test "alertForError: previously unnamed failures map by fault" {
 // RFC 8446 §6 — provider failures are local errors, not peer input errors.
 test "alertForError: provider failure maps to internal_error" {
     try testing.expectEqual(.internal_error, alertForError(error.LibcryptoFailed).?);
+}
+
+// RFC 8446 §4.2.7, §6.2 — a legal ClientHello that meets no configured
+// key-exchange group fails the handshake rather than blaming malformed input.
+test "alertForError: key exchange policy rejection maps to handshake_failure" {
+    try testing.expectEqual(
+        .handshake_failure,
+        alertForError(error.KeyExchangePolicyRejected).?,
+    );
 }
 
 // RFC 8446 §6.2 — the peer already told us why it stopped. Sending our own
