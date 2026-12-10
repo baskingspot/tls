@@ -15,6 +15,10 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- Approved-only builds now advertise ML-KEM-768 and ML-KEM-1024. The
+  `crypto` dependency's parameter-set predicate reports the primitive
+  rather than the RFC 10024 composition, and FIPS 203 approves ML-KEM, so
+  the standalone groups belong in the approved rows (#258).
 - The raw `kem_kex` module is engine-internal and is not exported as
   `tls.kem_kex`; standalone ML-KEM remains available through the handshake
   configuration APIs (#258).

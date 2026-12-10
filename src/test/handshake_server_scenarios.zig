@@ -3,6 +3,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const crypto = std.crypto;
 const mem = std.mem;
+const print = std.debug.print;
 const testing = std.testing;
 
 const aead = @import("../aead.zig");
@@ -10887,6 +10888,68 @@ test "in-memory RFC 10024 hybrid group matrix reaches app data" {
     }
 
     if (!tested) return error.SkipZigTest;
+}
+
+/// Complete an authenticated in-memory handshake with both roles configured
+/// for `group` alone, so nothing else can be negotiated: the client offers
+/// only that PQ group and refuses a classical answer, and the server accepts
+/// only that PQ group and no classical one. Never skips; an unsupported group
+/// is an error.
+fn negotiatePqGroup(group: NamedGroup) !void {
+    errdefer print("advertised PQ group failed to negotiate: {s}\n", .{@tagName(group)});
+    const enabled_groups = [_]NamedGroup{group};
+    const is_hybrid = group.hybridSpec() != null;
+    var client_keys: KeyPairs = try .init(.generate());
+    defer client_keys.secureZero();
+    if (capabilities.requiresP384(&enabled_groups)) client_keys.useP384(try .generate());
+    var client: ClientHandshake = .init(.{
+        .keypairs = client_keys,
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = if (is_hybrid) .{
+            .supported_groups = &enabled_groups,
+            .initial_key_share = group,
+            .classical_fallback = .reject,
+        } else .empty,
+        .kem_groups = if (is_hybrid) &.{} else &enabled_groups,
+    });
+    client.policy.insecure_no_chain_anchor = true;
+    defer client.deinit();
+    var client_out: [4096]u8 = undefined;
+    const ch_record = try client.start(&client_out);
+    client.completeWrite();
+
+    var server: ServerHandshake = .init(.{
+        .kem_groups = if (is_hybrid) &.{} else &enabled_groups,
+        .hybrid_groups = if (is_hybrid) &enabled_groups else &.{},
+        .classical_groups = &.{},
+    }, try testConfigWithP384());
+    defer server.deinit();
+    var server_out: [4096]u8 = undefined;
+    const sh_record = try server.acceptClientHello(ch_record, &server_out);
+    try testing.expectEqual(group, server.negotiatedGroup().?);
+    try finishInMemoryHandshake(&client, &server, server_out[0..sh_record.len]);
+    try testing.expectEqual(group, client.negotiatedGroup().?);
+    try testing.expectEqual(group, server.negotiatedGroup().?);
+}
+
+// RFC 10024 §4, draft-ietf-tls-mlkem §4 — every post-quantum group the
+// capability row advertises completes a handshake against the linked provider.
+// The row is build policy; this test is the evidence that the provider can
+// answer it. The only group not tried is one the build does not advertise, and
+// the count check keeps a skipped group from passing as an untried one.
+test "every advertised PQ group negotiates against the linked provider" {
+    var negotiated: usize = 0;
+    var advertised: usize = 0;
+    for (capabilities.current.server_groups) |group| {
+        if (group.hybridSpec() == null and group.kemParameterSet() == null) continue;
+        advertised += 1;
+        try negotiatePqGroup(group);
+        negotiated += 1;
+    }
+    try testing.expect(advertised > 0);
+    try testing.expectEqual(advertised, negotiated);
 }
 
 // RFC 8446 §4.1.4, RFC 10024 §4.1 — advertising a hybrid group without an

@@ -2,6 +2,12 @@
 //!
 //! Every table here is comptime data held in .rodata: a query scans at most
 //! eight entries and allocates nothing.
+//!
+//! Every answer is build policy, chosen from the backend and the approval flag
+//! at compile time. None of them probes the linked library, so none is a
+//! provider guarantee. For the post-quantum groups the evidence is the test
+//! "every advertised PQ group negotiates against the linked provider", which
+//! completes a handshake over each group a row lists, in every backend lane.
 const std = @import("std");
 const testing = std.testing;
 const assert = std.debug.assert;
@@ -331,6 +337,16 @@ comptime {
     for (hybrid_groups) |group| {
         assert(containsGroup(current.client_groups, group) ==
             containsGroup(current.server_groups, group));
+        // A row may omit a hybrid the backend could answer (the approved rows
+        // do), but never list one whose ML-KEM parameter set the backend
+        // family lacks. This is the cheap half of the check: it compares the
+        // row to the backend family's static answer, not to the linked
+        // library. A provider that claims a set it cannot run is caught only
+        // by the negotiating test, "every advertised PQ group negotiates
+        // against the linked provider".
+        if (containsGroup(current.client_groups, group)) {
+            assert(backend.supportsParameterSet(group.hybridSpec().?.parameter_set));
+        }
     }
     var standalone_slot_count: usize = 0;
     for (current.client_groups) |group| {
@@ -434,6 +450,12 @@ pub fn supportsCertificateSignatureScheme(scheme: SignatureScheme) bool {
 
 /// Report whether one role can use `group` with the active backend. An
 /// approved-only build answers false for X25519 and every hybrid group.
+///
+/// The answer is build policy: it reads the capability row this build selected
+/// and does not probe the linked library, so it is not a provider guarantee.
+/// The evidence that the provider can answer each advertised post-quantum
+/// group is the test "every advertised PQ group negotiates against the linked
+/// provider", which runs in every backend lane.
 pub fn supportsGroup(role: Role, group: NamedGroup) bool {
     const groups = switch (role) {
         .client => current.client_groups,
@@ -443,14 +465,22 @@ pub fn supportsGroup(role: Role, group: NamedGroup) bool {
 }
 
 /// Report whether one role can use an RFC 10024 group with the active backend.
-/// A classical or unknown group is never a hybrid answer.
+/// A classical or unknown group is never a hybrid answer. Like `supportsGroup`,
+/// this is build policy and not a provider guarantee; the negotiating test
+/// "every advertised PQ group negotiates against the linked provider" is the
+/// evidence.
 pub fn supportsHybridGroup(role: Role, group: NamedGroup) bool {
     if (group.hybridSpec() == null) return false;
     return supportsGroup(role, group);
 }
 
 /// Report whether one role can use a standalone ML-KEM group. Classical,
-/// hybrid, and unknown groups are never standalone KEM answers.
+/// hybrid, and unknown groups are never standalone KEM answers. The answer
+/// combines the build's capability row with `crypto.supportsParameterSet`,
+/// which reports what the backend family implements, not what the linked
+/// library exports. Neither probes the provider; the negotiating test "every
+/// advertised PQ group negotiates against the linked provider" is the
+/// evidence.
 pub fn supportsKemGroup(role: Role, group: NamedGroup) bool {
     const parameter_set = group.kemParameterSet() orelse return false;
     if (!backend.supportsParameterSet(parameter_set)) return false;

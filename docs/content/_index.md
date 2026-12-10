@@ -703,7 +703,7 @@ Post-quantum key exchange is on by default. A client advertises and shares `x255
 
 A caller that drives the state machine directly (`tls.handshake_core`) gets no default: `Client` stays classical until `offerHybrid()`, and `Server` until `supportHybrid()`. The recommended constants above are what the record-adapter types pass for you.
 
-`tls.capabilities.active_backend` identifies the selected backend and the build's algorithm policy. `tls.capabilities.approved_only` reports compile-time narrowing. It does not prove the provider runtime mode. `supportsGroup(role, group)`, `supportsHybridGroup(role, group)`, and `supportsCipherSuite(suite)` report what the build advertises. Provider operations can still fail at runtime.
+`tls.capabilities.active_backend` identifies the selected backend and the build's algorithm policy. `tls.capabilities.approved_only` reports compile-time narrowing. It does not prove the provider runtime mode. `supportsGroup(role, group)`, `supportsHybridGroup(role, group)`, and `supportsCipherSuite(suite)` report what the build advertises. Those answers are build policy, chosen from the backend and the approval flag at compile time. They do not probe the linked library and are not a provider guarantee, and `crypto.supportsParameterSet` answers what the backend family implements, not what the linked library exports. The evidence that the provider can answer each post-quantum group a build advertises is a test that completes a handshake over every one of them in each backend's CI lane. Provider operations can still fail at runtime.
 
 The defaults are the whole configuration:
 
