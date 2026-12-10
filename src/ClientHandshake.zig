@@ -576,7 +576,11 @@ pub const Config = struct {
     advertised_groups: ?[]const NamedGroup = null,
     /// Replaces the first flight's key_share entries, in order. Null shares
     /// one entry per advertised group the keypairs can answer. A share group
-    /// must appear in the advertised set.
+    /// must appear in the advertised set. A `secp384r1` share, alone or as the
+    /// classical half of `secp384r1_mlkem1024`, needs `keypairs.p384`;
+    /// `validate` fails with `error.MissingP384KeyPair` without it. A client
+    /// that pins this list without pinning `advertised_groups` still
+    /// advertises every group the keypairs can answer.
     key_share_groups: ?[]const NamedGroup = null,
     /// Caller-owned storage for handshake messages spanning records.
     reassembly: ?[]u8 = null,
