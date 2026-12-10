@@ -74,13 +74,18 @@ const native_groups: []const NamedGroup = &.{
     .secp256r1_mlkem768,
 };
 
-/// Approved key agreement: P-256 and P-384. FIPS 140-3 IG excludes X25519.
-/// Standalone ML-KEM is FIPS 203-approved, but stays absent because
-/// `crypto.supportsParameterSet` returns false in approved-only builds. That
-/// predicate was written for the RFC 10024 hybrid composition and conflates
-/// its verdict with the primitive's; this is a backend-seam limitation, not a
-/// cryptographic judgment. `kem_groups` is empty by default in both roles.
-const approved_groups: []const NamedGroup = &.{ .secp256r1, .secp384r1 };
+/// Approved key agreement: P-256, P-384, and standalone ML-KEM. FIPS 140-3 IG
+/// excludes X25519. FIPS 203 approves ML-KEM, so the standalone groups belong
+/// here even though the RFC 10024 hybrid composition does not: that
+/// composition is this library's own construction, and it stays out.
+/// `kem_groups` is empty by default in both roles, so this list makes the
+/// groups available without changing the wire.
+const approved_groups: []const NamedGroup = &.{
+    .secp256r1,
+    .secp384r1,
+    .mlkem768,
+    .mlkem1024,
+};
 
 /// Certificate-chain signature schemes every backend verifies in tree
 /// (RFC 8446 §4.4.2.2).
@@ -694,8 +699,8 @@ test "standalone KEM capability and policy validation" {
 }
 
 // draft-ietf-tls-mlkem §4.1 — private client storage follows implemented
-// standalone groups: one native slot, two full-libcrypto slots, none when the
-// approved-only backend predicate excludes the family.
+// standalone groups: one native slot, two on every libcrypto backend whether
+// or not the build is approved-only, because FIPS 203 approves ML-KEM.
 test "standalone KEM client slots track build support" {
     var expected: usize = 0;
     for (current.client_groups) |group| {
@@ -704,22 +709,27 @@ test "standalone KEM client slots track build support" {
     try testing.expectEqual(expected, standalone_kem_slot_count);
     if (active_backend == .native) {
         try testing.expectEqual(@as(usize, 1), standalone_kem_slot_count);
-    } else if (approved_only) {
-        try testing.expectEqual(@as(usize, 0), standalone_kem_slot_count);
     } else {
         try testing.expectEqual(@as(usize, 2), standalone_kem_slot_count);
     }
 }
 
-// draft-ietf-tls-mlkem §4.1 and FIPS 203 — approved-only rows follow the
-// backend predicate, whose hybrid-era exclusion is not a judgment on ML-KEM.
-test "approved capability rows follow the standalone KEM seam" {
+// draft-ietf-tls-mlkem §4.1 and FIPS 203 — approved-only rows carry the
+// standalone groups, because the predicate answers about the primitive and
+// FIPS 203 approves it. The RFC 10024 hybrids stay out: their composition is
+// not an approved scheme.
+test "approved capability rows carry standalone ML-KEM" {
     const caps = switch (active_backend) {
         .openssl, .@"openssl-approved" => openssl_approved,
         .@"aws-lc", .@"aws-lc-approved" => aws_lc_approved,
         .boringssl, .native => return error.SkipZigTest,
     };
     for (kem_groups) |group| {
+        try testing.expect(backend.supportsParameterSet(group.kemParameterSet().?));
+        try testing.expect(containsGroup(caps.client_groups, group));
+        try testing.expect(containsGroup(caps.server_groups, group));
+    }
+    for (hybrid_groups) |group| {
         try testing.expect(!containsGroup(caps.client_groups, group));
         try testing.expect(!containsGroup(caps.server_groups, group));
     }
