@@ -11,6 +11,7 @@ test {
     _ = @import("hkdf.zig");
     _ = @import("hmac.zig");
     _ = @import("hybrid_kex.zig");
+    _ = @import("kem_kex.zig");
     _ = @import("mlkem.zig");
     _ = @import("RecordBuffer.zig");
     _ = @import("test/handshake_client_scenarios.zig");

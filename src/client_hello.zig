@@ -104,11 +104,18 @@ pub const PskKeyExchangeMode = enum(u8) {
     psk_dhe_ke = 1,
 };
 
-/// Optional RFC 10024 §4.1 hybrid key_share for the ClientHello.
+/// A hybrid or standalone KEM key_share for the ClientHello.
 pub const KemShare = struct {
     group: NamedGroup,
     data: []const u8,
 };
+
+fn findKemShare(shares: []const KemShare, group: NamedGroup) ?KemShare {
+    for (shares) |share| {
+        if (share.group == group) return share;
+    }
+    return null;
+}
 
 /// P-256 key the layout tests use when P-256 carries the first flight.
 fn testP256PublicKey() !p256.PublicKey {
@@ -200,18 +207,26 @@ fn sniExtLen(name: []const u8) ServerNameError!u16 {
 fn groupCount(
     include_p256: bool,
     include_p384: bool,
+    kem_groups: []const NamedGroup,
     hybrid_groups: []const NamedGroup,
 ) usize {
     return @as(usize, @intFromBool(include_x25519)) +
         @as(usize, @intFromBool(include_p256)) +
-        @as(usize, @intFromBool(include_p384)) + hybrid_groups.len;
+        @as(usize, @intFromBool(include_p384)) + kem_groups.len + hybrid_groups.len;
 }
 
-fn keySharesLen(include_p256: bool, include_p384: bool, kem: ?KemShare) usize {
-    return (if (include_x25519) x25519_key_share_len else 0) +
+fn keySharesLen(
+    include_p256: bool,
+    include_p384: bool,
+    kem_shares: []const KemShare,
+    hybrid: ?KemShare,
+) usize {
+    var len: usize = (if (include_x25519) x25519_key_share_len else 0) +
         (if (include_p256) p256_key_share_len else 0) +
         (if (include_p384) p384_key_share_len else 0) +
-        (if (kem) |k| 2 + 2 + k.data.len else 0);
+        (if (hybrid) |share| 2 + 2 + share.data.len else 0);
+    for (kem_shares) |share| len += 2 + 2 + share.data.len;
+    return len;
 }
 
 /// Errors from the extensions block length arithmetic. Every encoder's public
@@ -235,6 +250,10 @@ fn shareEntryLen(group: NamedGroup, params: EncodeParams) usize {
         .x25519 => x25519.public_length,
         .secp256r1 => p256.public_length,
         .secp384r1 => p384.public_length,
+        .mlkem768, .mlkem1024 => blk: {
+            const share = findKemShare(params.kem_shares, group) orelse return 0;
+            break :blk share.data.len;
+        },
         .x25519_mlkem768, .secp256r1_mlkem768, .secp384r1_mlkem1024 => blk: {
             const share = params.hybrid_share orelse return 0;
             break :blk share.data.len;
@@ -256,7 +275,12 @@ fn baseExtensionsLen(
     const groups_len: usize = if (params.advertised_groups) |groups|
         2 + groups.len * 2
     else
-        2 + groupCount(include_p256, include_p384, params.hybrid_groups) * 2;
+        2 + groupCount(
+            include_p256,
+            include_p384,
+            params.kem_groups,
+            params.hybrid_groups,
+        ) * 2;
     const shares_len: usize = if (params.key_share_groups) |groups| blk: {
         var total: usize = 2;
         for (groups) |group| total += shareEntryLen(group, params);
@@ -269,7 +293,12 @@ fn baseExtensionsLen(
             if (isKeyable(group, params)) total += shareEntryLen(group, params);
         }
         break :blk total;
-    } else 2 + keySharesLen(include_p256, include_p384, params.hybrid_share);
+    } else 2 + keySharesLen(
+        include_p256,
+        include_p384,
+        params.kem_shares,
+        params.hybrid_share,
+    );
     const total: usize = sni +
         alpn +
         ext_supported_versions_len +
@@ -306,6 +335,10 @@ pub const EncodeParams = struct {
     /// how a HelloRetryRequest is provoked.
     hybrid_groups: []const NamedGroup = &.{},
     hybrid_share: ?KemShare = null,
+    /// draft-ietf-tls-mlkem §4.1 standalone groups and their client `pk`
+    /// shares. A listed group without a share is advertised for HRR.
+    kem_groups: []const NamedGroup = &.{},
+    kem_shares: []const KemShare = &.{},
     /// Replaces supported_groups, in order. Null keeps the hybrid groups and
     /// every present keypair. Every `key_share_groups` entry must appear here.
     advertised_groups: ?[]const NamedGroup = null,
@@ -346,6 +379,9 @@ pub const EncodeError = error{
     /// RFC 10024 hybrid policy, or a group this backend identity prohibits.
     InvalidHybridPolicy,
     HybridGroupUnavailable,
+    /// Standalone ML-KEM policy, or a group this backend cannot key.
+    InvalidKemPolicy,
+    KemGroupUnavailable,
     /// RFC 8449 §4 — RecordSizeLimit is at least 64.
     RecordSizeLimitTooSmall,
 };
@@ -372,6 +408,11 @@ fn effectiveAdvertisedContains(params: EncodeParams, group: NamedGroup) bool {
         .x25519 => include_x25519,
         .secp256r1 => params.public_key_p256 != null,
         .secp384r1 => params.public_key_p384 != null,
+        .mlkem768, .mlkem1024 => mem.findScalar(
+            NamedGroup,
+            params.kem_groups,
+            group,
+        ) != null,
         .x25519_mlkem768,
         .secp256r1_mlkem768,
         .secp384r1_mlkem1024,
@@ -387,6 +428,7 @@ fn isKeyable(group: NamedGroup, params: EncodeParams) bool {
         .x25519 => include_x25519,
         .secp256r1 => params.public_key_p256 != null,
         .secp384r1 => params.public_key_p384 != null,
+        .mlkem768, .mlkem1024 => findKemShare(params.kem_shares, group) != null,
         .x25519_mlkem768,
         .secp256r1_mlkem768,
         .secp384r1_mlkem1024,
@@ -408,6 +450,10 @@ fn validateAdvertisedGroups(params: EncodeParams, groups: []const NamedGroup) En
             .secp256r1 => {},
             .secp384r1 => if (params.public_key_p384 == null)
                 return error.UnsupportedGroup,
+            .mlkem768, .mlkem1024 => {
+                if (mem.findScalar(NamedGroup, params.kem_groups, group) == null)
+                    return error.InvalidKemPolicy;
+            },
             .x25519_mlkem768, .secp256r1_mlkem768, .secp384r1_mlkem1024 => {
                 if (mem.findScalar(NamedGroup, params.hybrid_groups, group) == null)
                     return error.InvalidHybridPolicy;
@@ -430,6 +476,10 @@ fn validateShareGroups(params: EncodeParams, groups: []const NamedGroup) EncodeE
                 return error.UnsupportedGroup,
             .secp384r1 => if (params.public_key_p384 == null)
                 return error.UnsupportedGroup,
+            .mlkem768, .mlkem1024 => {
+                if (findKemShare(params.kem_shares, group) == null)
+                    return error.InvalidKemPolicy;
+            },
             .x25519_mlkem768, .secp256r1_mlkem768, .secp384r1_mlkem1024 => {
                 hybrid_count += 1;
                 if (hybrid_count > 1) return error.InvalidHybridPolicy;
@@ -445,6 +495,7 @@ fn validateShareGroups(params: EncodeParams, groups: []const NamedGroup) EncodeE
 fn validateEncodeParams(params: EncodeParams) EncodeError!void {
     try validateCipherSuites(params.cipher_suites);
     try validateHybridGroups(params.hybrid_groups, params.hybrid_share);
+    try validateKemShares(params.kem_groups, params.kem_shares);
     if (params.advertised_groups) |groups| try validateAdvertisedGroups(params, groups);
     if (params.key_share_groups) |groups| try validateShareGroups(params, groups);
     if (params.hybrid_share) |share| {
@@ -531,21 +582,23 @@ fn writeSupportedVersions(w: *wire.Writer) void {
     w.appendAssumeCapacity(ProtocolVersion, .tls_1_3);
 }
 
-/// supported_groups (RFC 8446 §4.2.7). Hybrid groups lead: a server that
-/// breaks ties by client order (BoringSSL, and any stack reading the client's
-/// preference) then reaches the post-quantum group first instead of settling
-/// for X25519. X25519 follows where this build advertises it; an approved-only
-/// build drops it and lets P-256 lead.
+/// supported_groups (RFC 8446 §4.2.7). Standalone KEM groups lead when
+/// configured, followed by hybrids and classical groups. A server that breaks
+/// ties by client order reaches post-quantum key exchange before X25519.
+/// X25519 follows where this build advertises it; an approved-only build drops
+/// it and lets P-256 lead the classical portion.
 fn writeSupportedGroups(
     w: *wire.Writer,
     include_p256: bool,
     include_p384: bool,
+    kem_groups: []const NamedGroup,
     hybrid_groups: []const NamedGroup,
 ) void {
-    const count = groupCount(include_p256, include_p384, hybrid_groups);
+    const count = groupCount(include_p256, include_p384, kem_groups, hybrid_groups);
     w.appendAssumeCapacity(ExtensionType, .supported_groups);
     w.appendAssumeCapacity(u16, @intCast(2 + count * 2));
     w.appendAssumeCapacity(u16, @intCast(count * 2));
+    for (kem_groups) |group| w.appendAssumeCapacity(NamedGroup, group);
     for (hybrid_groups) |group| w.appendAssumeCapacity(NamedGroup, group);
     if (comptime include_x25519) w.appendAssumeCapacity(NamedGroup, .x25519);
     if (include_p256) w.appendAssumeCapacity(NamedGroup, .secp256r1);
@@ -579,22 +632,32 @@ fn writePskKeyExchangeModes(w: *wire.Writer, mode: PskKeyExchangeMode) void {
 }
 
 /// key_share (RFC 8446 §4.2.8) with one KeyShareEntry per supplied key, in
-/// the same order as supported_groups: the hybrid share leads.
+/// the same order as supported_groups: standalone KEM shares, then hybrid.
 fn writeKeyShares(
     w: *wire.Writer,
     public_key: x25519.PublicKey,
     public_key_p256: ?p256.PublicKey,
     public_key_p384: ?p384.PublicKey,
+    kem_groups: []const NamedGroup,
+    kem_shares: []const KemShare,
     hybrid_share: ?KemShare,
 ) void {
     const shares_len = keySharesLen(
         public_key_p256 != null,
         public_key_p384 != null,
+        kem_shares,
         hybrid_share,
     );
     w.appendAssumeCapacity(ExtensionType, .key_share);
     w.appendAssumeCapacity(u16, @intCast(2 + shares_len));
     w.appendAssumeCapacity(u16, @intCast(shares_len));
+    // RFC 8446 §4.2.8 — key_share is an ordered subset of supported_groups.
+    for (kem_groups) |group| {
+        const share = findKemShare(kem_shares, group) orelse continue;
+        w.appendAssumeCapacity(NamedGroup, share.group);
+        w.appendAssumeCapacity(u16, @intCast(share.data.len));
+        w.appendSliceAssumeCapacity(share.data);
+    }
     if (hybrid_share) |share| {
         w.appendAssumeCapacity(NamedGroup, share.group);
         w.appendAssumeCapacity(u16, @intCast(share.data.len));
@@ -646,6 +709,11 @@ fn writeShareEntry(w: *wire.Writer, group: NamedGroup, params: EncodeParams) voi
         .secp384r1 => {
             w.appendAssumeCapacity(u16, p384.public_length);
             w.appendSliceAssumeCapacity(&params.public_key_p384.?.data);
+        },
+        .mlkem768, .mlkem1024 => {
+            const share = findKemShare(params.kem_shares, group).?;
+            w.appendAssumeCapacity(u16, @intCast(share.data.len));
+            w.appendSliceAssumeCapacity(share.data);
         },
         else => {
             const share = params.hybrid_share.?;
@@ -726,6 +794,7 @@ pub fn encode(out: []u8, params: EncodeParams) EncodeError![]u8 {
             &w,
             params.public_key_p256 != null,
             params.public_key_p384 != null,
+            params.kem_groups,
             params.hybrid_groups,
         );
     }
@@ -741,6 +810,8 @@ pub fn encode(out: []u8, params: EncodeParams) EncodeError![]u8 {
             params.public_key,
             params.public_key_p256,
             params.public_key_p384,
+            params.kem_groups,
+            params.kem_shares,
             params.hybrid_share,
         );
     }
@@ -769,6 +840,8 @@ pub const RetryEncodeError = error{
     AlpnProtocolTooLong,
     InvalidHybridPolicy,
     HybridGroupUnavailable,
+    InvalidKemPolicy,
+    KemGroupUnavailable,
     RecordSizeLimitTooSmall,
 };
 
@@ -785,11 +858,21 @@ pub const RetryPsk = struct {
 fn singleKeyShareLen(
     selected_group: NamedGroup,
     hybrid_share: ?KemShare,
+    kem_share: ?KemShare,
 ) RetryEncodeError!usize {
     return switch (selected_group) {
         .x25519 => 2 + 2 + x25519.public_length,
         .secp256r1 => 2 + 2 + p256.public_length,
         .secp384r1 => 2 + 2 + p384.public_length,
+        .mlkem768, .mlkem1024 => {
+            const share = kem_share orelse return error.InvalidKemPolicy;
+            if (share.group != selected_group or
+                share.data.len != selected_group.publicKeyLen().?)
+            {
+                return error.InvalidKemPolicy;
+            }
+            return 2 + 2 + share.data.len;
+        },
         .x25519_mlkem768,
         .secp256r1_mlkem768,
         .secp384r1_mlkem1024,
@@ -827,6 +910,10 @@ pub const RetryParams = struct {
     /// Must still list the selected group, per RFC 8446 §4.1.2 continuity.
     hybrid_groups: []const NamedGroup = &.{},
     hybrid_share: ?KemShare = null,
+    /// Standalone groups remain advertised across retry; `kem_share` carries
+    /// the selected group's encapsulation key when HRR chooses one.
+    kem_groups: []const NamedGroup = &.{},
+    kem_share: ?KemShare = null,
     /// Replaces ClientHello2's supported_groups, which RFC 8446 §4.1.4 keeps
     /// unchanged from ClientHello1. Null keeps the hybrid policy's groups and
     /// the present keypairs.
@@ -851,11 +938,20 @@ fn retryExtensionsLen(params: RetryParams) RetryEncodeError!u16 {
         ext_header_len + 2 + 2 + offer.identity.len + 4 + 2 + 1 + offer.binder_len
     else
         0;
-    const ks = try singleKeyShareLen(params.selected_group, params.hybrid_share);
+    const ks = try singleKeyShareLen(
+        params.selected_group,
+        params.hybrid_share,
+        params.kem_share,
+    );
     const groups_len: usize = if (params.advertised_groups) |groups|
         2 + groups.len * 2
     else
-        2 + groupCount(true, params.p384_public_key != null, params.hybrid_groups) * 2;
+        2 + groupCount(
+            true,
+            params.p384_public_key != null,
+            params.kem_groups,
+            params.hybrid_groups,
+        ) * 2;
     const total: usize = sni +
         alpn +
         ext_supported_versions_len +
@@ -884,6 +980,10 @@ fn validateRetryParams(params: RetryParams) RetryEncodeError!void {
                 .secp256r1 => {},
                 .secp384r1 => if (params.p384_public_key == null)
                     return error.UnsupportedGroup,
+                .mlkem768, .mlkem1024 => {
+                    if (mem.findScalar(NamedGroup, params.kem_groups, group) == null)
+                        return error.InvalidKemPolicy;
+                },
                 .x25519_mlkem768, .secp256r1_mlkem768, .secp384r1_mlkem1024 => {
                     if (mem.findScalar(NamedGroup, params.hybrid_groups, group) == null)
                         return error.InvalidHybridPolicy;
@@ -911,8 +1011,18 @@ fn validateRetryParams(params: RetryParams) RetryEncodeError!void {
     if (params.selected_group == .secp384r1 and params.p384_public_key == null)
         return error.UnsupportedGroup;
     try validateHybridGroups(params.hybrid_groups, params.hybrid_share);
+    if (params.kem_share) |share| {
+        try validateKemShares(params.kem_groups, &.{share});
+    } else {
+        try capabilities.validateKemGroups(.client, params.kem_groups);
+    }
     if (params.selected_group.hybridSpec() != null and
         mem.findScalar(NamedGroup, params.hybrid_groups, params.selected_group) == null)
+    {
+        return error.UnsupportedGroup;
+    }
+    if (params.selected_group.kemParameterSet() != null and
+        mem.findScalar(NamedGroup, params.kem_groups, params.selected_group) == null)
     {
         return error.UnsupportedGroup;
     }
@@ -921,7 +1031,11 @@ fn validateRetryParams(params: RetryParams) RetryEncodeError!void {
 /// key_share with exactly one KeyShareEntry, for the group the
 /// HelloRetryRequest selected (RFC 8446 §4.2.8).
 fn writeSelectedKeyShare(w: *wire.Writer, params: RetryParams) RetryEncodeError!void {
-    const ks_len = try singleKeyShareLen(params.selected_group, params.hybrid_share);
+    const ks_len = try singleKeyShareLen(
+        params.selected_group,
+        params.hybrid_share,
+        params.kem_share,
+    );
     w.appendAssumeCapacity(ExtensionType, .key_share);
     w.appendAssumeCapacity(u16, @intCast(2 + ks_len));
     w.appendAssumeCapacity(u16, @intCast(ks_len));
@@ -941,6 +1055,12 @@ fn writeSelectedKeyShare(w: *wire.Writer, params: RetryParams) RetryEncodeError!
             w.appendAssumeCapacity(NamedGroup, .secp384r1);
             w.appendAssumeCapacity(u16, p384.public_length);
             w.appendSliceAssumeCapacity(&public_key.data);
+        },
+        .mlkem768, .mlkem1024 => {
+            const share = params.kem_share orelse return error.InvalidKemPolicy;
+            w.appendAssumeCapacity(NamedGroup, share.group);
+            w.appendAssumeCapacity(u16, @intCast(share.data.len));
+            w.appendSliceAssumeCapacity(share.data);
         },
         .x25519_mlkem768,
         .secp256r1_mlkem768,
@@ -1016,7 +1136,13 @@ pub fn encodeRetry(out: []u8, params: RetryParams) RetryEncodeError!PskEncodeRes
     if (params.advertised_groups) |groups| {
         writeSupportedGroupsOverride(&w, groups);
     } else {
-        writeSupportedGroups(&w, true, params.p384_public_key != null, params.hybrid_groups);
+        writeSupportedGroups(
+            &w,
+            true,
+            params.p384_public_key != null,
+            params.kem_groups,
+            params.hybrid_groups,
+        );
     }
     writeSignatureAlgorithms(&w);
     try writeSelectedKeyShare(&w, params);
@@ -1039,6 +1165,24 @@ fn validateHybridGroups(
             return error.InvalidHybridPolicy;
     }
     try capabilities.validateHybridGroups(.client, groups);
+}
+
+fn validateKemShares(
+    groups: []const NamedGroup,
+    shares: []const KemShare,
+) capabilities.KemPolicyError!void {
+    try capabilities.validateKemGroups(.client, groups);
+    if (shares.len > groups.len) return error.InvalidKemPolicy;
+    for (shares, 0..) |share, index| {
+        if (mem.findScalar(NamedGroup, groups, share.group) == null)
+            return error.InvalidKemPolicy;
+        for (shares[0..index]) |earlier| {
+            if (earlier.group == share.group) return error.InvalidKemPolicy;
+        }
+        const expected_len = share.group.publicKeyLen() orelse
+            return error.InvalidKemPolicy;
+        if (share.data.len != expected_len) return error.InvalidKemPolicy;
+    }
 }
 
 /// Encoded ClientHello plus the offsets needed to patch its PSK binder.
@@ -1272,6 +1416,8 @@ pub const PskEncodeError = error{
     AlpnProtocolTooLong,
     InvalidHybridPolicy,
     HybridGroupUnavailable,
+    InvalidKemPolicy,
+    KemGroupUnavailable,
     RecordSizeLimitTooSmall,
 };
 
@@ -1357,6 +1503,7 @@ pub fn encodeWithPsk(
             &w,
             params.public_key_p256 != null,
             params.public_key_p384 != null,
+            params.kem_groups,
             params.hybrid_groups,
         );
     }
@@ -1371,6 +1518,8 @@ pub fn encodeWithPsk(
             params.public_key,
             params.public_key_p256,
             params.public_key_p384,
+            params.kem_groups,
+            params.kem_shares,
             params.hybrid_share,
         );
     }
@@ -1433,6 +1582,11 @@ pub const Parsed = struct {
     public_key_p384: ?p384.PublicKey,
     /// RFC 10024 hybrid key_share values borrowed from the ClientHello.
     hybrid_key_shares: buffer.Array(ParsedKemKeyShare, 3),
+    /// draft-ietf-tls-mlkem §4.1 standalone encapsulation keys.
+    kem_key_shares: buffer.Array(ParsedKemKeyShare, 2),
+    /// All framed key_share entries, saturating at two. Unknown groups remain
+    /// ignorable for initial negotiation but cannot hide in ClientHello2.
+    key_share_entry_count: u8,
     /// RFC 8449 §4 — the offered TLSInnerPlaintext receive limit.
     record_size_limit: ?u16,
     /// Offered ClientHello extensions tracked for validating server responses.
@@ -1469,6 +1623,8 @@ pub const Parsed = struct {
             .public_key_p256 = null,
             .public_key_p384 = null,
             .hybrid_key_shares = .empty,
+            .kem_key_shares = .empty,
+            .key_share_entry_count = 0,
             .record_size_limit = null,
             .offered_extensions = .empty,
             .psk_ext = null,
@@ -1686,6 +1842,8 @@ fn parseUniqueExtension(
             parsed.public_key_p256 = shares.p256;
             parsed.public_key_p384 = shares.p384;
             parsed.hybrid_key_shares = shares.hybrid;
+            parsed.kem_key_shares = shares.kem;
+            parsed.key_share_entry_count = shares.entry_count;
         },
         else => return false,
     }
@@ -1770,6 +1928,9 @@ fn validateClientHello(parsed: Parsed, seen: std.EnumSet(SeenExtension)) ParseEr
     if (parsed.public_key_p384 != null and !parsed.groups.contains(.secp384r1))
         return error.IllegalParameter;
     for (parsed.hybrid_key_shares.constSlice()) |share| {
+        if (!parsed.groups.contains(share.group)) return error.IllegalParameter;
+    }
+    for (parsed.kem_key_shares.constSlice()) |share| {
         if (!parsed.groups.contains(share.group)) return error.IllegalParameter;
     }
 }
@@ -1908,6 +2069,8 @@ const KnownGroup = enum {
     x25519,
     secp256r1,
     secp384r1,
+    mlkem768,
+    mlkem1024,
     secp256r1_mlkem768,
     x25519_mlkem768,
     secp384r1_mlkem1024,
@@ -1917,6 +2080,8 @@ const KnownGroup = enum {
             .x25519 => .x25519,
             .secp256r1 => .secp256r1,
             .secp384r1 => .secp384r1,
+            .mlkem768 => .mlkem768,
+            .mlkem1024 => .mlkem1024,
             .secp256r1_mlkem768 => .secp256r1_mlkem768,
             .x25519_mlkem768 => .x25519_mlkem768,
             .secp384r1_mlkem1024 => .secp384r1_mlkem1024,
@@ -1958,6 +2123,8 @@ pub const SupportedGroups = struct {
         return (capabilities.supportsGroup(.server, .x25519) and self.contains(.x25519)) or
             (capabilities.supportsGroup(.server, .secp256r1) and self.contains(.secp256r1)) or
             (capabilities.supportsGroup(.server, .secp384r1) and self.contains(.secp384r1)) or
+            (capabilities.supportsGroup(.server, .mlkem768) and self.contains(.mlkem768)) or
+            (capabilities.supportsGroup(.server, .mlkem1024) and self.contains(.mlkem1024)) or
             (capabilities.supportsGroup(.server, .x25519_mlkem768) and
                 self.contains(.x25519_mlkem768)) or
             (capabilities.supportsGroup(.server, .secp256r1_mlkem768) and
@@ -2006,6 +2173,8 @@ const ParsedKeyShares = struct {
     p256: ?p256.PublicKey = null,
     p384: ?p384.PublicKey = null,
     hybrid: buffer.Array(ParsedKemKeyShare, 3) = .empty,
+    kem: buffer.Array(ParsedKemKeyShare, 2) = .empty,
+    entry_count: u8 = 0,
 };
 
 /// RFC 10024 hybrid key_share stored in both ParsedKeyShares and Parsed.
@@ -2026,6 +2195,7 @@ fn parseKeyShare(ext: []const u8) ParseError!ParsedKeyShares {
         const key_len = r.assumeRead(u16);
         if (r.remaining().len < key_len) return error.InvalidVectorLength;
         const key = r.assumeReadSlice(key_len);
+        if (shares.entry_count < 2) shares.entry_count += 1;
         switch (group) {
             .x25519 => {
                 if (shares.x25519 != null) return error.DuplicateKeyShare;
@@ -2043,6 +2213,16 @@ fn parseKeyShare(ext: []const u8) ParseError!ParsedKeyShares {
                 if (key.len != p384.public_length) return error.MalformedKeyShare;
                 if (key[0] != 0x04) return error.MalformedKeyShare;
                 shares.p384 = .init(key[0..p384.public_length].*);
+            },
+            // draft-ietf-tls-mlkem §4.1 — the client share is exactly the
+            // selected parameter set's encapsulation key.
+            .mlkem768, .mlkem1024 => {
+                for (shares.kem.constSlice()) |share| {
+                    if (share.group == group) return error.DuplicateKeyShare;
+                }
+                if (key.len != group.publicKeyLen().?) return error.MalformedKeyShare;
+                shares.kem.append(.{ .group = group, .data = key }) catch
+                    return error.MalformedKeyShare;
             },
             // RFC 10024 §4.1 — role-specific exact lengths; NIST-curve
             // components use uncompressed SEC1 points.
@@ -3006,6 +3186,26 @@ test "parseKeyShare: retains all RFC 10024 hybrid entries" {
     try testing.expectEqual(.secp384r1_mlkem1024, parsed.hybrid.get(2).group);
 }
 
+// RFC 8446 §4.2.8 and draft-ietf-tls-mlkem §4.1 — initial negotiation ignores
+// an unknown entry, but the framed count still includes it for ClientHello2.
+test "parseKeyShare: counts unknown entries without retaining them" {
+    const shares_len = 4 + 1184 + 4;
+    var encoded: [2 + shares_len]u8 = undefined;
+    var w: wire.Writer = .init(&encoded);
+    w.appendAssumeCapacity(u16, shares_len);
+    w.appendAssumeCapacity(NamedGroup, .mlkem768);
+    w.appendAssumeCapacity(u16, 1184);
+    @memset(w.reserveAssumeCapacity(1184), 0x44);
+    const unknown: NamedGroup = @fromBackingInt(0x0200);
+    w.appendAssumeCapacity(NamedGroup, unknown);
+    w.appendAssumeCapacity(u16, 0);
+
+    const parsed = try parseKeyShare(w.buffered());
+    try testing.expectEqual(@as(u8, 2), parsed.entry_count);
+    try testing.expectEqual(@as(usize, 1), parsed.kem.len);
+    try testing.expectEqual(.mlkem768, parsed.kem.get(0).group);
+}
+
 test "encode: buffer too short" {
     var buf: [10]u8 = undefined;
     try testing.expectError(
@@ -3563,6 +3763,31 @@ test "KEM key_share round-trip: ClientHello encode → parse preserves 1216-byte
     const parsed_data = kem.data;
     try testing.expectEqual(@as(usize, 1216), parsed_data.len);
     try testing.expectEqualSlices(u8, &original, parsed_data);
+}
+
+// draft-ietf-tls-mlkem §4.1 — one ClientHello can carry each standalone
+// parameter set's exact encapsulation-key length, in configured offer order.
+test "standalone KEM shares follow advertised order" {
+    if (!capabilities.supportsKemGroup(.client, .mlkem768) or
+        !capabilities.supportsKemGroup(.client, .mlkem1024)) return error.SkipZigTest;
+    var public_768: [1184]u8 = @splat(0x11);
+    var public_1024: [1568]u8 = @splat(0x22);
+    var params = try paramsForTest(.zero, .zero, null, &.{});
+    params.kem_groups = &.{ .mlkem768, .mlkem1024 };
+    // Deliberately oppose the share and advertised orders. RFC 8446 §4.2.8
+    // requires key_share to follow the latter, not the caller's array order.
+    params.kem_shares = &.{
+        .{ .group = .mlkem1024, .data = &public_1024 },
+        .{ .group = .mlkem768, .data = &public_768 },
+    };
+    var buf: [8192]u8 = undefined;
+    const encoded = try encode(&buf, params);
+    const parsed = try parse(encoded, .{});
+    try testing.expectEqual(@as(usize, 2), parsed.kem_key_shares.len);
+    try testing.expectEqual(.mlkem768, parsed.kem_key_shares.get(0).group);
+    try testing.expectEqual(.mlkem1024, parsed.kem_key_shares.get(1).group);
+    try testing.expectEqualSlices(u8, &public_768, parsed.kem_key_shares.get(0).data);
+    try testing.expectEqualSlices(u8, &public_1024, parsed.kem_key_shares.get(1).data);
 }
 
 // RFC 8446 §4.2.9 — psk_key_exchange_modes ext_data is a 1-byte list length

@@ -75,6 +75,11 @@ const hybrid_groups = [_]InteropGroup{
     .{ .openssl_name = "SecP384r1MLKEM1024", .tls_group = .secp384r1_mlkem1024 },
 };
 
+const standalone_kem_groups = [_]InteropGroup{
+    .{ .openssl_name = "MLKEM768", .tls_group = .mlkem768 },
+    .{ .openssl_name = "MLKEM1024", .tls_group = .mlkem1024 },
+};
+
 /// A listening socket the test owns, not the server thread.
 ///
 /// The thread exists to run `accept` and `serve`; the caller owns the
@@ -220,6 +225,29 @@ test "OpenSSL s_server interoperates with tls RFC 10024 client groups" {
     var tested = false;
     for (hybrid_groups) |group| {
         if (!tls.capabilities.supportsHybridGroup(.client, group.tls_group)) continue;
+        tested = true;
+        try runClientGroup(arena, cert_path, key_path, group);
+    }
+    if (!tested) return error.SkipZigTest;
+}
+
+// draft-ietf-tls-mlkem §4.1-§4.2 — OpenSSL independently validates each
+// standalone client encapsulation key and derives matching traffic keys.
+test "OpenSSL s_server interoperates with tls standalone ML-KEM client groups" {
+    var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmpDirPath(arena, &tmp);
+    const cert_path = try path.join(arena, &.{ dir, "cert.pem" });
+    const key_path = try path.join(arena, &.{ dir, "key.pem" });
+    try genCert(cert_path, key_path);
+
+    var tested = false;
+    for (standalone_kem_groups) |group| {
+        if (!tls.capabilities.supportsKemGroup(.client, group.tls_group)) continue;
+        if (!try opensslSupportsGroup(group)) continue;
         tested = true;
         try runClientGroup(arena, cert_path, key_path, group);
     }
@@ -443,6 +471,23 @@ test "OpenSSL s_client interoperates with tls RFC 10024 server groups" {
     var tested = false;
     for (hybrid_groups) |group| {
         if (!tls.capabilities.supportsHybridGroup(.server, group.tls_group)) continue;
+        tested = true;
+        try runServerGroup(arena, group);
+    }
+    if (!tested) return error.SkipZigTest;
+}
+
+// draft-ietf-tls-mlkem §4.1-§4.2 — OpenSSL independently validates each
+// standalone server ciphertext and derives matching traffic keys.
+test "OpenSSL s_client interoperates with tls standalone ML-KEM server groups" {
+    var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+
+    var tested = false;
+    for (standalone_kem_groups) |group| {
+        if (!tls.capabilities.supportsKemGroup(.server, group.tls_group)) continue;
+        if (!try opensslSupportsGroup(group)) continue;
         tested = true;
         try runServerGroup(arena, group);
     }
@@ -839,6 +884,27 @@ fn runClientSuite(
     try clientInterop(stream, null, null);
 }
 
+/// OpenSSL 3.5 exposes `-tls-groups`; older versions reject the query, which
+/// is also the signal to skip a group they cannot negotiate.
+fn opensslSupportsGroup(group: InteropGroup) !bool {
+    const argv = &.{ "openssl", "list", "-tls-groups" };
+    var child = try std.process.spawn(testing.io, .{
+        .argv = argv,
+        .stdout = .pipe,
+        .stderr = .ignore,
+    });
+    errdefer killChild(&child);
+    var output: [4096]u8 = undefined;
+    const len = try readFileAll(child.stdout.?, &output);
+    const term = try waitChild(&child);
+    if (!exitedZero(term)) return false;
+    var groups = mem.splitScalar(u8, mem.trim(u8, output[0..len], " \t\r\n"), ':');
+    while (groups.next()) |name| {
+        if (mem.eql(u8, name, group.openssl_name)) return true;
+    }
+    return false;
+}
+
 fn runClientGroup(
     arena: Allocator,
     cert_path: []const u8,
@@ -1082,7 +1148,12 @@ fn clientInteropConfigured(
         if (selected.hybridSpec() != null) selected else null
     else
         null;
+    const kem_group = if (group) |selected|
+        if (selected.kemParameterSet() != null) selected else null
+    else
+        null;
     const groups = [_]tls.kex.NamedGroup{hybrid_group orelse .x25519_mlkem768};
+    const kem_groups = [_]tls.kex.NamedGroup{kem_group orelse .mlkem768};
     var hs_config: tls.ClientHandshake.Config = .{
         .keypairs = keypairs,
         .host_name = policy.host_name,
@@ -1092,10 +1163,13 @@ fn clientInteropConfigured(
         .alpn_protocols = &.{alpn_protocol},
         .record_size_limit = policy.record_size_limit,
     };
-    if (source == .configured) hs_config.hybrid = if (hybrid_group != null) .{
-        .supported_groups = &groups,
-        .initial_key_share = initial_share,
-    } else .empty;
+    if (source == .configured) {
+        hs_config.hybrid = if (hybrid_group != null) .{
+            .supported_groups = &groups,
+            .initial_key_share = initial_share,
+        } else .empty;
+        hs_config.kem_groups = if (kem_group != null) &kem_groups else &.{};
+    }
     var hs: tls.ClientHandshake = .init(hs_config);
     defer hs.deinit();
 
@@ -1111,6 +1185,8 @@ fn clientInteropConfigured(
     if (source == .shipped_default) {
         // The shipped default must actually be negotiated, not merely offered.
         try testing.expectEqual(.x25519_mlkem768, hs.negotiatedGroup().?);
+    } else if (group) |selected| {
+        try testing.expectEqual(selected, hs.negotiatedGroup().?);
     }
 
     const request = try hs.sendApplicationData("GET / HTTP/1.0\r\n\r\n", &out);
@@ -1554,6 +1630,7 @@ fn runServerGroup(arena: Allocator, group: InteropGroup) !void {
     if (!outcome.exited_ok) return error.OpenSslClientFailed;
     if (args.failure) |err| if (err != error.ClientClosed) return err;
     if (!outcome.saw_response) return error.NoServerResponse;
+    try testing.expectEqual(group.tls_group, args.negotiated_group.?);
 }
 
 fn runServerForcedHrr(arena: Allocator) !void {
@@ -1808,7 +1885,12 @@ fn serve(
         if (selected.hybridSpec() != null) selected else null
     else
         null;
+    const kem_group = if (group) |selected|
+        if (selected.kemParameterSet() != null) selected else null
+    else
+        null;
     const groups = [_]tls.kex.NamedGroup{hybrid_group orelse .x25519_mlkem768};
+    const kem_groups = [_]tls.kex.NamedGroup{kem_group orelse .mlkem768};
     const supported = [_]tls.CipherSuite{suite};
     var signer = switch (credential) {
         .ecdsa_p256 => try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]),
@@ -1831,8 +1913,10 @@ fn serve(
         .lookup = ServerTicketState.lookup,
     } else null;
     const shipped_default = record != null and record.?.source == .shipped_default;
-    if (!shipped_default)
+    if (!shipped_default) {
+        server_config.kem_groups = if (kem_group != null) &kem_groups else &.{};
         server_config.hybrid_groups = if (hybrid_group != null) &groups else &.{};
+    }
     const hs_config: tls.ServerHandshake.Config = .{
         .keypairs = keypairs,
         .random = server_random,

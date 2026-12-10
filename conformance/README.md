@@ -75,7 +75,7 @@ explicit OpenSSL run. Run `just conformance/tlsfuzzer` for the default native
 suite without the helper tests. Production builds must select
 `-Dcrypto=openssl` or `-Dcrypto=aws-lc`.
 
-The client wrapper accepts `TLS_CA_FILE` for trust anchors and `TLS_HOST_NAME` for hostname verification. `TLS_CLIENT_GROUP` adds a selected classical or hybrid group to the offer. The OpenSSL cases cover chain and hostname failures, P-384 ECDH, P-384 CertificateVerify, and hybrid negotiation outcomes.
+The client wrapper accepts `TLS_CA_FILE` for trust anchors and `TLS_HOST_NAME` for hostname verification. `TLS_CLIENT_GROUP` adds a selected classical or hybrid group to the offer. Standalone ML-KEM names are rejected with `UnknownClientGroup` until the wrapper grows a standalone configuration path; they never fall through to the default offer. The OpenSSL cases cover chain and hostname failures, P-384 ECDH, P-384 CertificateVerify, and hybrid negotiation outcomes.
 
 A separate socket server crafts malformed ServerHello key shares. P-256 and P-384 cases cover off-curve, infinity, and truncated points. Each case asserts the client's exact `illegal_parameter` alert record. EOF or another alert fails the test.
 

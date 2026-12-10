@@ -70,6 +70,11 @@ pub fn main(init: std.process.Init) !void {
         std.meta.stringToEnum(tls.kex.NamedGroup, value) orelse return error.UnknownClientGroup
     else
         null;
+    if (selected_group) |group| {
+        // This harness has no standalone-KEM configuration path. Never let a
+        // recognized name silently fall through to the default hybrid offer.
+        if (group.kemParameterSet() != null) return error.UnknownClientGroup;
+    }
     const trust_path = env_map.get("TLS_CA_FILE");
     var bundle: std.crypto.Certificate.Bundle = .empty;
     defer bundle.deinit(init.gpa);

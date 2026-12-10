@@ -5,6 +5,24 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `ClientHandshake.Config.kem_groups`, `client_hello.EncodeParams.kem_groups`,
+  and `ServerConfig.kem_groups`: opt in to standalone ML-KEM-768 (`0x0201`)
+  and ML-KEM-1024 (`0x0202`), with server selection ahead of hybrid groups.
+  Native supports ML-KEM-768 only. `0x0200` is deliberately absent because
+  `crypto.ParameterSet` has no ML-KEM-512 variant (#258).
+
+### Changed
+
+- The raw `kem_kex` module is engine-internal and is not exported as
+  `tls.kem_kex`; standalone ML-KEM remains available through the handshake
+  configuration APIs (#258).
+- A server now recognizes standalone ML-KEM codepoints while parsing. An
+  ML-KEM-only offer to a server whose `kem_groups` is empty fails with
+  `KeyExchangePolicyRejected` (`handshake_failure`) rather than the older
+  unknown-group `UnsupportedKeyShare` path (#258).
+
 ## [0.7.0] - 2026-12-10
 
 ### Added

@@ -6224,13 +6224,14 @@ fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
 // The suite gained the two handshake traffic secrets (+96 bytes) so the step
 // core can hand them out; the ceilings move with it deliberately. #245 raised
 // crypto_max_pub_key from 1024 to 2592 for ML-DSA-87 leaf keys (+1568 on the
-// server's retained peer key).
+// server's retained peer key). #258 added the standalone KEM policy slice and
+// two retained peer-share slots (+40 bytes with this layout).
 test "per-connection structs stay within their measured sizes" {
     const Ceiling = struct { server: usize, established: usize, suite: usize };
     const ceiling: Ceiling = switch (backend.active) {
-        .openssl, .@"openssl-approved" => .{ .server = 21208, .established = 808, .suite = 616 },
-        .@"aws-lc", .@"aws-lc-approved" => .{ .server = 22928, .established = 1944, .suite = 616 },
-        .boringssl => .{ .server = 22888, .established = 1920, .suite = 608 },
+        .openssl, .@"openssl-approved" => .{ .server = 21248, .established = 808, .suite = 616 },
+        .@"aws-lc", .@"aws-lc-approved" => .{ .server = 22968, .established = 1944, .suite = 616 },
+        .boringssl => .{ .server = 22928, .established = 1920, .suite = 608 },
         // No measured native layout belongs to this libcrypto table yet.
         .native => return error.SkipZigTest,
     };
@@ -10655,6 +10656,178 @@ test "in-memory classical handshake on deferred keypairs reaches app data" {
             &server.core.keypairs.?.p256.public_key.data,
         );
     }
+}
+
+// draft-ietf-tls-mlkem §4.1 — server standalone KEM policy accepts only
+// unique, supported standalone codepoints and can be the sole group family.
+test "ServerConfig.validate checks standalone KEM groups" {
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    var config: ServerConfig = .{ .kem_groups = &.{.x25519_mlkem768} };
+    try testing.expectError(error.InvalidKemPolicy, config.validate(&keypairs));
+    config.kem_groups = &.{.secp256r1};
+    try testing.expectError(error.InvalidKemPolicy, config.validate(&keypairs));
+    config.kem_groups = &.{ .mlkem768, .mlkem768 };
+    try testing.expectError(error.InvalidKemPolicy, config.validate(&keypairs));
+    if (!backend.supportsParameterSet(.mlkem1024)) {
+        config.kem_groups = &.{.mlkem1024};
+        try testing.expectError(error.KemGroupUnavailable, config.validate(&keypairs));
+    }
+    if (capabilities.supportsKemGroup(.server, .mlkem768)) {
+        config = .{
+            .kem_groups = &.{.mlkem768},
+            .hybrid_groups = &.{},
+            .classical_groups = &.{},
+        };
+        try config.validate(&keypairs);
+    }
+}
+
+fn expectStandaloneKemHandshake(group: NamedGroup) !void {
+    if (!capabilities.supportsKemGroup(.client, group) or
+        !capabilities.supportsKemGroup(.server, group)) return error.SkipZigTest;
+    const enabled_groups = [_]NamedGroup{group};
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .kem_groups = &enabled_groups,
+    });
+    client.policy.insecure_no_chain_anchor = true;
+    defer client.deinit();
+    var client_out: [4096]u8 = undefined;
+    const ch_record = try client.start(&client_out);
+    client.completeWrite();
+    const ch_header = try frame.parseHeader(ch_record);
+    const ch = try client_hello.parse(ch_record[frame.header_len..][0..ch_header.length()], .{});
+    try testing.expectEqual(@as(usize, 1), ch.kem_key_shares.len);
+    try testing.expectEqual(group, ch.kem_key_shares.get(0).group);
+    try testing.expectEqual(
+        @as(usize, group.publicKeyLen().?),
+        ch.kem_key_shares.get(0).data.len,
+    );
+
+    var server: ServerHandshake = .init(
+        .{ .kem_groups = &enabled_groups },
+        try testConfig(.generate()),
+    );
+    defer server.deinit();
+    var server_out: [4096]u8 = undefined;
+    const sh_record = try server.acceptClientHello(ch_record, &server_out);
+    const sh_header = try frame.parseHeader(sh_record);
+    const sh = try server_hello.parse(sh_record[frame.header_len..][0..sh_header.length()]);
+    try testing.expectEqual(group, sh.key_share.group());
+    try testing.expectEqual(
+        @as(usize, group.serverKeyShareLen().?),
+        sh.key_share.kem.data.len,
+    );
+    try finishInMemoryHandshake(&client, &server, server_out[0..sh_record.len]);
+    try testing.expectEqual(group, client.negotiatedGroup().?);
+    try testing.expectEqual(group, server.negotiatedGroup().?);
+}
+
+// draft-ietf-tls-mlkem §4.1-§4.2 — ML-KEM-768 carries a 1184-byte client
+// encapsulation key and 1088-byte server ciphertext, and beats every hybrid.
+test "in-memory ML-KEM-768 standalone handshake reaches app data" {
+    try expectStandaloneKemHandshake(.mlkem768);
+}
+
+// draft-ietf-tls-mlkem §4.1-§4.2 — ML-KEM-1024 carries 1568-byte shares and
+// completes where the backend supplies that parameter set.
+test "in-memory ML-KEM-1024 standalone handshake reaches app data" {
+    try expectStandaloneKemHandshake(.mlkem1024);
+}
+
+// RFC 8446 §4.1.4, §4.2.8 and draft-ietf-tls-mlkem §4.1 — an advertised but
+// unshared ML-KEM-1024 group is obtained through HRR and keyed in ClientHello2.
+test "standalone ML-KEM-1024 negotiates through HRR" {
+    const group: NamedGroup = .mlkem1024;
+    if (!capabilities.supportsKemGroup(.client, group) or
+        !capabilities.supportsKemGroup(.server, group)) return error.SkipZigTest;
+    const enabled_groups = [_]NamedGroup{group};
+    const classical_share = [_]NamedGroup{.secp256r1};
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .empty,
+        .kem_groups = &enabled_groups,
+        .key_share_groups = &classical_share,
+    });
+    client.policy.insecure_no_chain_anchor = true;
+    defer client.deinit();
+    var client_out: [4096]u8 = undefined;
+    const ch1_record = try client.start(&client_out);
+    client.completeWrite();
+    const ch1_header = try frame.parseHeader(ch1_record);
+    const ch1 = try client_hello.parse(ch1_record[frame.header_len..][0..ch1_header.length()], .{});
+    try testing.expect(ch1.groups.contains(group));
+    try testing.expectEqual(@as(usize, 0), ch1.kem_key_shares.len);
+
+    var server: ServerHandshake = .init(.{
+        .kem_groups = &enabled_groups,
+        .hybrid_groups = &.{},
+        .classical_groups = &classical_share,
+    }, try testConfig(.generate()));
+    defer server.deinit();
+    var server_out: [4096]u8 = undefined;
+    const hrr_record = try server.acceptClientHello(ch1_record, &server_out);
+    const hrr_header = try frame.parseHeader(hrr_record);
+    const hrr = try server_hello.parseHelloRetryRequest(
+        hrr_record[frame.header_len..][0..hrr_header.length()],
+    );
+    try testing.expectEqual(group, hrr.selected_group.?);
+
+    var hrr_rx: [4096]u8 = undefined;
+    @memcpy(hrr_rx[0..hrr_record.len], hrr_record);
+    const ch2_event = try client.handleRecord(hrr_rx[0..hrr_record.len], &client_out);
+    const ch2_record = switch (ch2_event) {
+        .write => |record| record,
+        else => return error.UnexpectedEvent,
+    };
+    client.completeWrite();
+    const ch2_header = try frame.parseHeader(ch2_record);
+    const ch2 = try client_hello.parse(ch2_record[frame.header_len..][0..ch2_header.length()], .{});
+    try testing.expectEqual(@as(usize, 1), ch2.kem_key_shares.len);
+    try testing.expectEqual(group, ch2.kem_key_shares.get(0).group);
+    try testing.expectEqual(@as(usize, 1568), ch2.kem_key_shares.get(0).data.len);
+
+    const sh_record = try server.acceptClientHello(ch2_record, &server_out);
+    try finishInMemoryHandshake(&client, &server, server_out[0..sh_record.len]);
+    try testing.expectEqual(group, client.negotiatedGroup().?);
+    try testing.expectEqual(group, server.negotiatedGroup().?);
+}
+
+// draft-ietf-tls-mlkem §4.1 — an empty standalone list is opt-out, so the
+// shipped hybrid or classical first flight and server selection stay unchanged.
+test "empty standalone KEM policy preserves the shipped default" {
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    client.policy.insecure_no_chain_anchor = true;
+    defer client.deinit();
+    var client_out: [4096]u8 = undefined;
+    const ch_record = try client.start(&client_out);
+    client.completeWrite();
+    var server: ServerHandshake = .init(
+        .{ .kem_groups = &.{} },
+        try testConfig(.generate()),
+    );
+    defer server.deinit();
+    var server_out: [4096]u8 = undefined;
+    const sh_record = try server.acceptClientHello(ch_record, &server_out);
+    const expected = if (capabilities.supportsHybridGroup(.server, .x25519_mlkem768))
+        NamedGroup.x25519_mlkem768
+    else
+        firstFlightGroupForTest();
+    try testing.expectEqual(expected, server.negotiatedGroup().?);
+    try finishInMemoryHandshake(&client, &server, server_out[0..sh_record.len]);
+    try testing.expectEqual(expected, client.negotiatedGroup().?);
 }
 
 // RFC 10024 §4 — every standardized hybrid group completes an in-memory

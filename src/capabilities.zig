@@ -1,7 +1,7 @@
 //! Public compile-time capability discovery for the selected crypto backend.
 //!
 //! Every table here is comptime data held in .rodata: a query scans at most
-//! six entries and allocates nothing.
+//! eight entries and allocates nothing.
 const std = @import("std");
 const testing = std.testing;
 const assert = std.debug.assert;
@@ -56,6 +56,8 @@ const all_groups: []const NamedGroup = &.{
     .x25519,
     .secp256r1,
     .secp384r1,
+    .mlkem768,
+    .mlkem1024,
     .x25519_mlkem768,
     .secp256r1_mlkem768,
     .secp384r1_mlkem1024,
@@ -67,14 +69,17 @@ const native_groups: []const NamedGroup = &.{
     .x25519,
     .secp256r1,
     .secp384r1,
+    .mlkem768,
     .x25519_mlkem768,
     .secp256r1_mlkem768,
 };
 
-/// Approved key agreement: P-256 and P-384. FIPS 140-3 IG excludes curves that
-/// appear in SP 800-186 but not in SP 800-56Arev3, which is X25519. FIPS 203
-/// approves ML-KEM, but the RFC 10024 hybrid composition is this library's own
-/// construction and is not an approved scheme.
+/// Approved key agreement: P-256 and P-384. FIPS 140-3 IG excludes X25519.
+/// Standalone ML-KEM is FIPS 203-approved, but stays absent because
+/// `crypto.supportsParameterSet` returns false in approved-only builds. That
+/// predicate was written for the RFC 10024 hybrid composition and conflates
+/// its verdict with the primitive's; this is a backend-seam limitation, not a
+/// cryptographic judgment. `kem_groups` is empty by default in both roles.
 const approved_groups: []const NamedGroup = &.{ .secp256r1, .secp384r1 };
 
 /// Certificate-chain signature schemes every backend verifies in tree
@@ -277,6 +282,20 @@ pub const hybrid_groups = [_]NamedGroup{
     .secp384r1_mlkem1024,
 };
 
+/// Standalone ML-KEM groups from draft-ietf-tls-mlkem §4. Backend support
+/// remains selectable, and neither role enables these groups by default.
+pub const kem_groups = [_]NamedGroup{ .mlkem768, .mlkem1024 };
+
+/// Private client key slots needed by this build, not by the registry. Native
+/// needs one slot because it implements only ML-KEM-768; libcrypto needs two.
+pub const standalone_kem_slot_count = blk: {
+    var count: usize = 0;
+    for (current.client_groups) |group| {
+        if (group.kemParameterSet() != null) count += 1;
+    }
+    break :blk count;
+};
+
 comptime {
     assert(cipher_suites.len > 0);
     assert(current.certificate_verify_schemes.len > 0);
@@ -308,6 +327,17 @@ comptime {
         assert(containsGroup(current.client_groups, group) ==
             containsGroup(current.server_groups, group));
     }
+    var standalone_slot_count: usize = 0;
+    for (current.client_groups) |group| {
+        if (group.kemParameterSet() != null) standalone_slot_count += 1;
+    }
+    assert(standalone_slot_count == standalone_kem_slot_count);
+    for (kem_groups) |group| {
+        assert(containsGroup(current.client_groups, group) ==
+            containsGroup(current.server_groups, group));
+        assert(containsGroup(current.client_groups, group) ==
+            backend.supportsParameterSet(group.kemParameterSet().?));
+    }
     if (active_backend == .native) {
         assert(containsGroup(current.client_groups, .secp256r1));
         assert(containsGroup(current.server_groups, .secp256r1));
@@ -319,6 +349,10 @@ comptime {
         assert(containsGroup(current.server_groups, .secp256r1_mlkem768));
         assert(!containsGroup(current.client_groups, .secp384r1_mlkem1024));
         assert(!containsGroup(current.server_groups, .secp384r1_mlkem1024));
+        assert(containsGroup(current.client_groups, .mlkem768));
+        assert(containsGroup(current.server_groups, .mlkem768));
+        assert(!containsGroup(current.client_groups, .mlkem1024));
+        assert(!containsGroup(current.server_groups, .mlkem1024));
     }
     if (active_backend != .native) {
         assertApprovedSubset(openssl_approved, openssl);
@@ -362,6 +396,13 @@ pub const HybridPolicyError = error{
     HybridGroupUnavailable,
 };
 
+pub const KemPolicyError = error{
+    /// The standalone KEM list or its share relation is malformed.
+    InvalidKemPolicy,
+    /// The selected backend identity prohibits a known standalone KEM group.
+    KemGroupUnavailable,
+};
+
 /// Report whether this build advertises `suite`.
 pub fn supportsCipherSuite(suite: CipherSuite) bool {
     for (cipher_suites) |advertised| {
@@ -403,6 +444,32 @@ pub fn supportsHybridGroup(role: Role, group: NamedGroup) bool {
     return supportsGroup(role, group);
 }
 
+/// Report whether one role can use a standalone ML-KEM group. Classical,
+/// hybrid, and unknown groups are never standalone KEM answers.
+pub fn supportsKemGroup(role: Role, group: NamedGroup) bool {
+    const parameter_set = group.kemParameterSet() orelse return false;
+    if (!backend.supportsParameterSet(parameter_set)) return false;
+    return supportsGroup(role, group);
+}
+
+/// Validate a borrowed standalone ML-KEM group list before key generation or
+/// wire I/O. Only the two codepoints with a crypto ParameterSet are accepted.
+pub fn validateKemGroups(
+    role: Role,
+    groups: []const NamedGroup,
+) KemPolicyError!void {
+    if (groups.len > kem_groups.len) return error.InvalidKemPolicy;
+    for (groups, 0..) |group, index| {
+        if (group.kemParameterSet() == null) return error.InvalidKemPolicy;
+        for (groups[0..index]) |earlier| {
+            if (earlier == group) return error.InvalidKemPolicy;
+        }
+    }
+    for (groups) |group| {
+        if (!supportsKemGroup(role, group)) return error.KemGroupUnavailable;
+    }
+}
+
 /// Validate a borrowed RFC 10024 group list before key generation or wire I/O.
 pub fn validateHybridGroups(
     role: Role,
@@ -437,7 +504,8 @@ pub const HybridPolicy = struct {
     /// allowing a server to select the group through HelloRetryRequest.
     initial_key_share: ?NamedGroup,
     /// Default `.allow`: any offered classical group is accepted. `.reject`
-    /// aborts a handshake whose ServerHello selects a non-hybrid group.
+    /// aborts a handshake whose ServerHello selects a classical group. A
+    /// standalone ML-KEM selection is post-quantum, not classical fallback.
     classical_fallback: ClassicalFallback = .allow,
 
     /// Hybrid negotiation disabled: no advertised groups and no initial share.
@@ -594,6 +662,69 @@ test "validateHybridGroups reports local policy faults" {
     }
 }
 
+// draft-ietf-tls-mlkem §4.1 — standalone KEM capabilities follow the
+// backend's ParameterSet support, and policy rejects other group families,
+// duplicates, and groups the build cannot key.
+test "standalone KEM capability and policy validation" {
+    for (kem_groups) |group| {
+        const supported = backend.supportsParameterSet(group.kemParameterSet().?);
+        try testing.expectEqual(supported, supportsKemGroup(.client, group));
+        try testing.expectEqual(supported, supportsKemGroup(.server, group));
+        if (supported) {
+            try validateKemGroups(.client, &.{group});
+            try validateKemGroups(.server, &.{group});
+        } else {
+            try testing.expectError(error.KemGroupUnavailable, validateKemGroups(
+                .client,
+                &.{group},
+            ));
+        }
+    }
+    try testing.expect(!supportsKemGroup(.client, .x25519));
+    try testing.expect(!supportsKemGroup(.server, .x25519_mlkem768));
+    try testing.expectError(error.InvalidKemPolicy, validateKemGroups(.client, &.{.x25519}));
+    try testing.expectError(
+        error.InvalidKemPolicy,
+        validateKemGroups(.server, &.{.x25519_mlkem768}),
+    );
+    try testing.expectError(
+        error.InvalidKemPolicy,
+        validateKemGroups(.client, &.{ .mlkem768, .mlkem768 }),
+    );
+}
+
+// draft-ietf-tls-mlkem §4.1 — private client storage follows implemented
+// standalone groups: one native slot, two full-libcrypto slots, none when the
+// approved-only backend predicate excludes the family.
+test "standalone KEM client slots track build support" {
+    var expected: usize = 0;
+    for (current.client_groups) |group| {
+        if (group.kemParameterSet() != null) expected += 1;
+    }
+    try testing.expectEqual(expected, standalone_kem_slot_count);
+    if (active_backend == .native) {
+        try testing.expectEqual(@as(usize, 1), standalone_kem_slot_count);
+    } else if (approved_only) {
+        try testing.expectEqual(@as(usize, 0), standalone_kem_slot_count);
+    } else {
+        try testing.expectEqual(@as(usize, 2), standalone_kem_slot_count);
+    }
+}
+
+// draft-ietf-tls-mlkem §4.1 and FIPS 203 — approved-only rows follow the
+// backend predicate, whose hybrid-era exclusion is not a judgment on ML-KEM.
+test "approved capability rows follow the standalone KEM seam" {
+    const caps = switch (active_backend) {
+        .openssl, .@"openssl-approved" => openssl_approved,
+        .@"aws-lc", .@"aws-lc-approved" => aws_lc_approved,
+        .boringssl, .native => return error.SkipZigTest,
+    };
+    for (kem_groups) |group| {
+        try testing.expect(!containsGroup(caps.client_groups, group));
+        try testing.expect(!containsGroup(caps.server_groups, group));
+    }
+}
+
 // RFC 10024 §2 — the shipped default offers a hybrid group wherever the
 // backend implements one, and never advertises a group it cannot share.
 test "recommended policy tracks the backend's hybrid capability" {
@@ -720,6 +851,10 @@ test "native capabilities scope RSA to verification" {
     try testing.expect(supportsGroup(.server, .secp256r1_mlkem768));
     try testing.expect(!supportsGroup(.client, .secp384r1_mlkem1024));
     try testing.expect(!supportsGroup(.server, .secp384r1_mlkem1024));
+    try testing.expect(supportsGroup(.client, .mlkem768));
+    try testing.expect(supportsGroup(.server, .mlkem768));
+    try testing.expect(!supportsGroup(.client, .mlkem1024));
+    try testing.expect(!supportsGroup(.server, .mlkem1024));
 }
 
 test "approved: chacha20_poly1305_sha256 excluded from the approved cipher_suites" {

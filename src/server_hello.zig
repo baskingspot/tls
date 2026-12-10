@@ -267,14 +267,15 @@ pub fn parseHelloRetryRequestWithSessionIdEcho(
 
 pub const encoded_len = 4 + 2 + 32 + 1 + 2 + 1 + 2 + (4 + 2 + 2 + 32) + (4 + 2);
 
-/// RFC 10024 §4 — maximum client or server hybrid key_share size.
+/// Maximum hybrid or standalone KEM key_share size (RFC 10024 §4 and
+/// draft-ietf-tls-mlkem §4).
 pub const max_kem_share_len = 1665;
 
 pub const KeyShare = union(enum) {
     x25519: x25519.PublicKey,
     secp256r1: p256.PublicKey,
     secp384r1: p384.PublicKey,
-    /// RFC 10024 §4.2 hybrid server share. Component order is group-specific.
+    /// RFC 10024 hybrid or draft-ietf-tls-mlkem standalone server share.
     kem: struct {
         group: NamedGroup,
         data: buffer.Array(u8, max_kem_share_len),
@@ -540,6 +541,20 @@ pub fn parseWithSessionIdEcho(
                         const key = r.assumeReadSlice(p384.public_length);
                         if (key[0] != 0x04) return error.UnsupportedKeyShareGroup;
                         key_share = .{ .secp384r1 = .init(key[0..p384.public_length].*) };
+                    },
+                    // draft-ietf-tls-mlkem §4.2 — the server share is exactly
+                    // the selected parameter set's ciphertext.
+                    .mlkem768, .mlkem1024 => {
+                        if (key_len != group.serverKeyShareLen().?)
+                            return error.MalformedKeyShare;
+                        if (ext_end - r.end < key_len) return error.InvalidExtensionLength;
+                        const key = r.assumeReadSlice(key_len);
+                        var kem_data: buffer.Array(u8, max_kem_share_len) = .empty;
+                        kem_data.appendSliceAssumeCapacity(key);
+                        key_share = .{ .kem = .{
+                            .group = group,
+                            .data = kem_data,
+                        } };
                     },
                     // RFC 10024 §4.2 — server shares have role-specific exact
                     // lengths; NIST-curve components are uncompressed points.

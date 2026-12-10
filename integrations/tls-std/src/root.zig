@@ -1975,6 +1975,8 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // #245 raised the retained leaf-key capacity from 1,024 to 2,592 bytes,
     // which adds 1,568 to both handshake structs and nothing to the compact
     // session: Client is 153_744 and Server.Scratch grows by the same 1_568.
+    // #258 measures native Client at 153_712. Its standalone KEM storage has
+    // one slot because native implements ML-KEM-768 but not ML-KEM-1024.
     try testing.expect(@sizeOf(Client) <= 153_760);
     try testing.expect(@sizeOf(Server) <= 135_360);
 
@@ -1985,11 +1987,15 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     //
     // OpenSSL is 83,768 and native is 83,840. Before #169 the slot was
     // 135,184, so the compact session still saves about 514 MB across 10k.
-    try testing.expect(@sizeOf(Server) <= 83_840);
+    // #258 leaves native Server at 83,840; the 83,904 ceiling reserves 64
+    // bytes of headroom instead of silently landing on the measurement.
+    try testing.expect(@sizeOf(Server) <= 83_904);
     // Slot plus scratch must not exceed what one slot used to cost, or the
     // buffer did not move out so much as get duplicated. #236's bounded SNI
     // ownership adds 128 bytes; native measured 136,384 before #245's 1,568.
-    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 137_952);
+    // #258 measures Server plus Scratch at 137,952 and deliberately leaves 64
+    // bytes of headroom.
+    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 138_016);
     // One scratch per worker, and it is the engine plus the reassembly.
     try testing.expect(@sizeOf(Server.Scratch) >= @sizeOf(tls.ServerHandshake));
     try testing.expect(@sizeOf(ServerEngine) < @sizeOf(tls.ServerHandshake) / 8);

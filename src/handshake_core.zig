@@ -155,12 +155,18 @@ const fuzz_compat = @import("fuzz_compat.zig");
 const suite_state = @import("suite_state.zig");
 const capabilities = @import("capabilities.zig");
 const hybrid_kex = @import("hybrid_kex.zig");
+const kem_kex = @import("kem_kex.zig");
 const traffic_secrets = @import("traffic_secrets.zig");
 const stdx = @import("stdx");
 const buffer = stdx.buffer;
 
 const CipherSuite = @import("cipher_suite.zig").CipherSuite;
 const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
+
+const StandaloneKemKeys = [capabilities.standalone_kem_slot_count]?kem_kex.ClientKeyPair;
+const StandaloneKemPublicBuffers =
+    [capabilities.standalone_kem_slot_count][kem_kex.max_client_share_len]u8;
+const StandaloneKemShares = [capabilities.standalone_kem_slot_count]client_hello.KemShare;
 
 /// Largest leaf public key the core retains between Certificate and
 /// CertificateVerify. ML-DSA-87 encodes 2592 bytes, the largest key TLS 1.3
@@ -198,7 +204,8 @@ pub const Error = error{
     ClassicalKeyExchangeRejected,
     /// The caller's server group policy excludes every group the peer offered.
     KeyExchangePolicyRejected,
-} || capabilities.HybridPolicyError || hybrid_kex.Error ||
+} || capabilities.HybridPolicyError || capabilities.KemPolicyError ||
+    hybrid_kex.Error || kem_kex.Error ||
     error{
         MissingP384KeyPair,
         MissingKeyPairs,
@@ -285,6 +292,8 @@ pub const Client = struct {
     /// The caller's ephemeral keypairs. Secret state is zeroized in `deinit`.
     keypairs: ?KeyPairs,
     hybrid: capabilities.HybridPolicy,
+    /// Standalone ML-KEM groups advertised by this client, in offer order.
+    kem_groups: []const kex.NamedGroup,
     /// Cipher suites offered in ClientHello. The capability table unless the
     /// caller pins a subset; validated by the record adapter.
     cipher_suites: []const CipherSuite,
@@ -295,6 +304,7 @@ pub const Client = struct {
     /// per advertised group this flight can key.
     key_share_groups: ?[]const kex.NamedGroup,
     kem_key: ?hybrid_kex.ClientKeyPair,
+    standalone_kem_keys: StandaloneKemKeys,
     /// EncryptedExtensions policy and its diagnostic, borrowed from the caller.
     required_extensions: []const u16,
     missing_extension: u16,
@@ -434,10 +444,12 @@ pub const Client = struct {
             .early = null,
             .keypairs = null,
             .hybrid = .empty,
+            .kem_groups = &.{},
             .cipher_suites = capabilities.current.cipher_suites,
             .advertised_groups = null,
             .key_share_groups = null,
             .kem_key = null,
+            .standalone_kem_keys = @splat(null),
             .required_extensions = &.{},
             .missing_extension = 0,
             .traffic_secret_storage = null,
@@ -451,11 +463,31 @@ pub const Client = struct {
         self.keypairs = null;
         if (self.kem_key) |*key| key.deinit();
         self.kem_key = null;
+        self.deinitStandaloneKemKeys();
         if (self.early) |*early| crypto.secureZero(u8, &early.data);
         self.early = null;
         self.suite.secureZero();
         self.queue.clear();
         self.* = undefined;
+    }
+
+    pub fn deinitStandaloneKemKeys(self: *Client) void {
+        for (&self.standalone_kem_keys) |*slot| {
+            if (slot.*) |*key| key.deinit();
+            slot.* = null;
+        }
+    }
+
+    fn standaloneKemKey(
+        self: *const Client,
+        group: kex.NamedGroup,
+    ) ?*const kem_kex.ClientKeyPair {
+        for (&self.standalone_kem_keys) |*slot| {
+            if (slot.*) |*key| {
+                if (key.group == group) return key;
+            }
+        }
+        return null;
     }
 
     pub fn state(self: *const Client) State {
@@ -694,6 +726,7 @@ pub const Client = struct {
         if (parsed.public_key_p256 != null) offer.key_shares.insert(.secp256r1);
         if (parsed.public_key_p384 != null) offer.key_shares.insert(.secp384r1);
         for (parsed.hybrid_key_shares.constSlice()) |share| offer.key_shares.insert(share.group);
+        for (parsed.kem_key_shares.constSlice()) |share| offer.key_shares.insert(share.group);
         var suite_index: u32 = 0;
         while (suite_index < parsed.cipher_suites.len) : (suite_index += 2) {
             const wire_suite = memx.readInt(u16, parsed.cipher_suites[suite_index..][0..2]);
@@ -788,6 +821,15 @@ pub const Client = struct {
                 break :blk out[0..48];
             },
             .kem => |*share| blk: {
+                if (share.group.kemParameterSet() != null) {
+                    const key = self.standaloneKemKey(share.group) orelse
+                        return error.UnexpectedMessage;
+                    break :blk try kem_kex.decapsulate(
+                        key,
+                        share.data.constSlice(),
+                        out,
+                    );
+                }
                 const key = if (self.kem_key) |*kem| kem else return error.UnexpectedMessage;
                 if (key.group != share.group) return error.UnexpectedMessage;
                 break :blk try hybrid_kex.decapsulate(
@@ -810,7 +852,8 @@ pub const Client = struct {
         if (!waiting.offer.groups.contains(parsed.key_share.group()))
             return error.UnsupportedKeyShareGroup;
         if (self.hybrid.classical_fallback == .reject and
-            parsed.key_share.group().hybridSpec() == null)
+            parsed.key_share.group().hybridSpec() == null and
+            parsed.key_share.group().kemParameterSet() == null)
             return error.ClassicalKeyExchangeRejected;
         if (waiting.retry_group) |group| {
             if (self.selectedSuite() != parsed.cipher_suite) return error.IllegalParameter;
@@ -1020,8 +1063,18 @@ pub const Client = struct {
         alpn: []const []const u8,
         extras: []const extension_type.ExtraExtension,
     ) Error![]const u8 {
+        if (self.phase != .start) return error.UnexpectedMessage;
+        var new_standalone: StandaloneKemKeys = @splat(null);
+        errdefer deinitStandaloneKemKeyArray(&new_standalone);
         var share_buffer: [hybrid_kex.max_client_share_len]u8 = undefined;
         const share = try self.prepareHybrid(&keypairs, &share_buffer);
+        var kem_buffers: StandaloneKemPublicBuffers = undefined;
+        var kem_share_storage: StandaloneKemShares = undefined;
+        const kem_shares = try self.prepareStandaloneKem(
+            &new_standalone,
+            &kem_buffers,
+            &kem_share_storage,
+        );
         self.keypairs = keypairs;
         self.alpn = alpn;
         self.server_name = host;
@@ -1035,13 +1088,52 @@ pub const Client = struct {
             .alpn_protocols = alpn,
             .hybrid_groups = self.hybrid.supported_groups,
             .hybrid_share = share,
+            .kem_groups = self.kem_groups,
+            .kem_shares = kem_shares,
             .advertised_groups = self.advertised_groups,
             .key_share_groups = self.key_share_groups,
             .record_size_limit = self.record_size_limit,
             .extra_extensions = extras,
         });
         try self.start(encoded);
+        self.publishStandaloneKemKeys(&new_standalone);
         return encoded;
+    }
+
+    fn prepareStandaloneKem(
+        self: *Client,
+        new_keys: *StandaloneKemKeys,
+        buffers: *StandaloneKemPublicBuffers,
+        shares: *StandaloneKemShares,
+    ) Error![]const client_hello.KemShare {
+        try capabilities.validateKemGroups(.client, self.kem_groups);
+        if (new_keys.len == 0) return shares[0..0];
+        var count: usize = 0;
+        for (self.kem_groups, 0..) |group, index| {
+            if (self.advertised_groups) |groups| {
+                if (mem.findScalar(kex.NamedGroup, groups, group) == null) continue;
+            }
+            if (self.key_share_groups) |groups| {
+                if (mem.findScalar(kex.NamedGroup, groups, group) == null) continue;
+            }
+            const slot = &new_keys[index];
+            assert(slot.* == null);
+            slot.* = try .generate(group);
+            const public_key = try slot.*.?.publicKey(&buffers[count]);
+            shares[count] = .{ .group = group, .data = public_key };
+            count += 1;
+        }
+        return shares[0..count];
+    }
+
+    fn publishStandaloneKemKeys(
+        self: *Client,
+        new_keys: *StandaloneKemKeys,
+    ) void {
+        var old_keys = self.standalone_kem_keys;
+        self.standalone_kem_keys = new_keys.*;
+        new_keys.* = @splat(null);
+        deinitStandaloneKemKeyArray(&old_keys);
     }
 
     fn prepareHybrid(
@@ -1065,8 +1157,11 @@ pub const Client = struct {
             if (mem.findScalar(kex.NamedGroup, groups, group) == null) return null;
         }
         if (self.kem_key == null or self.kem_key.?.group != group) {
+            // Stage the replacement before freeing the old handle, so a failed
+            // generation cannot leave a deinitialized payload in the slot.
+            const replacement: hybrid_kex.ClientKeyPair = try .generate(group);
             if (self.kem_key) |*old| old.deinit();
-            self.kem_key = try .generate(group);
+            self.kem_key = replacement;
         }
         const public_key = try self.kem_key.?.publicKey(keypairs, out);
         return .{ .group = group, .data = public_key };
@@ -1169,9 +1264,19 @@ pub const Client = struct {
         obfuscated_ticket_age: u32,
         early_data: client_hello.EarlyDataOffer,
     ) Error![]const u8 {
+        if (self.phase != .start) return error.UnexpectedMessage;
         if (identity.len == 0) return error.EmptyIdentity;
+        var new_standalone: StandaloneKemKeys = @splat(null);
+        errdefer deinitStandaloneKemKeyArray(&new_standalone);
         var share_buffer: [hybrid_kex.max_client_share_len]u8 = undefined;
         const share = try self.prepareHybrid(&keypairs, &share_buffer);
+        var kem_buffers: StandaloneKemPublicBuffers = undefined;
+        var kem_share_storage: StandaloneKemShares = undefined;
+        const kem_shares = try self.prepareStandaloneKem(
+            &new_standalone,
+            &kem_buffers,
+            &kem_share_storage,
+        );
         self.keypairs = keypairs;
         self.alpn = alpn;
         self.server_name = host;
@@ -1185,6 +1290,8 @@ pub const Client = struct {
             .alpn_protocols = alpn,
             .hybrid_groups = self.hybrid.supported_groups,
             .hybrid_share = share,
+            .kem_groups = self.kem_groups,
+            .kem_shares = kem_shares,
             .advertised_groups = self.advertised_groups,
             .key_share_groups = self.key_share_groups,
             .record_size_limit = self.record_size_limit,
@@ -1205,6 +1312,7 @@ pub const Client = struct {
             .kind = kind,
             .alpn = if (kind == .resumption) self.psk_alpn else "",
         };
+        self.publishStandaloneKemKeys(&new_standalone);
         return result.msg;
     }
 
@@ -1283,6 +1391,11 @@ pub const Client = struct {
     fn validateRetryGroup(self: *const Client, group: kex.NamedGroup) Error!void {
         switch (group) {
             .x25519, .secp256r1, .secp384r1 => {},
+            .mlkem768, .mlkem1024 => {
+                if (!capabilities.supportsKemGroup(.client, group) or
+                    mem.findScalar(kex.NamedGroup, self.kem_groups, group) == null)
+                    return error.UnsupportedKeyShareGroup;
+            },
             .x25519_mlkem768, .secp256r1_mlkem768, .secp384r1_mlkem1024 => {
                 if (!capabilities.supportsHybridGroup(.client, group) or
                     mem.findScalar(kex.NamedGroup, self.hybrid.supported_groups, group) == null)
@@ -1306,19 +1419,28 @@ pub const Client = struct {
     ) Error![]const u8 {
         var staged = self.*;
         var new_kem: ?hybrid_kex.ClientKeyPair = null;
-        errdefer if (new_kem) |*key| key.deinit();
+        var new_standalone: StandaloneKemKeys = @splat(null);
+        errdefer {
+            if (new_kem) |*key| key.deinit();
+            deinitStandaloneKemKeyArray(&new_standalone);
+        }
         const encoded = try staged.sendClientHello2Staged(
             group,
             random,
             keypairs,
             out,
             &new_kem,
+            &new_standalone,
         );
         var old_kem = self.kem_key;
+        var old_standalone = self.standalone_kem_keys;
         self.* = staged;
         self.kem_key = new_kem;
+        self.standalone_kem_keys = new_standalone;
         new_kem = null;
+        new_standalone = @splat(null);
         if (old_kem) |*key| key.deinit();
+        deinitStandaloneKemKeyArray(&old_standalone);
         return encoded;
     }
 
@@ -1329,12 +1451,14 @@ pub const Client = struct {
         keypairs: KeyPairs,
         out: []u8,
         new_kem: *?hybrid_kex.ClientKeyPair,
+        new_standalone: *StandaloneKemKeys,
     ) Error![]const u8 {
         if (self.phase != .wait_client_hello2) return error.UnexpectedMessage;
         const retry = self.phase.wait_client_hello2;
         if (retry.selected_group != group) return error.IllegalParameter;
         var share_buffer: [hybrid_kex.max_client_share_len]u8 = undefined;
         const share = try prepareRetryHybrid(group, &keypairs, &share_buffer, new_kem);
+        const kem_share = try prepareRetryStandaloneKem(group, &share_buffer, new_standalone);
         const retry_psk = retryPskOffer(retry.psk);
         const result = try client_hello.encodeRetry(out, .{
             .random = random,
@@ -1348,6 +1472,8 @@ pub const Client = struct {
             .alpn_protocols = self.alpn,
             .hybrid_groups = self.hybrid.supported_groups,
             .hybrid_share = share,
+            .kem_groups = self.kem_groups,
+            .kem_share = kem_share,
             .advertised_groups = self.advertised_groups,
             .record_size_limit = self.record_size_limit,
             .psk = retry_psk,
@@ -1813,6 +1939,27 @@ fn patchInitialBinderSha(
     @memcpy(encoded.msg[encoded.binder_offset..][0..encoded.binder_len], &binder);
 }
 
+fn deinitStandaloneKemKeyArray(
+    keys: *StandaloneKemKeys,
+) void {
+    for (keys) |*slot| {
+        if (slot.*) |*key| key.deinit();
+        slot.* = null;
+    }
+}
+
+fn prepareRetryStandaloneKem(
+    group: kex.NamedGroup,
+    out: []u8,
+    new_keys: *StandaloneKemKeys,
+) Error!?client_hello.KemShare {
+    if (group.kemParameterSet() == null) return null;
+    if (comptime new_keys.len == 0) return error.KemGroupUnavailable;
+    new_keys[0] = try .generate(group);
+    const public_key = try new_keys[0].?.publicKey(out);
+    return .{ .group = group, .data = public_key };
+}
+
 fn prepareRetryHybrid(
     group: kex.NamedGroup,
     keypairs: *const KeyPairs,
@@ -1985,6 +2132,18 @@ test "core client: verification policy is required, never defaulted" {
     // handshake that verifies nothing by leaving a field out.
 }
 
+// RFC 8446 §4.2.8 — ClientHello2 has exactly one KeyShareEntry on the wire;
+// an unimplemented second entry cannot disappear from that requirement.
+test "core server: ClientHello2 rejects an extra unknown key_share entry" {
+    var parsed: client_hello.Parsed = .init(&.{});
+    parsed.key_share_entry_count = 2;
+    try parsed.kem_key_shares.append(.{ .group = .mlkem768, .data = &.{} });
+    try testing.expectError(
+        error.IllegalParameter,
+        Server.validateRetryKeyShare(parsed, .mlkem768),
+    );
+}
+
 test "core client: a wrong-level ServerHello is refused" {
     var slots: [8]level.Output = undefined;
     var client: Client = .init(&slots, .init);
@@ -1999,9 +2158,11 @@ test "core client: a wrong-level ServerHello is refused" {
 
 /// The server's plaintext half: accept the ClientHello, queue the ServerHello,
 /// derive the same handshake traffic secrets the client derives.
-/// Storage for every classical and RFC 10024 hybrid share a ClientHello can
-/// carry. Two bytes retain the group tag so hybrid code points are not truncated.
-pub const peer_share_storage_len = 32 + 65 + 97 + 3 * hybrid_kex.max_client_share_len + 12;
+/// Storage for every classical, RFC 10024 hybrid, and standalone KEM share a
+/// ClientHello can carry. Two bytes retain each group tag without truncation.
+pub const peer_share_storage_len = 32 + 65 + 97 +
+    3 * hybrid_kex.max_client_share_len +
+    2 * kem_kex.max_client_share_len + 16;
 
 pub const PeerShare = struct {
     group: kex.NamedGroup,
@@ -2015,7 +2176,7 @@ pub const Server = struct {
     alpn: []const []const u8,
     keypairs: ?KeyPairs,
     peer_share_storage: []u8,
-    peer_shares: [6]PeerShare,
+    peer_shares: [8]PeerShare,
     peer_share_count: u8,
     allowed_extensions: []const extension_type.ExtraExtension,
     extension_sink: ?*extension_type.ExtensionSink,
@@ -2024,6 +2185,7 @@ pub const Server = struct {
     advertised_record_size_limit: ?u16,
     /// RFC 6066 §3 — owned storage keeps SNI independent of record reuse.
     client_server_name: buffer.Array(u8, client_hello.max_server_name_len),
+    kem_groups: []const kex.NamedGroup,
     hybrid_groups: []const kex.NamedGroup,
     classical_groups: ?[]const kex.NamedGroup,
     early_data_skip_limit: u32,
@@ -2294,6 +2456,7 @@ pub const Server = struct {
             .send_extensions = &.{},
             .advertised_record_size_limit = null,
             .client_server_name = .empty,
+            .kem_groups = &.{},
             .hybrid_groups = &.{},
             .classical_groups = null,
             .early_data_skip_limit = default_early_data_skip_limit,
@@ -2357,6 +2520,12 @@ pub const Server = struct {
     pub fn setEarlyDataSkipLimit(self: *Server, limit: u32) void {
         assert(self.phase == .wait_client_hello);
         self.early_data_skip_limit = limit;
+    }
+
+    pub fn supportKem(self: *Server, groups: []const kex.NamedGroup) Error!void {
+        assert(self.phase == .wait_client_hello);
+        try capabilities.validateKemGroups(.server, groups);
+        self.kem_groups = groups;
     }
 
     pub fn supportHybrid(self: *Server, groups: []const kex.NamedGroup) Error!void {
@@ -2896,16 +3065,15 @@ pub const Server = struct {
     }
 
     fn validateRetryKeyShare(parsed: client_hello.Parsed, group: kex.NamedGroup) Error!void {
-        const classical_count: u8 = @as(u8, @intFromBool(parsed.public_key != null)) +
-            @as(u8, @intFromBool(parsed.public_key_p256 != null)) +
-            @as(u8, @intFromBool(parsed.public_key_p384 != null));
-        const hybrid_count: u8 = @intCast(parsed.hybrid_key_shares.len);
-        const share_count: u8 = classical_count + hybrid_count;
-        if (share_count != 1) return error.IllegalParameter;
+        // RFC 8446 §4.2.8 — ClientHello2 contains exactly one framed entry.
+        // Unknown groups need no representation beyond this wire-level count.
+        if (parsed.key_share_entry_count != 1) return error.IllegalParameter;
         const offered = switch (group) {
             .x25519 => parsed.public_key != null,
             .secp256r1 => parsed.public_key_p256 != null,
             .secp384r1 => parsed.public_key_p384 != null,
+            .mlkem768, .mlkem1024 => parsed.kem_key_shares.len == 1 and
+                parsed.kem_key_shares.constSlice()[0].group == group,
             else => parsed.hybrid_key_shares.len == 1 and
                 parsed.hybrid_key_shares.constSlice()[0].group == group,
         };
@@ -2931,6 +3099,8 @@ pub const Server = struct {
             if (share.bytes) |bytes| try self.retainPeerShare(share.group, bytes, &used);
         }
         for (parsed.hybrid_key_shares.constSlice()) |share|
+            try self.retainPeerShare(share.group, share.data, &used);
+        for (parsed.kem_key_shares.constSlice()) |share|
             try self.retainPeerShare(share.group, share.data, &used);
     }
 
@@ -2960,11 +3130,19 @@ pub const Server = struct {
 
     pub fn selectedGroup(self: *const Server) ?kex.NamedGroup {
         if (self.phase != .wait_server_hello) return null;
+        const negotiation = self.phase.wait_server_hello;
+        for (self.kem_groups) |group| {
+            if (self.supportsKemGroup(group) and self.peerShare(group) != null)
+                return group;
+        }
+        for (self.kem_groups) |group| {
+            if (self.supportsKemGroup(group) and negotiation.offered_groups.contains(group))
+                return null;
+        }
         for (self.hybrid_groups) |group| {
             if (self.supportsHybridGroup(group) and self.peerShare(group) != null)
                 return group;
         }
-        const negotiation = self.phase.wait_server_hello;
         for (self.hybrid_groups) |group| {
             if (self.supportsHybridGroup(group) and negotiation.offered_groups.contains(group))
                 return null;
@@ -2987,6 +3165,10 @@ pub const Server = struct {
             return self.phase.wait_client_hello2.selected_group;
         if (self.phase != .wait_server_hello) return null;
         const negotiation = self.phase.wait_server_hello;
+        for (self.kem_groups) |group| {
+            if (self.supportsKemGroup(group) and negotiation.offered_groups.contains(group))
+                return group;
+        }
         for (self.hybrid_groups) |group| {
             if (self.supportsHybridGroup(group) and negotiation.offered_groups.contains(group))
                 return group;
@@ -3011,7 +3193,9 @@ pub const Server = struct {
         for (capabilities.current.server_groups) |group| {
             if (!offered.contains(group)) continue;
             implemented = true;
-            const configured = if (group.hybridSpec() != null)
+            const configured = if (group.kemParameterSet() != null)
+                mem.findScalar(kex.NamedGroup, self.kem_groups, group) != null
+            else if (group.hybridSpec() != null)
                 mem.findScalar(kex.NamedGroup, self.hybrid_groups, group) != null
             else
                 mem.findScalar(kex.NamedGroup, self.classicalGroups(), group) != null;
@@ -3021,10 +3205,15 @@ pub const Server = struct {
     }
 
     fn supportsClassicalGroup(self: *const Server, group: kex.NamedGroup) bool {
-        if (group.hybridSpec() != null) return false;
+        if (group.hybridSpec() != null or group.kemParameterSet() != null) return false;
         if (!capabilities.supportsGroup(.server, group)) return false;
         if (group != .secp384r1) return true;
         return if (self.keypairs) |*pairs| pairs.p384 != null else false;
+    }
+
+    fn supportsKemGroup(self: *const Server, group: kex.NamedGroup) bool {
+        if (!capabilities.supportsKemGroup(.server, group)) return false;
+        return mem.findScalar(kex.NamedGroup, self.kem_groups, group) != null;
     }
 
     fn supportsHybridGroup(self: *const Server, group: kex.NamedGroup) bool {
@@ -3256,6 +3445,16 @@ pub const Server = struct {
                 group,
                 peer,
                 keypairs,
+                server_share.unusedCapacitySlice(),
+                out,
+            );
+            server_share.resize(@intCast(result.server_share.len));
+            return result.shared_secret;
+        }
+        if (group.kemParameterSet() != null) {
+            const result = try kem_kex.encapsulate(
+                group,
+                peer,
                 server_share.unusedCapacitySlice(),
                 out,
             );
@@ -4386,6 +4585,74 @@ test "core client: RFC 8448 §3 full replay closes the gate" {
     const app = client.applicationSecrets().?;
     try testing.expectEqualSlices(u8, &rfc8448_client_ap_secret, app.client[0..32]);
     try testing.expectEqualSlices(u8, &rfc8448_server_ap_secret, app.server[0..32]);
+}
+
+// draft-ietf-tls-mlkem §4.1-§4.2 — a rejected direct core start cannot replace
+// the live standalone key that belongs to the ClientHello already in flight.
+test "core client: rejected standalone start preserves live key ownership" {
+    if (comptime capabilities.standalone_kem_slot_count < 2) return error.SkipZigTest;
+    var keypairs = try coreTestKeypairs(0x51);
+    defer keypairs.secureZero();
+    var slots: [16]level.Output = undefined;
+    var client: Client = .init(&slots, coreTestPolicy());
+    defer client.deinit();
+    const both_groups = [_]kex.NamedGroup{ .mlkem768, .mlkem1024 };
+    client.kem_groups = &both_groups;
+    var ch_buf: [4096]u8 = undefined;
+    _ = try client.startEncoded(&ch_buf, .zero, keypairs, null, &.{}, &.{});
+    var original_key = client.standalone_kem_keys[0].?.mlkem_key.key;
+    defer crypto.secureZero(u8, mem.asBytes(&original_key));
+
+    const replacement_groups = [_]kex.NamedGroup{.mlkem1024};
+    client.kem_groups = &replacement_groups;
+    try testing.expectError(
+        error.UnexpectedMessage,
+        client.startEncoded(&ch_buf, .zero, keypairs, null, &.{}, &.{}),
+    );
+    try testing.expectEqual(Client.State.wait_server_hello, client.state());
+    try testing.expectEqual(.mlkem768, client.standalone_kem_keys[0].?.group);
+    const current_key = client.standalone_kem_keys[0].?.mlkem_key.key;
+    try testing.expectEqualSlices(u8, mem.asBytes(&original_key), mem.asBytes(&current_key));
+}
+
+// draft-ietf-tls-mlkem §4.1-§4.2 — direct core starts stage standalone keys
+// through encoding failure, then leave a usable core with no hidden key owner.
+test "core client: failed standalone starts release staged keys" {
+    if (comptime !capabilities.supportsKemGroup(.client, .mlkem768)) return error.SkipZigTest;
+    var keypairs = try coreTestKeypairs(0x53);
+    defer keypairs.secureZero();
+    var slots: [16]level.Output = undefined;
+    var client: Client = .init(&slots, coreTestPolicy());
+    defer client.deinit();
+    client.kem_groups = &.{.mlkem768};
+    var short_out: [1]u8 = undefined;
+    try testing.expectError(
+        error.BufferTooShort,
+        client.startEncoded(&short_out, .zero, keypairs, null, &.{}, &.{}),
+    );
+    for (client.standalone_kem_keys) |slot| try testing.expect(slot == null);
+    try testing.expectEqual(Client.State.start, client.state());
+
+    const psk: [32]u8 = @splat(0x42);
+    try testing.expectError(
+        error.BufferTooShort,
+        client.startEncodedWithPsk(
+            &short_out,
+            .zero,
+            keypairs,
+            null,
+            &.{},
+            &psk,
+            "ticket",
+            0,
+        ),
+    );
+    for (client.standalone_kem_keys) |slot| try testing.expect(slot == null);
+    try testing.expectEqual(Client.State.start, client.state());
+
+    var ch_buf: [4096]u8 = undefined;
+    _ = try client.startEncoded(&ch_buf, .zero, keypairs, null, &.{}, &.{});
+    try testing.expect(client.standalone_kem_keys[0] != null);
 }
 
 // The core talking to itself: no engine, both roles, a real certificate and a

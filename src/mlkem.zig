@@ -1,8 +1,9 @@
-//! Backend-supplied pure ML-KEM primitives used by RFC 10024 hybrid groups.
+//! Backend-supplied pure ML-KEM primitives used by RFC 10024 hybrid groups and
+//! draft-ietf-tls-mlkem standalone groups.
 //!
-//! tls owns the hybrid construction: this module only generates ML-KEM keys,
+//! tls owns the TLS constructions: this module only generates ML-KEM keys,
 //! validates encapsulation keys, and encapsulates/decapsulates fixed-size
-//! ciphertexts. Keeping the combiner above the backend seam makes the TLS wire
+//! ciphertexts. Keeping composition above the backend seam makes the TLS wire
 //! construction identical for OpenSSL, AWS-LC, BoringSSL, and native.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -107,6 +108,9 @@ pub fn encapsulate(
     const secret_len = peer.parameter_set.sharedSecretLen();
     if (ciphertext_out.len < ciphertext_len or secret_out.len < secret_len)
         return error.BufferTooShort;
+    // The provider writes into the caller's slice; a late failure can leave
+    // partial secret material there.
+    errdefer std.crypto.secureZero(u8, secret_out[0..secret_len]);
     const result = try kem_impl.kemEncapsulate(
         peer.parameter_set,
         &peer.key,
@@ -127,6 +131,7 @@ pub fn decapsulate(
     const expected_secret_len = key.parameter_set.sharedSecretLen();
     if (ciphertext.len != expected_ciphertext_len) return error.MalformedKeyShare;
     if (secret_out.len < expected_secret_len) return error.BufferTooShort;
+    errdefer std.crypto.secureZero(u8, secret_out[0..expected_secret_len]);
     const secret = try kem_impl.kemDecapsulate(
         key.parameter_set,
         key.key,

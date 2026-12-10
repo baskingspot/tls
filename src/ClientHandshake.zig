@@ -534,10 +534,11 @@ pub const Storage = buffer.Array(u8, recommended_handshake_storage);
 pub const KeyPairs = handshake_key_pairs.KeyPairs;
 pub const HybridPolicyError = capabilities.HybridPolicyError;
 pub const HybridPolicy = capabilities.HybridPolicy;
+pub const KemPolicyError = capabilities.KemPolicyError;
 
 // ast-grep-ignore: public-struct-field-default -- options bag: call sites override one knob
 pub const Config = struct {
-    pub const ValidationError = HybridPolicyError ||
+    pub const ValidationError = HybridPolicyError || KemPolicyError ||
         error{
             MissingP384KeyPair,
             RecordSizeLimitTooSmall,
@@ -565,6 +566,9 @@ pub const Config = struct {
     /// RFC 10024 hybrid key exchange. `.recommended` advertises and shares
     /// X25519MLKEM768, or `.empty` for a classical first flight.
     hybrid: HybridPolicy = .recommended,
+    /// draft-ietf-tls-mlkem §4 standalone groups, in offer order. Empty by
+    /// default; each listed group is shared unless `key_share_groups` omits it.
+    kem_groups: []const NamedGroup = &.{},
     /// Cipher suites offered in ClientHello, in order. Null offers the build's
     /// capability table; an override must be non-empty and name only suites
     /// this build implements.
@@ -601,6 +605,7 @@ pub const Config = struct {
         }
         if (mem.findScalar(NamedGroup, self.hybrid.supported_groups, group) != null)
             return true;
+        if (mem.findScalar(NamedGroup, self.kem_groups, group) != null) return true;
         return switch (group) {
             .x25519 => capabilities.supportsGroup(.client, .x25519),
             .secp256r1 => true,
@@ -615,6 +620,7 @@ pub const Config = struct {
             if (limit > frame.max_plaintext_len + 1) return error.RecordSizeLimitTooLarge;
         }
         try validateHybridPolicy(self.hybrid, &self.keypairs);
+        try capabilities.validateKemGroups(.client, self.kem_groups);
         if (self.cipher_suites) |suites| {
             if (suites.len == 0) return error.EmptyCipherSuites;
             for (suites) |suite| {
@@ -633,6 +639,12 @@ pub const Config = struct {
                     .secp256r1 => {},
                     .secp384r1 => if (self.keypairs.p384 == null)
                         return error.MissingP384KeyPair,
+                    .mlkem768, .mlkem1024 => {
+                        if (!capabilities.supportsKemGroup(.client, group))
+                            return error.KemGroupUnavailable;
+                        if (mem.findScalar(NamedGroup, self.kem_groups, group) == null)
+                            return error.InvalidKemPolicy;
+                    },
                     .x25519_mlkem768, .secp256r1_mlkem768, .secp384r1_mlkem1024 => {
                         if (!capabilities.supportsGroup(.client, group))
                             return error.HybridGroupUnavailable;
@@ -655,6 +667,12 @@ pub const Config = struct {
                     .secp256r1 => {},
                     .secp384r1 => if (self.keypairs.p384 == null)
                         return error.MissingP384KeyPair,
+                    .mlkem768, .mlkem1024 => {
+                        if (!capabilities.supportsKemGroup(.client, group))
+                            return error.KemGroupUnavailable;
+                        if (mem.findScalar(NamedGroup, self.kem_groups, group) == null)
+                            return error.InvalidKemPolicy;
+                    },
                     .x25519_mlkem768, .secp256r1_mlkem768, .secp384r1_mlkem1024 => {
                         if (!capabilities.supportsGroup(.client, group))
                             return error.HybridGroupUnavailable;
@@ -749,6 +767,7 @@ pub fn init(config: Config) ClientHandshake {
     core.alpn = config.alpn_protocols;
     core.record_size_limit = config.record_size_limit;
     core.hybrid = config.hybrid;
+    core.kem_groups = config.kem_groups;
     if (config.cipher_suites) |suites| core.cipher_suites = suites;
     core.advertised_groups = config.advertised_groups;
     core.key_share_groups = config.key_share_groups;
@@ -877,9 +896,9 @@ pub fn cipherSuite(self: *const ClientHandshake) CipherSuite {
 }
 
 /// The key-exchange group the handshake settled on, or null before the
-/// ServerHello is accepted. Compare against `capabilities.hybrid_groups` to
-/// refuse a classical connection: a server may select X25519 even when this
-/// client offered a hybrid group.
+/// ServerHello is accepted. Compare against `capabilities.hybrid_groups` and
+/// `capabilities.kem_groups` to refuse a classical connection: a server may
+/// select X25519 even when this client offered post-quantum groups.
 pub fn negotiatedGroup(self: *const ClientHandshake) ?NamedGroup {
     return self.core.negotiatedGroup();
 }
@@ -920,6 +939,7 @@ pub fn start(self: *ClientHandshake, out: []u8) StartError![]const u8 {
     errdefer {
         staged.core.queue = .init(&.{});
         if (staged.core.kem_key) |*key| key.deinit();
+        staged.core.deinitStandaloneKemKeys();
     }
     const msg = try staged.core.startEncoded(
         out[frame.header_len..],
@@ -950,6 +970,7 @@ pub fn startWithPsk(
         staged.core.queue = .init(&.{});
         if (staged.early_tx) |*early| early.deinit();
         if (staged.core.kem_key) |*key| key.deinit();
+        staged.core.deinitStandaloneKemKeys();
     }
     const msg = switch (offer) {
         .resumption => |resumption| try staged.startResumption(out, resumption),

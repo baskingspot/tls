@@ -211,7 +211,9 @@ pub fn classify(err: HandshakeError) Class {
         error.InvalidCertificate,
         error.InvalidHybridPolicy,
         error.InvalidClassicalPolicy,
+        error.InvalidKemPolicy,
         error.ClassicalGroupUnavailable,
+        error.KemGroupUnavailable,
         error.InvalidServerName,
         error.MissingP384KeyPair,
         error.MissingKeyPairs,
@@ -299,7 +301,9 @@ test "classify: remaining buckets" {
     try testing.expectEqual(Class.options, classify(error.InvalidBinderLength));
     try testing.expectEqual(Class.options, classify(error.InvalidHybridPolicy));
     try testing.expectEqual(Class.options, classify(error.InvalidClassicalPolicy));
+    try testing.expectEqual(Class.options, classify(error.InvalidKemPolicy));
     try testing.expectEqual(Class.options, classify(error.ClassicalGroupUnavailable));
+    try testing.expectEqual(Class.options, classify(error.KemGroupUnavailable));
     try testing.expectEqual(Class.options, classify(error.InvalidServerName));
     try testing.expectEqual(Class.options, classify(error.HybridGroupUnavailable));
     try testing.expectEqual(Class.options, classify(error.ClassicalKeyExchangeRejected));

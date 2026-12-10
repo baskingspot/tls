@@ -5,6 +5,113 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+## 2026-12-10 standalone ML-KEM groups (#258)
+
+Scope: standalone `mlkem768` and `mlkem1024` key exchange, opt-in client and
+server policy, selection ahead of hybrids, HRR, and foreign-peer interop. Base
+revision `23d0c80`, feature tree dirty and uncommitted. Host: Linux aarch64,
+Zig 0.17.1, OpenSSL 3.5.9. No commit is claimed. General conformance ran under
+`just ci`; neither TLS-Anvil nor tlsfuzzer exercised standalone ML-KEM groups.
+
+Final local gates:
+
+- `just ci`: finished with exit 0 after a complete rerun. Its OpenSSL root had
+  1172 passed, 9 skipped. Native debug, safe, fast, and baseline roots each had
+  1031 passed, 32 skipped, plus 10 core-root passes and 26 passed, 1 skipped in
+  the native socket-interop root. Approved-only OpenSSL and AWS-LC each had
+  1087 passed, 94 skipped.
+- `just check-backend-aws-lc` finished its complete recipe inside `just ci`:
+  1171 passed, 10 skipped, benchmark build 8/8, example build 6/6, conformance
+  build 11/11, and 23 pytest passes. `check-backends` then ran the smaller
+  AWS-LC Zig test step with the same 1171/10 result.
+- `just check-backend-boringssl` finished its complete recipe after `just ci`:
+  1165 passed, 16 skipped, benchmark build 8/8, example build 6/6, conformance
+  build 11/11, and 23 pytest passes. `check-backends` had already run the
+  smaller BoringSSL Zig test step with the same 1165/16 result.
+- `just integrations/tls-nonblocking/ci`: 5 and 68 tests passed.
+  `just integrations/tls-std/ci`: 1, 2, 6, 7, and 49 tests passed, including
+  the footprint assertion. `just integrations/tls-ktls/ci`: 5 passed and 11
+  skipped on this host. All three recipes' formatting, lint, and build steps
+  completed.
+- Memcheck completed with zero errors in both the test and benchmark lanes;
+  evidence was retained under `zig-out/memory.IDm5pv`.
+- General `just conformance/ci`: the auto/OpenSSL backend run reported 140
+  passed, 1 skipped, 1 unsupported; the native run reported 138 passed, 4
+  unsupported. The Anvil report/adapter/server/client pytest slices passed 45,
+  15, 11, and 11 tests respectively. These runs did not offer standalone
+  ML-KEM.
+- `just lint`: green, including the no-tls-owned-allocation scan.
+
+Review follow-up changed the client slot count to track implemented groups,
+made direct-core standalone key ownership transactional, ordered standalone
+shares by `kem_groups`, counted every framed ClientHello2 share entry, removed
+the raw root export, and made the Anvil wrapper reject standalone group names.
+The first full `just ci` attempt stopped at `check-approved-builds` because an
+approved-only zero-slot array was still indexed; comptime guards fixed it and
+the complete rerun above passed.
+
+Measured native `tls-std` footprints are Client 153,712 bytes against the
+153,760 ceiling, Server 83,840 against 83,904, and Server plus Scratch 137,952
+against 138,016. Native has one standalone slot because it implements only
+ML-KEM-768. The two server ceilings deliberately retain 64 bytes of headroom.
+
+The OpenSSL `s_server` and `s_client` standalone-group tests ran rather than
+skipped on all three libcrypto lanes. The local `openssl list -tls-groups`
+query reported MLKEM768 and MLKEM1024. Native completed only ML-KEM-768 in
+memory; ML-KEM-1024 correctly remained unavailable there.
+
+Approved-only rows deliberately exclude standalone ML-KEM for now. The pinned
+`crypto` backend's `supportsParameterSet` returns false for both parameter sets
+in approved-only builds. That predicate encodes the RFC 10024 composition
+verdict, not the FIPS 203 primitive verdict. The tls consistency assertion
+requires every advertised standalone row to imply `supportsParameterSet`; it
+was not weakened, and tls does not special-case the predicate.
+
+Mutation checks, each restored before the final green runs:
+
+- `mlkem1024` changed from `0x0202` to `0x0203`: `NamedGroup wire identifiers`
+  failed with expected 514, found 515.
+- ML-KEM-768 server share length changed from 1088 to 1087:
+  `standalone ML-KEM group sizes` failed with expected 1088, found 1087.
+- Standalone encapsulation returned a 31-byte secret: the round-trip test
+  failed with expected 32, found 31.
+- Both standalone and primitive ciphertext-length checks removed: the new
+  wrong-length test got `LibcryptoFailed` instead of `MalformedKeyShare`.
+- Non-KEM groups returned `KemGroupUnavailable` instead of `InvalidKemPolicy`:
+  both policy tests failed on the expected error.
+- Duplicate rejection disabled: both policy tests got success instead of
+  `InvalidKemPolicy`.
+- Backend support ignored: the capability test got true instead of false, and
+  `ServerConfig.validate` got success instead of `KemGroupUnavailable`.
+- A standalone group was inserted into the approved row while the consistency
+  assertion was temporarily bypassed only for this mutation: the approved-row
+  test failed on the unexpected group. Assertion and row were both restored.
+- The second standalone ClientHello share was omitted: the wire round-trip
+  failed with expected 2 shares, found 1.
+- Standalone selection was skipped: both in-memory group tests selected
+  `x25519_mlkem768` instead of the standalone group, the HRR test did not
+  receive HRR, and the OpenSSL-driven server interop test failed.
+- Standalone retry-share recognition was disabled: the ML-KEM-1024 HRR test
+  failed with `IllegalParameter` when the server received ClientHello2.
+- Empty defaults were bypassed: the default-policy test negotiated `mlkem768`
+  and failed its expected `x25519_mlkem768` assertion.
+- Standalone interop configuration was reversed: the OpenSSL-driven client
+  test received a peer alert and the server test saw `OpenSslClientFailed`.
+- Registry-sized client slots were restored temporarily: the capability test
+  failed with expected 1, found 2, and the native `tls-std` footprint test
+  failed at the 153,760-byte client ceiling.
+- Standalone keys were published before the start phase check: the rejected
+  direct-core start failed with expected `mlkem768`, found `mlkem1024`.
+- Standalone keys were assigned before encoding: the failed-start cleanup test
+  found a non-null slot instead of the required empty slots.
+- Standalone shares were emitted in caller array order rather than advertised
+  order: the opposed-order encoder test failed with expected `mlkem768`, found
+  `mlkem1024`.
+- Framed-entry counting was removed: the unknown-entry parser test failed with
+  expected 2, found 0. Recognized-only retry counting was restored temporarily:
+  the ClientHello2 unknown-extra-entry test got success instead of
+  `IllegalParameter`.
+
 ## 2026-12-07 ML-DSA coverage and client auth (#245, #250)
 
 Scope: the evidence behind the ML-DSA readiness row and the coverage work in

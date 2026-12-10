@@ -324,7 +324,8 @@ EVP/provider paths as no-allocation.
 
 The Sans-I/O boundary is preserved. The backend supplies provider-sensitive
 primitive operations: AEAD, classical key exchange, pure ML-KEM for ztls-owned
-RFC 10024 hybrid KEX, RSA-PSS signing, and ML-DSA verification and signing
+RFC 10024 hybrid KEX and draft-ietf-tls-mlkem standalone KEX, RSA-PSS signing,
+and ML-DSA verification and signing
 (#245). ECDSA
 signing and classical signature verification are in-tree (#183). Hashing/HMAC/HKDF may stay
 on Zig stdlib unless measurement or provider-policy requirements justify a

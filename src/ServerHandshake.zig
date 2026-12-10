@@ -126,7 +126,8 @@ pub const ClassicalPolicyError = error{
 /// Listener-wide policy borrowed by each connection.
 // ast-grep-ignore: public-struct-field-default -- options bag: call sites override one knob
 pub const ServerConfig = struct {
-    pub const ValidationError = capabilities.HybridPolicyError || ClassicalPolicyError ||
+    pub const ValidationError = capabilities.HybridPolicyError ||
+        capabilities.KemPolicyError || ClassicalPolicyError ||
         error{ NoKeyExchangeGroups, InvalidRecordSizeLimit } || CredentialError;
 
     supported_suites: []const CipherSuite = default_supported_suites,
@@ -137,6 +138,10 @@ pub const ServerConfig = struct {
     insecure_no_client_chain_anchor: bool = false,
     client_auth_now_sec: i64 = 0,
     psk_lookup: ?PskLookup = null,
+    /// draft-ietf-tls-mlkem §4 standalone groups accepted before every hybrid.
+    /// Empty by default so enabling a new PQ family is always an explicit
+    /// listener policy choice. Each group must be supported by the build.
+    kem_groups: []const NamedGroup = &.{},
     /// RFC 10024 hybrid groups accepted, in server preference order.
     /// Defaults to both ML-KEM-768 hybrids, which need no extra keypair;
     /// `secp384r1_mlkem1024` requires a P-384 keypair and stays opt-in.
@@ -145,18 +150,18 @@ pub const ServerConfig = struct {
     /// hybrid group, the server analogue of `HybridPolicy.classical_fallback = .reject`.
     hybrid_groups: []const NamedGroup = capabilities.recommended_server_groups,
     /// Classical groups accepted, in server preference order, after
-    /// `hybrid_groups`. Null accepts the build default (X25519, P-256, and
+    /// `kem_groups` and `hybrid_groups`. Null accepts the build default (X25519, P-256, and
     /// P-384), filtered by the build and available key material. An explicit
     /// list replaces the whole set and is never padded with defaults. `&.{}`
     /// refuses classical key exchange, but a handshake still needs a group from
-    /// one of the two lists. A group absent from both is never selected or requested.
+    /// one of the three lists. A group absent from all is never selected or requested.
     classical_groups: ?[]const NamedGroup = null,
     early_data_skip_limit: u32 = default_early_data_skip_limit,
     /// RFC 8449 §4 — the TLSInnerPlaintext limit advertised to offering clients.
     record_size_limit: ?u16 = null,
 
     pub fn validate(self: *const ServerConfig, keypairs: *const KeyPairs) ValidationError!void {
-        if (self.hybrid_groups.len == 0) {
+        if (self.kem_groups.len == 0 and self.hybrid_groups.len == 0) {
             if (self.classical_groups) |groups| {
                 if (groups.len == 0) return error.NoKeyExchangeGroups;
             }
@@ -165,6 +170,7 @@ pub const ServerConfig = struct {
             if (limit < 64) return error.InvalidRecordSizeLimit;
             if (limit > frame.max_plaintext_len + 1) return error.InvalidRecordSizeLimit;
         }
+        try capabilities.validateKemGroups(.server, self.kem_groups);
         try validateHybridPolicy(self.hybrid_groups, keypairs);
         if (self.classical_groups) |groups| try validateClassicalPolicy(groups, keypairs);
         try self.credentials.validate();
@@ -244,6 +250,7 @@ pub fn init(server_config: ServerConfig, config: Config) ServerHandshake {
     var core: Core = .init(&.{});
     core.keypairs = config.keypairs;
     core.alpn = server_config.alpn_protocols;
+    core.kem_groups = server_config.kem_groups;
     core.hybrid_groups = server_config.hybrid_groups;
     core.classical_groups = server_config.classical_groups;
     core.early_data_skip_limit = server_config.early_data_skip_limit;
@@ -674,6 +681,7 @@ fn processClientHelloMessage(
     assert(self.state() == .wait_ch);
     if (out.len < frame.header_len) return error.BufferTooShort;
     const parsed = try client_hello.parse(msg, .{});
+    try capabilities.validateKemGroups(.server, self.core.kem_groups);
     try validateHybridPolicy(self.core.hybrid_groups, &self.core.keypairs.?);
     if (self.core.classical_groups) |groups|
         try validateClassicalPolicy(groups, &self.core.keypairs.?);
