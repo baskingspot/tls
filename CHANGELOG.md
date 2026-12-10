@@ -5,6 +5,8 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-10
+
 ### Added
 
 - `ClientHandshake.Config.kem_groups`, `client_hello.EncodeParams.kem_groups`,
@@ -15,6 +17,10 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `kex.NamedGroup` gained `mlkem768` and `mlkem1024`. A
+  consumer that enumerates the group set, or whose switch over it treats an
+  unhandled member as an error, stops compiling until it adds both. The
+  existing members are unchanged (#258).
 - Approved-only builds now advertise ML-KEM-768 and ML-KEM-1024. The
   `crypto` dependency's parameter-set predicate reports the primitive
   rather than the RFC 10024 composition, and FIPS 203 approves ML-KEM, so
