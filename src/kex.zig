@@ -28,6 +28,11 @@ pub const HybridSpec = struct {
     component_order: ComponentOrder,
 };
 
+/// Adding a member is source-breaking for a consumer whose switch ends in
+/// `_ => unreachable`: Zig treats that prong as an exhaustiveness assertion,
+/// so a new tag fails the consumer's build with "switch must handle all
+/// possibilities". A `_ =>` prong that returns a real value does not break.
+///
 /// Non-exhaustive so unknown peer groups parse without UB and are rejected by
 /// negotiation rather than crashing.
 pub const NamedGroup = enum(u16) {
