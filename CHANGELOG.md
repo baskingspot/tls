@@ -5,6 +5,13 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `ServerHandshake.peerOfferedGroup`: report whether the last ClientHello that
+  parsed advertised a group, so a server can name the groups a peer offered
+  after `error.KeyExchangePolicyRejected` rolled the handshake back to
+  `wait_ch`. A later ClientHello replaces the retained offer (#261).
+
 ## [0.8.0] - 2026-12-10
 
 ### Added
