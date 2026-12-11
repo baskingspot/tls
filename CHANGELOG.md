@@ -26,6 +26,11 @@ All notable changes to tls are recorded here. The format follows
   reads the clock, and the old hard-coded zero made every certificate issued
   after 1970 "not yet valid". The leaf purpose checks are unchanged: "insecure"
   means no chain anchor, not no policy (#256).
+- TLS-Anvil harness: the Zig client harness no longer clears the client leaf
+  policy under `TLS_INSECURE_NO_CHAIN_ANCHOR`, so it grades under
+  `.server_auth` like the C harness. TLS-Anvil's leaves carry no EKU or
+  KeyUsage, so the cleared checks were no-ops and the report counts do not
+  move (#263).
 
 ## [0.8.0] - 2026-12-10
 

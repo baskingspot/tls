@@ -30,8 +30,11 @@ every client case that asserts a specific alert fails. The initializer gained
 1970 "not yet valid", a defect the in-memory C ABI test could not see (its
 fixture is valid at epoch zero). The leaf purpose policy stays on: a review A/B
 through the published header showed that clearing it let the C client accept a
-clientAuth-only leaf served by a TLS server, which the Zig harness only escapes
-because its own runner clears the policy for the Anvil run.
+clientAuth-only leaf served by a TLS server. The Zig harness briefly escaped
+that by clearing the policy for its own Anvil run; #263 removed the override
+once a review measured that every leaf Anvil serves is X.509v3 with no EKU and
+no KeyUsage, so the cleared checks were no-ops and both lanes now grade under
+`.server_auth` with identical counts.
 `libbaskingspot_tls.a` is now produced before the dependency-consumer early
 return in `build.zig`, so a consumer reaches it with `Dependency.artifact`.
 
