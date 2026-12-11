@@ -141,3 +141,122 @@ jobs:
           path: conformance/zig-out/anvil/client/ci-${{ github.run_id }}/results/
           if-no-files-found: warn
           retention-days: 14
+
+  # #256 grades the C ABI with the same parent report as the Zig harness. The
+  # client sees only include/baskingspot_tls.h and libbaskingspot_tls.a, so a
+  # layout or callconv(.c) mistake that the Zig path cannot observe shows up as
+  # an unexpected result here. Same suite, skip list, and strict adapter; the
+  # report is the gate, not the build exit code.
+  anvil-client-c:
+    permissions:
+      contents: read
+    name: anvil-client-c (${{ matrix.crypto_backend }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        crypto_backend: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', github.event.inputs.crypto_backend) || '["openssl","aws-lc","boringssl"]') }}
+    env:
+      CRYPTO_BACKEND: ${{ matrix.crypto_backend }}
+      RUN_DIR: zig-out/anvil/client-c/ci-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.35.3/install
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: baskingspot
+          extraPullNames: mattrobenolt
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: true
+
+      - name: Build the C ABI client and TLS-Anvil tools
+        run: |
+          nix develop --command bash -lc '
+            set -euo pipefail
+            case "$CRYPTO_BACKEND" in
+              openssl) export PKG_CONFIG_PATH="$TLS_OPENSSL_PKG_CONFIG_PATH" ;;
+              aws-lc) export PKG_CONFIG_PATH="$TLS_AWS_LC_PKG_CONFIG_PATH" ;;
+              boringssl) export PKG_CONFIG_PATH="$TLS_BORINGSSL_PKG_CONFIG_PATH" ;;
+              *) echo "unsupported backend: $CRYPTO_BACKEND" >&2; exit 2 ;;
+            esac
+            scripts/assert-libcrypto-family.sh "$CRYPTO_BACKEND"
+            cd conformance
+            zig build -Dcrypto="$CRYPTO_BACKEND"
+            test -x zig-out/bin/anvil_client_c
+            test -f zig-out/tools/TLS-Anvil.jar
+            test -d zig-out/tools/lib
+          '
+
+      - name: Run CI-gated conformance helper tests
+        run: |
+          nix develop --command bash -lc '
+            set -euo pipefail
+            case "$CRYPTO_BACKEND" in
+              openssl) export PKG_CONFIG_PATH="$TLS_OPENSSL_PKG_CONFIG_PATH" ;;
+              aws-lc) export PKG_CONFIG_PATH="$TLS_AWS_LC_PKG_CONFIG_PATH" ;;
+              boringssl) export PKG_CONFIG_PATH="$TLS_BORINGSSL_PKG_CONFIG_PATH" ;;
+              *) echo "unsupported backend: $CRYPTO_BACKEND" >&2; exit 2 ;;
+            esac
+            just conformance/ci
+          '
+
+      - name: Run TLS-Anvil client suite through the C ABI
+        timeout-minutes: 100
+        run: |
+          nix develop --command bash -lc '
+            set -euo pipefail
+            case "$CRYPTO_BACKEND" in
+              openssl) export PKG_CONFIG_PATH="$TLS_OPENSSL_PKG_CONFIG_PATH" ;;
+              aws-lc) export PKG_CONFIG_PATH="$TLS_AWS_LC_PKG_CONFIG_PATH" ;;
+              boringssl) export PKG_CONFIG_PATH="$TLS_BORINGSSL_PKG_CONFIG_PATH" ;;
+              *) echo "unsupported backend: $CRYPTO_BACKEND" >&2; exit 2 ;;
+            esac
+            cd conformance
+            just anvil-ci-client-c "$RUN_DIR" 5400
+          '
+
+      - name: Strict-normalize TLS-Anvil run
+        run: |
+          nix develop --command bash -lc '
+            set -euo pipefail
+            cd conformance
+            set +e
+            just anvil-report-dir "$RUN_DIR"
+            status=$?
+            set -e
+            if [ -f "$RUN_DIR/summary.txt" ]; then
+              echo "----- summary.txt -----"
+              cat "$RUN_DIR/summary.txt"
+            fi
+            exit "$status"
+          '
+
+      - name: Upload TLS-Anvil summary and provenance
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tls-anvil-client-c-${{ env.CRYPTO_BACKEND }}-summary
+          path: |
+            conformance/zig-out/anvil/client-c/ci-${{ github.run_id }}/run_metadata.json
+            conformance/zig-out/anvil/client-c/ci-${{ github.run_id }}/report.json
+            conformance/zig-out/anvil/client-c/ci-${{ github.run_id }}/report.zip
+            conformance/zig-out/anvil/client-c/ci-${{ github.run_id }}/report.normalized.json
+            conformance/zig-out/anvil/client-c/ci-${{ github.run_id }}/summary.json
+            conformance/zig-out/anvil/client-c/ci-${{ github.run_id }}/summary.txt
+            conformance/zig-out/anvil/client-c/ci-${{ github.run_id }}/logs/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload TLS-Anvil per-test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tls-anvil-client-c-${{ env.CRYPTO_BACKEND }}-results
+          path: conformance/zig-out/anvil/client-c/ci-${{ github.run_id }}/results/
+          if-no-files-found: warn
+          retention-days: 14

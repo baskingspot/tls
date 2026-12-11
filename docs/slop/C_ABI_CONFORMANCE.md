@@ -11,6 +11,30 @@ extends to drive that boundary end-to-end through TLS-Anvil, what the
 before-close acceptance gate looks like, and what a C harness deliberately
 does not cover.
 
+## Status (2026-12-11, #256)
+
+The C harness exists: `conformance/src/anvil_client_c.c`, compiled against
+`include/baskingspot_tls.h` and linked to the published `libbaskingspot_tls.a`,
+run by `just anvil-ci-client-c`, and graded by the `anvil-client-c` job in
+`.github/workflows/tls-anvil-client.yml` with the strict parent report. The
+symbol prefix in the rest of this note is historical; the ABI is
+`baskingspot_tls_*` now.
+
+Three gaps had to close before the harness could run, and each one is the
+class of thing this plan predicts. The alert path the plan calls for is
+`baskingspot_tls_client_send_alert`, and the description a failed call wants
+arrives in `baskingspot_tls_event.reply_alert`, mapped from the engine's own
+error table rather than re-derived from the coarse result enum; without both,
+every client case that asserts a specific alert fails. The initializer gained
+`now_sec`, because the hard-coded zero made every certificate issued after
+1970 "not yet valid", a defect the in-memory C ABI test could not see (its
+fixture is valid at epoch zero). The leaf purpose policy stays on: a review A/B
+through the published header showed that clearing it let the C client accept a
+clientAuth-only leaf served by a TLS server, which the Zig harness only escapes
+because its own runner clears the policy for the Anvil run.
+`libbaskingspot_tls.a` is now produced before the dependency-consumer early
+return in `build.zig`, so a consumer reaches it with `Dependency.artifact`.
+
 ## Why the C ABI needs a C harness for conformance
 
 The current `conformance/src/anvil_client.zig` and `tlsfuzzer_server.zig`

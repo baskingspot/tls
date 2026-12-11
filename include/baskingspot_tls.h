@@ -51,6 +51,7 @@ typedef enum {
     BASKINGSPOT_TLS_ERR_IDENTITY_ELEMENT = 7,
     BASKINGSPOT_TLS_ERR_INVALID_STATE = 8,
     BASKINGSPOT_TLS_ERR_INTERNAL = 9,
+    BASKINGSPOT_TLS_ERR_UNKNOWN_ALERT = 10,
 } baskingspot_tls_result;
 
 /* ── Event types ─────────────────────────────────────────────── */
@@ -62,10 +63,50 @@ typedef enum {
     BASKINGSPOT_TLS_EVENT_CLOSED = 3,
 } baskingspot_tls_event_type;
 
+/* ── Alerts ──────────────────────────────────────────────────── */
+
+/* RFC 8446 §6: the alert descriptions this engine can name, with their
+ * wire values. BASKINGSPOT_TLS_ALERT_NONE is the C ABI's own "send nothing"
+ * value, not a description. */
+typedef enum {
+    BASKINGSPOT_TLS_ALERT_NONE = -1,
+    BASKINGSPOT_TLS_ALERT_CLOSE_NOTIFY = 0,
+    BASKINGSPOT_TLS_ALERT_UNEXPECTED_MESSAGE = 10,
+    BASKINGSPOT_TLS_ALERT_BAD_RECORD_MAC = 20,
+    BASKINGSPOT_TLS_ALERT_RECORD_OVERFLOW = 22,
+    BASKINGSPOT_TLS_ALERT_HANDSHAKE_FAILURE = 40,
+    BASKINGSPOT_TLS_ALERT_BAD_CERTIFICATE = 42,
+    BASKINGSPOT_TLS_ALERT_UNSUPPORTED_CERTIFICATE = 43,
+    BASKINGSPOT_TLS_ALERT_CERTIFICATE_REVOKED = 44,
+    BASKINGSPOT_TLS_ALERT_CERTIFICATE_EXPIRED = 45,
+    BASKINGSPOT_TLS_ALERT_CERTIFICATE_UNKNOWN = 46,
+    BASKINGSPOT_TLS_ALERT_ILLEGAL_PARAMETER = 47,
+    BASKINGSPOT_TLS_ALERT_UNKNOWN_CA = 48,
+    BASKINGSPOT_TLS_ALERT_ACCESS_DENIED = 49,
+    BASKINGSPOT_TLS_ALERT_DECODE_ERROR = 50,
+    BASKINGSPOT_TLS_ALERT_DECRYPT_ERROR = 51,
+    BASKINGSPOT_TLS_ALERT_PROTOCOL_VERSION = 70,
+    BASKINGSPOT_TLS_ALERT_INSUFFICIENT_SECURITY = 71,
+    BASKINGSPOT_TLS_ALERT_INTERNAL_ERROR = 80,
+    BASKINGSPOT_TLS_ALERT_INAPPROPRIATE_FALLBACK = 86,
+    BASKINGSPOT_TLS_ALERT_USER_CANCELED = 90,
+    BASKINGSPOT_TLS_ALERT_MISSING_EXTENSION = 109,
+    BASKINGSPOT_TLS_ALERT_UNSUPPORTED_EXTENSION = 110,
+    BASKINGSPOT_TLS_ALERT_UNRECOGNIZED_NAME = 112,
+    BASKINGSPOT_TLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE = 113,
+    BASKINGSPOT_TLS_ALERT_UNKNOWN_PSK_IDENTITY = 115,
+    BASKINGSPOT_TLS_ALERT_CERTIFICATE_REQUIRED = 116,
+    BASKINGSPOT_TLS_ALERT_NO_APPLICATION_PROTOCOL = 120,
+} baskingspot_tls_alert;
+
 typedef struct {
     baskingspot_tls_event_type type;
     const uint8_t *data;
     size_t data_len;
+    /* Set when the call failed: the alert to send before closing
+     * (RFC 8446 §6.2), or BASKINGSPOT_TLS_ALERT_NONE when the peer's own
+     * alert forbids a reply. */
+    baskingspot_tls_alert reply_alert;
 } baskingspot_tls_event;
 
 /* ── Version ─────────────────────────────────────────────────── */
@@ -98,18 +139,27 @@ size_t baskingspot_tls_client_align(void);
  *                 string as soon as this function returns. Names longer than
  *                 253 bytes are rejected with BASKINGSPOT_TLS_ERR_HANDSHAKE_FAILURE.
  *   random      — 32-byte ClientHello random (non-NULL, must not be all-zero)
+ *   now_sec     — current time in seconds since the Unix epoch, used for
+ *                 certificate validity checks. Pass time(NULL); the engine
+ *                 never reads the clock itself. A zero value makes every
+ *                 certificate issued after 1970 "not yet valid".
  *
- * WARNING: this entry point does not authenticate the server. It explicitly
- * opts into insecure_no_chain_anchor and accepts a certificate without chain
- * validation. A verifying baskingspot_tls_client_init will arrive with #30 trust-anchor
- * plumbing. Do not use this entry point in production.
+ * WARNING: this entry point does not authenticate the server. It opts into
+ * insecure_no_chain_anchor and accepts a certificate without validating the
+ * chain to a trust root. The leaf's X.509v3, KeyUsage, EKU, and TLS 1.3
+ * signature-algorithm checks still run, as do certificate validity and the
+ * CertificateVerify signature: a clientAuth-only leaf served by a TLS server
+ * is rejected with BASKINGSPOT_TLS_ERR_HANDSHAKE_FAILURE. A verifying
+ * baskingspot_tls_client_init will arrive with #30 trust-anchor plumbing. Do
+ * not use this entry point in production.
  */
 baskingspot_tls_result baskingspot_tls_client_init_insecure(
     void *client,
     const uint8_t x25519_pub[32],
     const uint8_t x25519_sec[32],
     const char *host_name,
-    const uint8_t random[32]
+    const uint8_t random[32],
+    int64_t now_sec
 );
 
 /* Secure-zero and tear down the client. Must be called exactly once.
@@ -177,6 +227,23 @@ baskingspot_tls_result baskingspot_tls_client_send_application_data(
     void *client,
     const uint8_t *plaintext,
     size_t plaintext_len,
+    uint8_t *out,
+    size_t out_len,
+    size_t *out_written
+);
+
+/* Encode an alert into a wire-ready record, plaintext before the handshake
+ * keys exist and encrypted after. On success, *out_written is the number of
+ * bytes written; call complete_write after sending.
+ *
+ * Use the description a failed handle_record reported in
+ * baskingspot_tls_event.reply_alert (RFC 8446 §6.2), and
+ * BASKINGSPOT_TLS_ALERT_CLOSE_NOTIFY to answer the peer's close_notify
+ * (RFC 8446 §6.1). BASKINGSPOT_TLS_ALERT_NONE, or a value this engine
+ * does not name, returns BASKINGSPOT_TLS_ERR_UNKNOWN_ALERT. */
+baskingspot_tls_result baskingspot_tls_client_send_alert(
+    void *client,
+    baskingspot_tls_alert description,
     uint8_t *out,
     size_t out_len,
     size_t *out_written

@@ -16,11 +16,16 @@ pub fn build(b: *std.Build) void {
         "Narrow an explicit or auto-detected libcrypto backend to its approved-algorithm policy",
     ) orelse false;
 
+    // The C ABI client (#256) links the published libbaskingspot_tls.a, so the
+    // dependency builds it. -Dcapi refuses the native backend by contract, so
+    // it is requested only where a libcrypto family is in play.
+    const capi = crypto_backend != .native;
     const tls_dep = b.dependency("tls", .{
         .target = target,
         .optimize = optimize,
         .crypto = crypto_backend,
         .@"crypto-approved-only" = crypto_approved_only,
+        .capi = capi,
     });
     const tls_mod = tls_dep.module("tls");
 
@@ -90,6 +95,43 @@ pub fn build(b: *std.Build) void {
             .root_module = exe_mod,
         });
         b.installArtifact(exe);
+    }
+
+    // The C ABI client (#256): a TLS-Anvil trigger that sees only
+    // include/baskingspot_tls.h and libbaskingspot_tls.a. The Zig harnesses
+    // above import the engine's module directly, so they cannot observe an
+    // extern struct, callconv(.c), or flattened-event mistake.
+    if (capi) {
+        const tls_build = b.lazyImport(@This(), "tls") orelse
+            @panic("tls must be a lazy-importable dependency");
+        const libs = switch (crypto_backend) {
+            .auto => tls_build.cryptoLibs(b),
+            .openssl => tls_build.cryptoLibsFor(b, .openssl),
+            .@"aws-lc" => tls_build.cryptoLibsFor(b, .@"aws-lc"),
+            .boringssl => tls_build.cryptoLibsFor(b, .boringssl),
+            .native => unreachable,
+        };
+        const c_client_mod = b.createModule(.{
+            .root_source_file = null,
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        c_client_mod.addCSourceFile(.{
+            .file = b.path("src/anvil_client_c.c"),
+            .flags = &.{},
+        });
+        c_client_mod.addIncludePath(tls_dep.path("include"));
+        c_client_mod.linkLibrary(tls_dep.artifact("baskingspot_tls"));
+        // The consumer names the same libcrypto the library was built against;
+        // pkg-config supplies both the include path and the -L.
+        c_client_mod.linkSystemLibrary(libs.crypto, .{});
+        c_client_mod.linkSystemLibrary("m", .{});
+        const c_client = b.addExecutable(.{
+            .name = "anvil_client_c",
+            .root_module = c_client_mod,
+        });
+        b.installArtifact(c_client);
     }
 
     // Harness unit tests (#91 diagnostics probe: record reconstruction and

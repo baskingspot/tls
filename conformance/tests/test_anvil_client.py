@@ -91,6 +91,27 @@ def test_write_run_metadata_records_command_git_and_client_fields(tmp_path: Path
     }
 
 
+def test_write_run_metadata_records_the_client_bin_it_was_given(tmp_path: Path):
+    # The C ABI lane (#256) grades a different binary through the same runner;
+    # the report must name which one ran, not the Zig harness default.
+    trigger = tmp_path / "trigger_client.py"
+    client = Path("zig-out/bin/anvil_client_c")
+    write_run_metadata(tmp_path, "java -jar TLS-Anvil.jar client", 4433, trigger, client)
+
+    metadata = json.loads((tmp_path / "run_metadata.json").read_text())
+    assert metadata["client_bin"] == str(client)
+
+
+def test_main_client_bin_reaches_the_trigger_and_the_metadata():
+    source = inspect.getsource(anvil_client.main)
+    assert '"--client-bin"' in source
+    assert "client_bin=args.client_bin" in source, "the trigger must exec the chosen client"
+    assert (
+        "write_run_metadata(output_folder, command, port, trigger_script, args.client_bin)"
+        in source
+    ), "run_metadata.json must record the chosen client"
+
+
 def test_main_writes_run_metadata_before_launching_tls_anvil():
     source = inspect.getsource(anvil_client.main)
     assert source.index("write_run_metadata") < source.index("subprocess.Popen(")

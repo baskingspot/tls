@@ -170,6 +170,84 @@ pub fn build(b: *Build) void {
         // syscalls, so it needs no libc (#254).
     }
 
+    // C ABI library (-Dcapi) (#30).
+    // Produces libbaskingspot_tls.a (static) from src/capi.zig. Consumers link a compatible
+    // libcrypto-family library. Installs include/baskingspot_tls.h alongside. Behind the
+    // option so default builds are unaffected.
+    //
+    // It sits before the dependency-consumer early return: a consumer that
+    // compiles C against the published header asks for this artifact through
+    // Dependency.artifact, so it must exist in a dependency build. Everything
+    // below this point is development graph a consumer never links.
+    if (capi) {
+        const capi_mod = b.createModule(.{
+            .root_source_file = b.path("src/capi.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        capi_mod.addOptions("build_options", build_options);
+        capi_mod.addImport("stdx", stdx_dep.module("stdx"));
+        capi_mod.addImport("crypto", crypto_mod);
+        capi_mod.link_libc = true;
+
+        // Zig 0.17's system-library search is paths-first and stops at the
+        // module's own library paths, so the C ABI build must name libcrypto's
+        // directory. pkg-config is the source of truth in the shell.
+        const libdir_output = b.run(&.{ "pkg-config", "--variable=libdir", c_libs.?.crypto });
+        const libdir = std.mem.trim(u8, libdir_output, " \t\r\n");
+        if (libdir.len == 0) panic("libcrypto pkg-config libdir is empty", .{});
+        capi_mod.addLibraryPath(.{ .cwd_relative = libdir });
+
+        const crypto_cflags = b.run(&.{ "pkg-config", "--cflags-only-I", c_libs.?.crypto });
+        var include_flags = std.mem.tokenizeAny(u8, crypto_cflags, " \t\r\n");
+        var include_count: usize = 0;
+        while (include_flags.next()) |flag| {
+            const include_dir: []const u8 = if (std.mem.eql(u8, flag, "-I"))
+                include_flags.next() orelse panic("pkg-config returned -I without a path", .{})
+            else if (std.mem.startsWith(u8, flag, "-I"))
+                flag[2..]
+            else
+                panic("unexpected pkg-config --cflags-only-I output: {s}", .{flag});
+            if (include_dir.len == 0) panic("pkg-config returned an empty include path", .{});
+            capi_mod.addSystemIncludePath(.{ .cwd_relative = include_dir });
+            include_count += 1;
+        }
+        if (include_count == 0) {
+            const includedir_output = b.run(&.{
+                "pkg-config", "--variable=includedir", c_libs.?.crypto,
+            });
+            const include_dir = std.mem.trim(u8, includedir_output, " \t\r\n");
+            if (include_dir.len == 0) panic("libcrypto pkg-config includedir is empty", .{});
+            capi_mod.addSystemIncludePath(.{ .cwd_relative = include_dir });
+        }
+
+        const baskingspot_tls_lib = b.addLibrary(.{
+            .name = "baskingspot_tls",
+            .root_module = capi_mod,
+            .linkage = .static,
+        });
+        // The self-hosted ELF archiver (the default for Debug) can emit
+        // truncated/malformed archives in some CI environments even for a
+        // clean single-object .a (ziglang/zig#25129). Using the LLVM toolchain
+        // routes archiving through llvm-ar, which produces a well-formed
+        // archive. Local builds never reproduced the bug; this guards CI.
+        baskingspot_tls_lib.use_llvm = true;
+        const install_lib = b.addInstallArtifact(baskingspot_tls_lib, .{});
+        const install_header = b.addInstallFile(
+            b.path("include/baskingspot_tls.h"),
+            "include/baskingspot_tls.h",
+        );
+
+        const capi_step = b.step("capi", "Build the C ABI library (libbaskingspot_tls.a)");
+        capi_step.dependOn(&install_lib.step);
+        capi_step.dependOn(&install_header.step);
+
+        // Also wire into the default install step so `zig build -Dcapi` alone
+        // produces the artifacts without needing a named step.
+        b.getInstallStep().dependOn(&install_lib.step);
+        b.getInstallStep().dependOn(&install_header.step);
+    }
+
     // Dependency consumers need only the exported modules. Keeping the
     // development graph root-only also keeps benchmark and test-runner packages
     // out of a core consumer's cache.
@@ -343,77 +421,4 @@ pub fn build(b: *Build) void {
         .tls_mod = mod,
         .fixtures_mod = fixtures_mod,
     });
-
-    // C ABI library (-Dcapi)
-    // Produces libbaskingspot_tls.a (static) from src/capi.zig. Consumers link a compatible
-    // libcrypto-family library. Installs include/baskingspot_tls.h alongside. Behind the
-    // option so default builds are unaffected. #30.
-    if (capi) {
-        const capi_mod = b.createModule(.{
-            .root_source_file = b.path("src/capi.zig"),
-            .target = target,
-            .optimize = optimize,
-        });
-        capi_mod.addOptions("build_options", build_options);
-        capi_mod.addImport("stdx", stdx_dep.module("stdx"));
-        capi_mod.addImport("crypto", crypto_mod);
-        capi_mod.link_libc = true;
-
-        // Zig 0.17's system-library search is paths-first and stops at the
-        // module's own library paths, so the C ABI build must name libcrypto's
-        // directory. pkg-config is the source of truth in the shell.
-        const libdir_output = b.run(&.{ "pkg-config", "--variable=libdir", libs.crypto });
-        const libdir = std.mem.trim(u8, libdir_output, " \t\r\n");
-        if (libdir.len == 0) panic("libcrypto pkg-config libdir is empty", .{});
-        capi_mod.addLibraryPath(.{ .cwd_relative = libdir });
-
-        const crypto_cflags = b.run(&.{ "pkg-config", "--cflags-only-I", libs.crypto });
-        var include_flags = std.mem.tokenizeAny(u8, crypto_cflags, " \t\r\n");
-        var include_count: usize = 0;
-        while (include_flags.next()) |flag| {
-            const include_dir: []const u8 = if (std.mem.eql(u8, flag, "-I"))
-                include_flags.next() orelse panic("pkg-config returned -I without a path", .{})
-            else if (std.mem.startsWith(u8, flag, "-I"))
-                flag[2..]
-            else
-                panic("unexpected pkg-config --cflags-only-I output: {s}", .{flag});
-            if (include_dir.len == 0) panic("pkg-config returned an empty include path", .{});
-            capi_mod.addSystemIncludePath(.{ .cwd_relative = include_dir });
-            include_count += 1;
-        }
-        if (include_count == 0) {
-            const includedir_output = b.run(&.{
-                "pkg-config", "--variable=includedir", libs.crypto,
-            });
-            const include_dir = std.mem.trim(u8, includedir_output, " \t\r\n");
-            if (include_dir.len == 0) panic("libcrypto pkg-config includedir is empty", .{});
-            capi_mod.addSystemIncludePath(.{ .cwd_relative = include_dir });
-        }
-
-        const baskingspot_tls_lib = b.addLibrary(.{
-            .name = "baskingspot_tls",
-            .root_module = capi_mod,
-            .linkage = .static,
-        });
-        // The self-hosted ELF archiver (the default for Debug) can emit
-        // truncated/malformed archives in some CI environments even for a
-        // clean single-object .a (ziglang/zig#25129). Using the LLVM toolchain
-        // routes archiving through llvm-ar, which produces a well-formed
-        // archive. Local builds never reproduced the bug; this guards CI.
-        baskingspot_tls_lib.use_llvm = true;
-        const install_lib = b.addInstallArtifact(baskingspot_tls_lib, .{});
-        const install_header = b.addInstallFile(
-            b.path("include/baskingspot_tls.h"),
-            "include/baskingspot_tls.h",
-        );
-
-        const capi_step = b.step("capi", "Build the C ABI library (libbaskingspot_tls.a)");
-        capi_step.dependOn(&install_lib.step);
-        capi_step.dependOn(&install_header.step);
-
-        // Also wire into the default install step so `zig build -Dcapi` alone
-        // produces the artifacts without needing a named step.
-        b.getInstallStep().dependOn(&install_lib.step);
-        b.getInstallStep().dependOn(&install_header.step);
-    }
 }
