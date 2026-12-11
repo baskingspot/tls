@@ -26,6 +26,20 @@ The real server suite is wired as a dedicated GitHub Actions workflow, `.github/
 
 The client suite has the same local runner shape and a manual workflow in `.github/workflows/tls-anvil-client.yml`. `just anvil-client` launches TLS-Anvil in client mode, writes a trigger script that starts `zig-out/bin/anvil_client` for each handshake, uses the same strict adapter/report path, and captures run metadata plus TLS-Anvil command/stdout/tool logs under `zig-out/anvil/client/<timestamp>/`. Client stderr is captured per invocation: the trigger is a small generated stdlib-Python script (no shell/`date` dependency) that takes a single `time.time_ns()` snapshot for both its subsecond UTC stamp and its integer `epoch_ns` identity, `exec`s the client via `os.execv` into its own `logs/anvil_client_invocations/invocation-<epoch_ns>-<pid>.stderr` file (created exclusively, so no invocation can silently overwrite another) with a UTC/epoch_ns/PID start record, while `logs/anvil_client.invocations.log` is a one-line-per-invocation ledger indexing those files (intentional change from the previous single concatenated `anvil_client.stderr.log`, made so individual test-case failures such as the #91 KeyUpdate case can be attributed; trigger-internal log failures exit 125 loudly before exec). The latest strict client workflow derives an attempted TLS 1.3 surface and exits cleanly with the visible #52 `expected_failed` bucket. The workflow is intentionally separate from PR `just ci`; BoGo is durably deferred in `docs/research/BOGO_DEFERRED.md`.
 
+The same workflow also grades a C client, `conformance/src/anvil_client_c.c`
+(#256). That client sees only `include/baskingspot_tls.h` and
+`libbaskingspot_tls.a`: it queries the opaque handle size, drives the
+handshake through `baskingspot_tls_client_start` /
+`baskingspot_tls_client_handle_record`, echoes application data, answers
+KeyUpdate through the flattened event, replies to a failure with the alert the
+event names, and sends `close_notify`. The Zig harness imports the engine's
+module directly, so a wrong `extern struct`, a `callconv(.c)` argument slip,
+or a lost event slice cannot show up there; the C run is what surfaces it.
+`just anvil-client-c` runs it locally and `just anvil-ci-client-c` runs the
+CI-shaped sequential capture, with the same adapter, skip list, and strict
+parent report as the Zig client. A bare `zig build` builds it only for a
+libcrypto backend, because the C ABI refuses the native one.
+
 ```sh
 # Run the CI-shaped TLS-Anvil server suite locally into a deterministic dir:
 just anvil-ci-server zig-out/anvil/server/manual 5400

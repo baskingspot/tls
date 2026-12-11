@@ -5,6 +5,28 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- C ABI: `baskingspot_tls_client_send_alert` encodes an alert, and
+  `baskingspot_tls_event.reply_alert` carries the description a failed
+  `handle_record` wants sent (RFC 8446 §6.2), or `BASKINGSPOT_TLS_ALERT_NONE`
+  when the peer's own alert forbids a reply. `baskingspot_tls_alert` names
+  every description the engine can emit. The C ABI's first conformance
+  harness, `conformance/src/anvil_client_c.c`, grades the library through the
+  TLS-Anvil client parent report (#256).
+- `ServerHandshake.peerOfferedGroup`: report whether the last ClientHello that
+  parsed advertised a group, so a server can name the groups a peer offered
+  after `error.KeyExchangePolicyRejected` rolled the handshake back to
+  `wait_ch`. A later ClientHello replaces the retained offer (#261).
+
+### Changed
+
+- **Breaking:** `baskingspot_tls_client_init_insecure` takes a trailing
+  `now_sec`, so a C caller recompiles against the new header. The engine never
+  reads the clock, and the old hard-coded zero made every certificate issued
+  after 1970 "not yet valid". The leaf purpose checks are unchanged: "insecure"
+  means no chain anchor, not no policy (#256).
+
 ## [0.8.0] - 2026-12-10
 
 ### Added

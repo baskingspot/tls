@@ -233,6 +233,10 @@ pending_write: PendingWrite,
 ticket_nonce_state: TicketNonceState,
 tx_owner: TxOwner,
 last_peer_alert: ?alert.Alert,
+/// `supported_groups` from the last ClientHello that parsed (RFC 8446
+/// §4.2.7), kept outside `core` because a refused ClientHello rolls
+/// the core back to `wait_ch` (#261).
+peer_offered_groups: client_hello.SupportedGroups,
 post_handshake_count: u8,
 key_update_obligation: handshake.KeyUpdateObligation,
 ch_buf: HandshakeBuffer,
@@ -281,6 +285,7 @@ pub fn init(server_config: ServerConfig, config: Config) ServerHandshake {
         .ticket_nonce_state = .{ .next = 0 },
         .tx_owner = .userspace,
         .last_peer_alert = null,
+        .peer_offered_groups = .empty,
         .post_handshake_count = 0,
         .key_update_obligation = .none,
         .ch_buf = if (config.reassembly) |buf| .init(buf) else .empty,
@@ -409,6 +414,18 @@ pub fn cipherSuite(self: *const ServerHandshake) CipherSuite {
 /// `capabilities.hybrid_groups` and closes the connection otherwise.
 pub fn negotiatedGroup(self: *const ServerHandshake) ?NamedGroup {
     return self.core.negotiatedGroup();
+}
+
+/// Whether the last ClientHello that parsed advertised `group` in
+/// `supported_groups` (RFC 8446 §4.2.7); false before one parses.
+///
+/// Unlike `negotiatedGroup`, this still answers after `acceptClientHello`
+/// refused the ClientHello with `error.KeyExchangePolicyRejected`: the core
+/// rolls back to `wait_ch` on a refusal, so the offer is retained here and a
+/// later ClientHello replaces it. A group this build does not know answers
+/// false.
+pub fn peerOfferedGroup(self: *const ServerHandshake, group: NamedGroup) bool {
+    return self.peer_offered_groups.contains(group);
 }
 
 pub fn clientServerName(self: *const ServerHandshake) ?[]const u8 {
@@ -681,6 +698,10 @@ fn processClientHelloMessage(
     assert(self.state() == .wait_ch);
     if (out.len < frame.header_len) return error.BufferTooShort;
     const parsed = try client_hello.parse(msg, .{});
+    // Recorded before anything below can refuse the offer: a policy refusal is
+    // the case `peerOfferedGroup` exists to answer (#261). A message that
+    // does not parse never replaces the previous offer.
+    self.peer_offered_groups = parsed.groups;
     try capabilities.validateKemGroups(.server, self.core.kem_groups);
     try validateHybridPolicy(self.core.hybrid_groups, &self.core.keypairs.?);
     if (self.core.classical_groups) |groups|
@@ -940,6 +961,20 @@ const RetiredLayers = struct {
     }
 };
 
+/// Copy back what the peer's last message said, rather than how far the
+/// handshake got. `handleRecord` runs every message against a staged copy and
+/// discards that copy when it fails, so these fields are the caller's only
+/// record of a refusal: which alert the peer sent, which required extension it
+/// omitted, and which groups its ClientHello offered (#261). Each copy is
+/// unconditional because a staged field that did not change copies back
+/// unchanged; a new field of this kind belongs in this list, or the caller
+/// loses it on exactly the path that needs it.
+fn retainPeerReport(self: *ServerHandshake, staged: *const ServerHandshake) void {
+    self.last_peer_alert = staged.last_peer_alert;
+    self.core.missing_extension = staged.core.missing_extension;
+    self.peer_offered_groups = staged.peer_offered_groups;
+}
+
 pub fn handleRecord(self: *ServerHandshake, record: []u8, out: []u8) HandleError!Event {
     if (self.pending_write.isPending()) return error.PendingWrite;
     if (self.isConnected()) {
@@ -954,9 +989,7 @@ pub fn handleRecord(self: *ServerHandshake, record: []u8, out: []u8) HandleError
         retired.secureZeroMovedFrom();
         if (retired.rx != null) staged.rx.deinit();
         if (retired.tx != null) staged.tx.deinit();
-        if (err == error.PeerAlert) self.last_peer_alert = staged.last_peer_alert;
-        if (err == error.MissingRequiredExtension)
-            self.core.missing_extension = staged.core.missing_extension;
+        retainPeerReport(self, &staged);
         if (self.ch_buf.len != 0) {
             self.ch_buf.clear();
             self.ch_expected = 0;

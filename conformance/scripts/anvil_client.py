@@ -40,13 +40,19 @@ INVOCATION_HEADER = "anvil_client start utc=%s epoch_ns=%s pid=%s"
 TRIGGER_FAIL_EXIT = 125
 
 
-def write_run_metadata(output_folder: Path, command: str, port: int, trigger_script: Path) -> None:
+def write_run_metadata(
+    output_folder: Path,
+    command: str,
+    port: int,
+    trigger_script: Path,
+    client_bin: Path = CLIENT_BIN,
+) -> None:
     metadata = {
         "generated_at": datetime.now(UTC).isoformat(),
         "host": platform.node(),
         "git": git_provenance(),
         "port": port,
-        "client_bin": str(CLIENT_BIN),
+        "client_bin": str(client_bin),
         "trigger_script": str(trigger_script),
         "tls_anvil_jar": str(ANVIL_JAR),
         "chain_provider": chain_provider_provenance(),
@@ -153,6 +159,12 @@ def main() -> int:
         "--parallel-handshakes", default="1", help="TLS-Anvil parallelHandshakes value"
     )
     parser.add_argument("--output-folder", type=Path, default=None)
+    parser.add_argument(
+        "--client-bin",
+        type=Path,
+        default=CLIENT_BIN,
+        help="client binary the trigger script execs; the C ABI lane passes anvil_client_c",
+    )
     args, extra = parser.parse_known_args()
 
     port = args.port or free_port()
@@ -163,7 +175,11 @@ def main() -> int:
     logs_dir = output_folder / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     trigger_script = logs_dir / "trigger_client.py"
-    write_trigger_script(trigger_script, log_path=logs_dir / "anvil_client.invocations.log")
+    write_trigger_script(
+        trigger_script,
+        client_bin=args.client_bin,
+        log_path=logs_dir / "anvil_client.invocations.log",
+    )
 
     cmd = [
         "java",
@@ -188,7 +204,7 @@ def main() -> int:
     command = " ".join(cmd)
     print(command, flush=True)
     (logs_dir / "TLS-Anvil.command.txt").write_text(command + "\n")
-    write_run_metadata(output_folder, command, port, trigger_script)
+    write_run_metadata(output_folder, command, port, trigger_script, args.client_bin)
 
     env = os.environ.copy()
     env["HOST"] = "127.0.0.1"

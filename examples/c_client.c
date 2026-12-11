@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <time.h>
 
 int main(void) {
     /* The header's record bound and the engine's must not drift apart: every
@@ -62,8 +63,10 @@ int main(void) {
 
     /* This demo explicitly uses the insecure initializer because trust-anchor
      * plumbing is deferred to #30. It does not authenticate the server. */
+    /* The engine never reads the clock; certificate validity is checked
+     * against this value, so a real client passes time(NULL). */
     baskingspot_tls_result r = baskingspot_tls_client_init_insecure(client, pub, sec,
-                                              "ztls.server.test", random);
+                                              "ztls.server.test", random, (int64_t)time(NULL));
     if (r != BASKINGSPOT_TLS_OK) {
         fprintf(stderr, "baskingspot_tls_client_init_insecure failed: %d\n", (int)r);
         free(raw);
@@ -116,6 +119,36 @@ int main(void) {
         return 1;
     }
     printf("record length field: %zu — OK\n", record_len);
+
+    /* The engine is sans-I/O: the caller acknowledges each write, then sends
+     * the alert it owes. Until the handshake installs keys an alert is a
+     * plaintext record, so this also covers the C ABI's alert surface (#256). */
+    if (baskingspot_tls_client_complete_write(client) != BASKINGSPOT_TLS_OK) {
+        fprintf(stderr, "baskingspot_tls_client_complete_write failed\n");
+        baskingspot_tls_client_deinit(client);
+        free(raw);
+        return 1;
+    }
+    size_t alert_written = 0;
+    r = baskingspot_tls_client_send_alert(client, BASKINGSPOT_TLS_ALERT_CLOSE_NOTIFY,
+                                          out, sizeof(out), &alert_written);
+    if (r != BASKINGSPOT_TLS_OK) {
+        fprintf(stderr, "baskingspot_tls_client_send_alert failed: %d\n", (int)r);
+        baskingspot_tls_client_deinit(client);
+        free(raw);
+        return 1;
+    }
+    /* RFC 8446 §6.1 — alert(21), legacy_version 0x0303, two-byte body holding
+     * level=warning(1) and close_notify(0). */
+    const unsigned char expected_alert[7] = {0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x00};
+    if (alert_written != sizeof(expected_alert) ||
+        memcmp(out, expected_alert, sizeof(expected_alert)) != 0) {
+        fprintf(stderr, "close_notify record mismatch: %zu bytes\n", alert_written);
+        baskingspot_tls_client_deinit(client);
+        free(raw);
+        return 1;
+    }
+    printf("close_notify record: %zu bytes — OK\n", alert_written);
 
     /* Clean up. */
     baskingspot_tls_client_deinit(client);

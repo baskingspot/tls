@@ -354,6 +354,20 @@ fn skipOutsideDefaultFirstFlight() error{SkipZigTest}!void {
     if (!root.capabilities.supportsGroup(.client, .x25519)) return error.SkipZigTest;
 }
 
+/// The classical groups this build's client can advertise and key, X25519
+/// first. An approved-only build implements P-256 but not X25519, and a
+/// ClientHello that advertises a group the build cannot do is rejected by the
+/// encoder before any server sees it (#261). Empty only if the client can key
+/// neither group, which no supported build does.
+fn offerableGroups() []const NamedGroup {
+    const has_x25519 = root.capabilities.supportsGroup(.client, .x25519);
+    const has_p256 = root.capabilities.supportsGroup(.client, .secp256r1);
+    if (has_x25519 and has_p256) return &.{ .x25519, .secp256r1 };
+    if (has_x25519) return &.{.x25519};
+    if (has_p256) return &.{.secp256r1};
+    return &.{};
+}
+
 /// Drive a fixed ClientHello through the public core for record-adapter tests.
 fn injectClientHelloForTest(client: *ClientHandshake, msg: []const u8) void {
     var slots: [2]level.Output = undefined;
@@ -1224,6 +1238,225 @@ test "acceptClientHello: empty classical_groups rejects X25519-only ClientHello"
     );
     try testing.expectEqual(State.wait_ch, server.state());
     try testing.expect(mem.allEqual(u8, &out, 0xa5));
+}
+
+// RFC 8446 §4.2.7 — a refusal for group reasons keeps the offer reportable: the
+// caller can name the groups the peer sent instead of guessing why it was refused.
+test "acceptClientHello: a refused ClientHello keeps its offered groups (#261)" {
+    const groups = offerableGroups();
+    const client_x25519: x25519.KeyPair = .generate();
+    const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
+    var ch_buf: [768]u8 = undefined;
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = client_x25519.public_key,
+        .public_key_p256 = client_p256.public_key,
+        .advertised_groups = groups,
+        .key_share_groups = groups,
+    });
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = &.{},
+    }, try testConfig(.generate()));
+    defer server.deinit();
+    for (groups) |group| try testing.expect(!server.peerOfferedGroup(group));
+    var record: [1024]u8 = undefined;
+    var out: [512]u8 = undefined;
+    try testing.expectError(
+        error.KeyExchangePolicyRejected,
+        acceptClientHelloMessageForTest(&server, ch, &record, &out),
+    );
+    try testing.expectEqual(State.wait_ch, server.state());
+    for (groups) |group| try testing.expect(server.peerOfferedGroup(group));
+    try testing.expect(!server.peerOfferedGroup(.secp384r1));
+}
+
+// RFC 8446 §4.2.7 — the offer belongs to the last ClientHello that parsed: a
+// second ClientHello replaces it, and one that does not parse leaves it alone.
+test "acceptClientHello: a later ClientHello replaces the offered groups (#261)" {
+    // This one pins replacement between two different offers, so it needs both
+    // X25519 and P-256; the differential-less approved-only build skips it.
+    try skipOutsideDefaultFirstFlight();
+    const client_x25519: x25519.KeyPair = .generate();
+    const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
+    var ch_buf: [512]u8 = undefined;
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = client_x25519.public_key,
+        .advertised_groups = &.{.x25519},
+        .key_share_groups = &.{.x25519},
+    });
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = &.{},
+    }, try testConfig(.generate()));
+    defer server.deinit();
+    var record: [1024]u8 = undefined;
+    var out: [512]u8 = undefined;
+    try testing.expectError(
+        error.KeyExchangePolicyRejected,
+        acceptClientHelloMessageForTest(&server, ch, &record, &out),
+    );
+    try testing.expect(server.peerOfferedGroup(.x25519));
+
+    var p256_ch_buf: [768]u8 = undefined;
+    const p256_ch = try client_hello.encode(&p256_ch_buf, .{
+        .random = .zero,
+        .public_key = client_x25519.public_key,
+        .public_key_p256 = client_p256.public_key,
+        .advertised_groups = &.{.secp256r1},
+        .key_share_groups = &.{.secp256r1},
+    });
+    try testing.expectError(
+        error.KeyExchangePolicyRejected,
+        acceptClientHelloMessageForTest(&server, p256_ch, &record, &out),
+    );
+    try testing.expect(!server.peerOfferedGroup(.x25519));
+    try testing.expect(server.peerOfferedGroup(.secp256r1));
+
+    // A ClientHello that does not parse is not an offer and replaces nothing.
+    // The parse error itself is not this test's assertion.
+    const malformed: [8]u8 = @splat(0x01);
+    if (acceptClientHelloMessageForTest(&server, &malformed, &record, &out)) |_| {
+        return error.ExpectedParseFailure;
+    } else |_| {}
+    try testing.expect(server.peerOfferedGroup(.secp256r1));
+}
+
+// RFC 8446 §4.2.7 — a real listener refuses through `handleRecord`, which
+// runs the ClientHello against a staged copy of the handshake. The offer must
+// survive that rollback too, not only `acceptClientHello` (#261).
+test "handleRecord: a refused ClientHello keeps its offered groups (#261)" {
+    const groups = offerableGroups();
+    const client_x25519: x25519.KeyPair = .generate();
+    const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
+    var ch_buf: [768]u8 = undefined;
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = client_x25519.public_key,
+        .public_key_p256 = client_p256.public_key,
+        .advertised_groups = groups,
+        .key_share_groups = groups,
+    });
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = &.{},
+    }, try testConfig(.generate()));
+    defer server.deinit();
+    for (groups) |group| try testing.expect(!server.peerOfferedGroup(group));
+
+    var record: [1024]u8 = undefined;
+    const header: frame.Header = .init(.handshake, @intCast(ch.len));
+    header.write(record[0..frame.header_len]);
+    @memcpy(record[frame.header_len..][0..ch.len], ch);
+    var out: [512]u8 = undefined;
+
+    try testing.expectError(
+        error.KeyExchangePolicyRejected,
+        server.handleRecord(record[0 .. frame.header_len + ch.len], &out),
+    );
+    try testing.expectEqual(State.wait_ch, server.state());
+    for (groups) |group| try testing.expect(server.peerOfferedGroup(group));
+    try testing.expect(!server.peerOfferedGroup(.secp384r1));
+}
+
+// #261 — the peer report is copied back on every failure, not only the policy
+// refusal. This ClientHello parses (so the offer is recorded) and is then
+// refused for its cipher suites; the offer is still reportable afterwards.
+test "handleRecord: an unsupported cipher suite keeps the offered groups (#261)" {
+    const groups = offerableGroups();
+    const client_x25519: x25519.KeyPair = .generate();
+    const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
+    var ch_buf: [768]u8 = undefined;
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = client_x25519.public_key,
+        .public_key_p256 = client_p256.public_key,
+        .advertised_groups = groups,
+        .key_share_groups = groups,
+    });
+    patchClientHelloCipherSuites(ch, null);
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = null,
+    }, try testConfig(.generate()));
+    defer server.deinit();
+
+    var record: [1024]u8 = undefined;
+    const header: frame.Header = .init(.handshake, @intCast(ch.len));
+    header.write(record[0..frame.header_len]);
+    @memcpy(record[frame.header_len..][0..ch.len], ch);
+    var out: [512]u8 = undefined;
+
+    try testing.expectError(
+        error.UnsupportedCipherSuite,
+        server.handleRecord(record[0 .. frame.header_len + ch.len], &out),
+    );
+    try testing.expectEqual(State.wait_ch, server.state());
+    try testing.expect(server.peerOfferedGroup(groups[0]));
+    try testing.expect(!server.peerOfferedGroup(.secp384r1));
+}
+
+// #261 — the retained offer is per-handshake state: a deinit and re-init must
+// not answer for the previous connection.
+test "peerOfferedGroup: a re-initialized handshake forgets the old offer (#261)" {
+    const groups = offerableGroups();
+    const client_x25519: x25519.KeyPair = .generate();
+    const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
+    var ch_buf: [768]u8 = undefined;
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = client_x25519.public_key,
+        .public_key_p256 = client_p256.public_key,
+        .advertised_groups = groups,
+        .key_share_groups = groups,
+    });
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = &.{},
+    }, try testConfig(.generate()));
+    var record: [1024]u8 = undefined;
+    var out: [512]u8 = undefined;
+    try testing.expectError(
+        error.KeyExchangePolicyRejected,
+        acceptClientHelloMessageForTest(&server, ch, &record, &out),
+    );
+    try testing.expect(server.peerOfferedGroup(groups[0]));
+    server.deinit();
+
+    server = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = &.{},
+    }, try testConfig(.generate()));
+    defer server.deinit();
+    try testing.expect(!server.peerOfferedGroup(groups[0]));
+}
+
+// RFC 8446 §4.2.7 — a completed selection still reports the whole offer the
+// peer made, not only the group that was chosen.
+test "acceptClientHello: an accepted ClientHello reports its offered groups (#261)" {
+    const groups = offerableGroups();
+    const client_x25519: x25519.KeyPair = .generate();
+    const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
+    var ch_buf: [768]u8 = undefined;
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = client_x25519.public_key,
+        .public_key_p256 = client_p256.public_key,
+        .advertised_groups = groups,
+        .key_share_groups = groups,
+    });
+    var server: ServerHandshake = .init(.{
+        .hybrid_groups = &.{},
+        .classical_groups = null,
+    }, try testConfig(.generate()));
+    defer server.deinit();
+    var record: [1024]u8 = undefined;
+    var out: [512]u8 = undefined;
+    _ = try acceptClientHelloMessageForTest(&server, ch, &record, &out);
+    try testing.expect(server.negotiatedGroup() != null);
+    for (groups) |group| try testing.expect(server.peerOfferedGroup(group));
+    try testing.expect(!server.peerOfferedGroup(.secp384r1));
 }
 
 // RFC 8446 §4.2.7 and RFC 10024 §4.1 — an implemented hybrid outside the
