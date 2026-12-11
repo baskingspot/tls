@@ -118,7 +118,9 @@ pub fn main(init: std.process.Init) !void {
         };
     }
     var hs: tls.ClientHandshake = .init(config);
-    if (insecure_no_chain_anchor) hs.policy.leaf_usage = .none;
+    // `leaf_usage` stays at its `.server_auth` default, the same policy the C
+    // harness grades under (#263): TLS-Anvil's leaves carry no EKU or KeyUsage,
+    // so clearing the checks would only hide a difference between the lanes.
     defer hs.deinit();
 
     var out: [tls.ClientHandshake.max_out_len]u8 = undefined;
