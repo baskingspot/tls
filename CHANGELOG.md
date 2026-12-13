@@ -244,6 +244,19 @@ All notable changes to tls are recorded here. The format follows
   selects pre-validated credentials by SNI with a fallback, and
   `setServerCredentials` supports imperative selection before the server flight
   (#236).
+- `tls.handshake` is exported: the event types, error sets, and connected
+  record-path helpers the client, the server, and `EstablishedSession` share.
+  `tls.handshake.NewSessionTicket` names the type the `new_session_ticket`
+  event arm carries; `ClientHandshake.NewSessionTicket` stays as an alias.
+- `tls.p384.KeyPair.fromSecret` builds a P-384 keypair from a caller-supplied
+  scalar, matching `tls.p256.KeyPair.fromSecret` (#125).
+- Native builds register `zig build bench`, including AES-256-GCM seal/open rows
+  at 4 KiB and 16 KiB, without linking libcrypto.
+- Clients advertise and accept `rsa_pss_rsae_sha256/384/512` in
+  `signature_algorithms_cert` on libcrypto and native backends. PSS-signed
+  certificate chains can now complete handshakes (#219).
+- Servers that request client certificates now accept PSS-signed chains through
+  the default certificate policy (#219).
 
 ### Fixed
 
@@ -273,6 +286,9 @@ All notable changes to tls are recorded here. The format follows
 - External PSK encoding rejects a ClientHello over 2^14 bytes with
   `error.ClientHelloTooLarge` and an oversized extension vector with
   `error.ExtensionTooLong` (#227).
+- AEAD decryption securely zeroes the whole output slice on authentication failure
+  on every backend. Exact in-place decryption remains supported. Partial input/output
+  overlap returns `error.InputAliasesOutput` without modifying either slice.
 
 ### Changed
 
@@ -373,33 +389,11 @@ All notable changes to tls are recorded here. The format follows
   and RFC 4055 §3.3 parameter validation remain unsupported instead of using
   the `rsa_pss_rsae_*` mapping (#219).
 
-### Added
-
-- `tls.handshake` is exported: the event types, error sets, and connected
-  record-path helpers the client, the server, and `EstablishedSession` share.
-  `tls.handshake.NewSessionTicket` names the type the `new_session_ticket`
-  event arm carries; `ClientHandshake.NewSessionTicket` stays as an alias.
-- `tls.p384.KeyPair.fromSecret` builds a P-384 keypair from a caller-supplied
-  scalar, matching `tls.p256.KeyPair.fromSecret` (#125).
-- Native builds register `zig build bench`, including AES-256-GCM seal/open rows
-  at 4 KiB and 16 KiB, without linking libcrypto.
-- Clients advertise and accept `rsa_pss_rsae_sha256/384/512` in
-  `signature_algorithms_cert` on libcrypto and native backends. PSS-signed
-  certificate chains can now complete handshakes (#219).
-- Servers that request client certificates now accept PSS-signed chains through
-  the default certificate policy (#219).
-
 ### Removed
 
 - `tls.x25519.toProvider`, `tls.p256.toProvider`, and `tls.p384.toProvider`.
   Nothing in the tree called them; a negotiated group is already an `EcCurve`
   value, and a keypair is built from the curve type.
-
-### Fixed
-
-- AEAD decryption securely zeroes the whole output slice on authentication failure
-  on every backend. Exact in-place decryption remains supported. Partial input/output
-  overlap returns `error.InputAliasesOutput` without modifying either slice.
 
 ## [0.4.6] - 2026-11-23
 
@@ -495,9 +489,6 @@ All notable changes to tls are recorded here. The format follows
   OpenSSL 3 provider and produces the same RFC 6979 signatures on each backend.
   The default `.random` mode keeps randomized nonces by adding fresh OS entropy
   under RFC 6979 §3.6. RSA-PSS signing still uses libcrypto (#82, #183).
-
-### Changed
-
 - `tls` requires Zig 0.17. The 0.16 lane is gone: `build.zig.zon` asks for
   0.17.0 in the root, integrations, and conformance, the `.#zig-old` shell and
   the 0.16 CI lane are removed, and the 0.16-only code paths and shims are
@@ -751,6 +742,9 @@ All notable changes to tls are recorded here. The format follows
   bytes into a caller-owned `Certificate.Bundle`, so a client handed a CA in
   memory no longer needs a file on disk. It returns the number of anchors
   added, because std drops an expired or unrecognized one silently (#175).
+- Caller-supplied TLS extensions: `extension_type.ExtraExtension` rides `ClientHello` or `EncryptedExtensions` as opaque bytes, and `Config.required_extensions` makes an absent one fail the handshake with `error.MissingRequiredExtension` and `missingExtension()` naming the type. The peer sees `missing_extension` (RFC 8446 §6.2). Every existing encoder signature is unchanged; the extensions-aware forms are new functions. QUIC transport parameters need nothing more from tls than this.
+- `ClientHandshake.clientFinishedMessage` and `ServerHandshake.processClientFinishedMessage` exchange the Finished as bare handshake messages, for a caller that owns its own record layer (QUIC CRYPTO frames). Both enter the same state machine as the record paths: `clientFinished` and `processClientFinished` are now thin wrappers around the shared assembly and verification code, and the record output is unchanged. The bare client path rejects a 0-RTT handshake with `error.EarlyDataUnsupported`, because EndOfEarlyData is not part of that flight; it classifies as an internal limitation, not a peer protocol error.
+- `ClientHandshake` and `ServerHandshake` can retain the TLS 1.3 traffic secrets when the caller asks: set `Config.traffic_secrets` or call `useTrafficSecretStorage`, and `trafficSecrets()` returns them. Without it the engine derives and wipes exactly as before, and the accessor returns `error.NotRetained` rather than zeros. `traffic_secrets.TrafficSecrets.expand` applies HKDF-Expand-Label to a held secret for callers that derive their own keys, such as QUIC (RFC 8446 §7.1, RFC 9001 §5.1).
 
 ### Changed
 
@@ -761,12 +755,6 @@ All notable changes to tls are recorded here. The format follows
   is still 0.16.
 - `tls_std`, `tls_nonblocking`, and `tls_ktls` build and test on Zig 0.17 as well as 0.16. `tls_xev` stays 0.16 because its pinned libxev commit does not implement the 0.17 `std.Io` vtable.
 - `alert.alertForError` returns `?Description` and maps `error.PeerAlert` to null. The peer already sent its own alert, so answering it with another alert — previously `internal_error` — blamed the wrong side (RFC 8446 §6.2). Integrations drop their `PeerAlert` special case.
-
-### Added
-
-- Caller-supplied TLS extensions: `extension_type.ExtraExtension` rides `ClientHello` or `EncryptedExtensions` as opaque bytes, and `Config.required_extensions` makes an absent one fail the handshake with `error.MissingRequiredExtension` and `missingExtension()` naming the type. The peer sees `missing_extension` (RFC 8446 §6.2). Every existing encoder signature is unchanged; the extensions-aware forms are new functions. QUIC transport parameters need nothing more from tls than this.
-- `ClientHandshake.clientFinishedMessage` and `ServerHandshake.processClientFinishedMessage` exchange the Finished as bare handshake messages, for a caller that owns its own record layer (QUIC CRYPTO frames). Both enter the same state machine as the record paths: `clientFinished` and `processClientFinished` are now thin wrappers around the shared assembly and verification code, and the record output is unchanged. The bare client path rejects a 0-RTT handshake with `error.EarlyDataUnsupported`, because EndOfEarlyData is not part of that flight; it classifies as an internal limitation, not a peer protocol error.
-- `ClientHandshake` and `ServerHandshake` can retain the TLS 1.3 traffic secrets when the caller asks: set `Config.traffic_secrets` or call `useTrafficSecretStorage`, and `trafficSecrets()` returns them. Without it the engine derives and wipes exactly as before, and the accessor returns `error.NotRetained` rather than zeros. `traffic_secrets.TrafficSecrets.expand` applies HKDF-Expand-Label to a held secret for callers that derive their own keys, such as QUIC (RFC 8446 §7.1, RFC 9001 §5.1).
 
 ### Fixed
 
