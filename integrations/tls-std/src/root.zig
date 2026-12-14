@@ -635,11 +635,6 @@ pub const ServerEngine = union(enum) {
         return self.handshaking;
     }
 
-    fn connected(self: *ServerEngine) *Connected {
-        assert(self.* == .established);
-        return &self.established;
-    }
-
     pub fn useHandshakeBuffer(self: *ServerEngine, storage: []u8) void {
         self.handshakeEngine().bindStorage(.{ .reassembly = storage });
     }

@@ -6,12 +6,15 @@
 //! connection. After activation, all record operations go through this package;
 //! calling record-layer methods on the borrowed handshake can desynchronize the
 //! kernel epochs. Every socket read uses `read` so control metadata is preserved.
+
 const std = @import("std");
+const linux = std.os.linux;
+const posix = std.posix;
 const testing = std.testing;
 const builtin = @import("builtin");
-const posix = std.posix;
-const linux = std.os.linux;
+
 const tls = @import("tls");
+
 const sys = @import("syscall.zig");
 
 comptime {

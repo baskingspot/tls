@@ -1,14 +1,17 @@
 //! Caller-driven TLS 1.3 client transport. No socket or runtime dependency.
 //! The caller owns the socket, the readiness loop, and every buffer.
+
 const std = @import("std");
+const Certificate = std.crypto.Certificate;
 const assert = std.debug.assert;
 const EnumSet = std.EnumSet;
+
 const tls = @import("tls");
-const Handshake = tls.ClientHandshake;
-const RecordBuffer = tls.RecordBuffer;
-const frame = tls.frame;
 const alert = tls.alert;
-const Certificate = std.crypto.Certificate;
+const Handshake = tls.ClientHandshake;
+const frame = tls.frame;
+const RecordBuffer = tls.RecordBuffer;
+
 const Client = @This();
 
 /// Connection-wide policy. Safe to copy and reuse for every connection.

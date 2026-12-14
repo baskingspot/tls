@@ -1,7 +1,8 @@
 //! An evented batch fixture. Await leaves one read pending until cancel.
+
 const std = @import("std");
-const Io = std.Io;
 const assert = std.debug.assert;
+const Io = std.Io;
 
 pub const BatchProbe = struct {
     wait_error: ?Io.Batch.AwaitConcurrentError,

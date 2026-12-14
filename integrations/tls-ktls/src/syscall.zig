@@ -1,7 +1,7 @@
 const std = @import("std");
-const testing = std.testing;
-const posix = std.posix;
 const linux = std.os.linux;
+const posix = std.posix;
+const testing = std.testing;
 
 const ktls = @import("tls").ktls;
 

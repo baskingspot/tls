@@ -2,12 +2,13 @@
 //!
 //! These tests use real TCP sockets and external peers. They stay separate from
 //! the socketpair suite so the process and network boundary remains explicit.
+
 const std = @import("std");
 const Io = std.Io;
-const mem = std.mem;
 const net = Io.net;
-const testing = std.testing;
+const mem = std.mem;
 const Child = std.process.Child;
+const testing = std.testing;
 
 const fixtures = @import("fixtures");
 const tls_core = @import("tls");
@@ -375,7 +376,7 @@ fn mtlsServerExchange(ctx: *MtlsServerCtx) !void {
     }
 
     const request_line = try conn.reader().takeDelimiterInclusive('\n');
-    try testing.expect(mem.startsWith(u8, request_line, "GET / HTTP/1.0"));
+    try testing.expectStringStartsWith(request_line, "GET / HTTP/1.0");
     try conn.writer().writeAll(response);
     try conn.writer().flush();
     conn.close();
@@ -410,7 +411,7 @@ fn serverExchange(ctx: *ServerCtx) !void {
     try testing.expectEqualStrings(alpn, conn.selectedAlpn().?);
     ctx.suite = conn.info().cipher_suite;
     const request_line = try conn.reader().takeDelimiterInclusive('\n');
-    try testing.expect(mem.startsWith(u8, request_line, "GET / HTTP/1.0"));
+    try testing.expectStringStartsWith(request_line, "GET / HTTP/1.0");
     try conn.writer().writeAll(response);
     try conn.writer().flush();
     conn.close();
@@ -532,7 +533,7 @@ test "tls_std.Client interoperates with openssl s_server" {
     try conn.writer().writeAll(request);
     try conn.writer().flush();
     const status_line = try conn.reader().takeDelimiterInclusive('\n');
-    try testing.expect(mem.startsWith(u8, status_line, "HTTP/1.0 200"));
+    try testing.expectStringStartsWith(status_line, "HTTP/1.0 200");
     conn.close();
 }
 
@@ -569,7 +570,7 @@ test "tls_std.Client verifies an address-literal host against an IP SAN" {
     try conn.writer().writeAll(request);
     try conn.writer().flush();
     const status_line = try conn.reader().takeDelimiterInclusive('\n');
-    try testing.expect(mem.startsWith(u8, status_line, "HTTP/1.0 200"));
+    try testing.expectStringStartsWith(status_line, "HTTP/1.0 200");
     conn.close();
 }
 
@@ -671,7 +672,7 @@ test "tls_std.Client credentials interoperate with openssl s_server -Verify" {
     try conn.writer().writeAll(request);
     try conn.writer().flush();
     const status_line = try conn.reader().takeDelimiterInclusive('\n');
-    try testing.expect(mem.startsWith(u8, status_line, "HTTP/1.0 200"));
+    try testing.expectStringStartsWith(status_line, "HTTP/1.0 200");
     conn.close();
 }
 

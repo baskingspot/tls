@@ -1,16 +1,18 @@
 //! Independent TLS peer over real sockets. Only this test adapter owns I/O.
+
 const std = @import("std");
-const Allocator = std.mem.Allocator;
+const c = std.c;
+const Bundle = std.crypto.Certificate.Bundle;
 const assert = std.debug.assert;
 const Io = std.Io;
-const c = std.c;
+const Allocator = std.mem.Allocator;
 const testing = std.testing;
+
+const fixtures = @import("fixtures");
 const tls = @import("tls");
 const transport = @import("tls_nonblocking");
 const Server = transport.Server;
 const SocketClient = transport.SocketClient;
-const fixtures = @import("fixtures");
-const Bundle = std.crypto.Certificate.Bundle;
 
 const Context = struct {
     listener: Io.net.Server,

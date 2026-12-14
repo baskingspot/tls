@@ -3,9 +3,11 @@
 //! The engine's verification code takes a caller-owned
 //! `std.crypto.Certificate.Bundle`. That type allocates, so it lives out here
 //! rather than in `src/`, next to the transport whose `Options` takes it.
+
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const Certificate = std.crypto.Certificate;
+const Allocator = std.mem.Allocator;
+
 const TlsCertificate = @import("tls").Certificate;
 const der = @import("tls").der;
 

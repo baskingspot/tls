@@ -5,19 +5,22 @@
 //! owns the socket, its lifetime, and ALPN policy. All calls on one connection
 //! must be serial. Initialize the value in its final location and do not move
 //! or copy it while initialized.
+
 const std = @import("std");
-const Io = std.Io;
-const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
+const Bundle = std.crypto.Certificate.Bundle;
 const secureZero = std.crypto.secureZero;
-const testing = std.testing;
+const assert = std.debug.assert;
+const Io = std.Io;
 const net = Io.net;
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
 
 const tls = @import("tls");
+const Handshake = tls.ClientHandshake;
+
 const anchors = @import("anchors.zig");
 const Client = @import("Client.zig");
-const Handshake = tls.ClientHandshake;
-const Bundle = std.crypto.Certificate.Bundle;
+
 const SocketClient = @This();
 
 pub const Options = struct {

@@ -1,13 +1,16 @@
 //! Caller-driven TLS 1.3 server transport. No socket or runtime dependency.
 //! Input records decrypt in place. One output record bounds TX backpressure.
+
 const std = @import("std");
 const assert = std.debug.assert;
 const EnumSet = std.EnumSet;
+
 const tls = @import("tls");
-const Handshake = tls.ServerHandshake;
-const RecordBuffer = tls.RecordBuffer;
-const frame = tls.frame;
 const alert = tls.alert;
+const frame = tls.frame;
+const RecordBuffer = tls.RecordBuffer;
+const Handshake = tls.ServerHandshake;
+
 const Server = @This();
 
 /// Listener-wide configuration. It is safe to copy and reuse for every accept.

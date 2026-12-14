@@ -23,15 +23,12 @@
 //! RFC 7468 §2 (PEM framing).
 
 const std = @import("std");
-const builtin = @import("builtin");
+const Certificate = std.crypto.Certificate;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const Certificate = std.crypto.Certificate;
-const anchors = @import("tls_nonblocking").anchors;
+const builtin = @import("builtin");
 
-/// PEM framing, base64, and the DER pre-check, all shared with
-/// `tls_nonblocking.anchors`.
-pub const Error = anchors.Error;
+const anchors = @import("tls_nonblocking").anchors;
 
 /// Add every PEM CERTIFICATE block in `pem` to `bundle` and return how many
 /// anchors the bundle gained. Nothing touches the filesystem. The ownership and
@@ -39,6 +36,9 @@ pub const Error = anchors.Error;
 /// a later block leaves the anchors added before it, so drop the bundle rather
 /// than truncating `bundle.bytes`. RFC 7468 §2, RFC 5280 §4.1.
 pub const addCertsFromPemBytes = anchors.addCertsFromPemBytes;
+/// PEM framing, base64, and the DER pre-check, all shared with
+/// `tls_nonblocking.anchors`.
+pub const Error = anchors.Error;
 
 pub const LoadError = Error ||
     Certificate.Bundle.RescanError ||

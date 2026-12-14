@@ -1,5 +1,9 @@
 const std = @import("std");
 
+const fixtures = @import("fixtures");
+const tls = @import("tls");
+const tls_ktls = @import("tls_ktls");
+
 // Zig 0.17's `zig fmt` rewrites the enum builtins into `@backingInt` forms
 // that Zig 0.16 cannot compile. This example has its own copy of the two
 // shims because a separate module for the same file is rejected by the build.
@@ -16,9 +20,6 @@ const posix = std.posix;
 const Io = std.Io;
 const print = std.debug.print;
 const linux = std.os.linux;
-const tls = @import("tls");
-const tls_ktls = @import("tls_ktls");
-const fixtures = @import("fixtures");
 
 const host = "127.0.0.1";
 const server_name = "ztls.server.test";

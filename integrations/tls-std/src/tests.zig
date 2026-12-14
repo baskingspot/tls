@@ -3,20 +3,21 @@
 //! These live outside `root.zig` because they need certificate fixtures, and
 //! the library module must not carry a test-fixture dependency into consumer
 //! builds. Everything here goes through the public surface only.
+
 const std = @import("std");
-const builtin = @import("builtin");
+const assert = std.debug.assert;
 const Io = std.Io;
 const net = Io.net;
 const mem = std.mem;
 const posix = std.posix;
-const assert = std.debug.assert;
 const testing = std.testing;
+const builtin = @import("builtin");
 
 const fixtures = @import("fixtures");
 const tls_core = @import("tls");
+const frame = tls_core.frame;
 const tls = @import("tls_std");
 
-const frame = tls_core.frame;
 const test_cert_der: []const u8 = &fixtures.server_ecdsa_cert_der;
 const test_scalar: []const u8 = &fixtures.server_ecdsa_scalar;
 const test_host = "ztls.server.test";
@@ -1850,7 +1851,7 @@ test "hasBuffered: drains coalesced records without a transport read" {
             else => return err,
         };
     }
-    try testing.expect(mem.startsWith(u8, seen.items, "one"));
+    try testing.expectStringStartsWith(seen.items, "one");
 
     // hasBuffered does not promise that the peer finished its writes. Drain
     // the remaining payload before closing, or its next send can hit EPIPE.

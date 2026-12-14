@@ -23,14 +23,15 @@
 //! you type is sent immediately and responses print as they arrive. Ctrl-D
 //! sends TLS close_notify but keeps reading until the peer replies with
 //! close_notify.
+
 const std = @import("std");
 const assert = std.debug.assert;
+const print = std.debug.print;
 const Io = std.Io;
 const net = Io.net;
 const mem = std.mem;
 const posix = std.posix;
 const testing = std.testing;
-const print = std.debug.print;
 
 const tls = @import("tls_std");
 

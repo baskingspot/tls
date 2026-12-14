@@ -1,14 +1,19 @@
 //! Public API tests over a byte stream with deterministic fragmentation.
+
 const std = @import("std");
 const assert = std.debug.assert;
-const testing = std.testing;
 const Io = std.Io;
+const testing = std.testing;
+
+const fixtures = @import("fixtures");
 const tls = @import("tls");
+const PrivateKey = tls.signature.PrivateKey;
 const transport = @import("tls_nonblocking");
 const Server = transport.Server;
 const SocketClient = transport.SocketClient;
-const PrivateKey = tls.signature.PrivateKey;
-const fixtures = @import("fixtures");
+const anchors = @import("tls_nonblocking").anchors;
+const TransportClient = @import("tls_nonblocking").Client;
+
 const interop_tests = @import("interop_tests.zig");
 
 comptime {
@@ -1105,8 +1110,6 @@ test "deinit: idempotent before and after handshake, borrowed storage stays call
 }
 
 // --- Trust anchors from PEM bytes -------------------------------------------
-
-const anchors = @import("tls_nonblocking").anchors;
 const Certificate = std.crypto.Certificate;
 const anchor_time = fixtures.key_capacity_time;
 
@@ -1401,8 +1404,6 @@ test "anchors: a failed block leaves earlier anchors usable" {
 }
 
 // --- Client transport ------------------------------------------------------
-
-const TransportClient = @import("tls_nonblocking").Client;
 
 /// One client transport against one server transport, no socket in between.
 const Wire = struct {

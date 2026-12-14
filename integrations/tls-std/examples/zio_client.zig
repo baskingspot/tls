@@ -20,15 +20,17 @@
 //!     zig build example-zio_client -- --host example.com
 //!     zig build example-zio_client -- --host example.com --timeout-ms 5
 //!     zig build example-zio_client -- --host 127.0.0.1 --port 8443 --insecure
+
 const std = @import("std");
 const assert = std.debug.assert;
+const print = std.debug.print;
 const Io = std.Io;
 const net = Io.net;
 const mem = std.mem;
-const print = std.debug.print;
 
 const tls = @import("tls_std");
 const zio = @import("zio");
+
 pub const std_options_debug_io = zio.debug_io;
 
 // Route std.log / std.debug.print through zio so they cannot block the loop.
