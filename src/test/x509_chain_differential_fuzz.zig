@@ -2,19 +2,21 @@
 //! against the selected libcrypto family's X509_verify_cert. The oracle and the
 //! engine receive identical DER, trust anchors, time, purpose, and hostname.
 //! A chain accepted by the engine and rejected by libcrypto is always a failure.
+
 const std = @import("std");
-const testing = std.testing;
-const mem = std.mem;
-const math = std.math;
-const print = std.debug.print;
 const assert = std.debug.assert;
+const print = std.debug.print;
+const math = std.math;
+const mem = std.mem;
+const testing = std.testing;
+
+const fixtures = @import("fixtures");
+const c = @import("openssl_c");
 
 const certificate = @import("../certificate.zig");
 const Certificate = @import("../certificate_parser.zig");
 const DerElement = Certificate.der.Element;
-const fixtures = @import("fixtures");
 const fuzz_compat = @import("../fuzz_compat.zig");
-const c = @import("openssl_c");
 
 const Purpose = enum {
     server,

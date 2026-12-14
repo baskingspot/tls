@@ -3,21 +3,23 @@
 //! HKDF (RFC 5869) over hmac.zig and the libcrypto-backed SHA-2 types in
 //! crypto/sha2.zig (#138), with TLS 1.3-specific label expansion per
 //! RFC 8446 §7.1 and §7.3.
+
 const std = @import("std");
-const stdx = @import("stdx");
-const assert = std.debug.assert;
 const crypto = std.crypto;
+const assert = std.debug.assert;
 const testing = std.testing;
 
-const aead = @import("aead.zig");
 const backend = @import("crypto");
+const sha2 = backend.sha2;
+const stdx = @import("stdx");
+
+const aead = @import("aead.zig");
+const Iv = @import("aead.zig").Iv;
 const capabilities = @import("capabilities.zig");
 const CipherSuite = @import("cipher_suite.zig").CipherSuite;
 const hmac = @import("hmac.zig");
-const Iv = @import("aead.zig").Iv;
 const memx = @import("memx.zig");
 const RecordLayer = @import("RecordLayer.zig");
-const sha2 = backend.sha2;
 
 /// The provision source that selects the binder label in RFC 8446 §7.1.
 pub const PskKind = enum { external, resumption };

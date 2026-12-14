@@ -2,12 +2,14 @@
 //!
 //! RFC 8446 §4.2.7, §4.2.8, RFC 10024 §4, §7, and
 //! draft-ietf-tls-mlkem §4.
+
 const std = @import("std");
 const testing = std.testing;
 
 const ParameterSet = @import("crypto").ParameterSet;
-const x25519 = @import("x25519.zig");
+
 const ec_kex = @import("ec_kex.zig");
+const x25519 = @import("x25519.zig");
 
 /// The two NIST curves, instantiated once from the shared factory in
 /// `ec_kex.zig`. The registry below reads their wire sizes from here.

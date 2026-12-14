@@ -6,42 +6,44 @@
 //! 1–253-octet HostName length policy to encoding, length preflight, and parsing.
 //! A null server_name omits SNI. A present empty name is invalid.
 //! Callers own DNS label validation and IDNA conversion.
+
 const std = @import("std");
 const assert = std.debug.assert;
-const testing = std.testing;
-const fuzz_compat = @import("fuzz_compat.zig");
 const mem = std.mem;
 const meta = std.meta;
+const testing = std.testing;
+
+const stdx = @import("stdx");
+const buffer = stdx.buffer;
 
 const alpn_mod = @import("alpn.zig");
-const AlpnProtocols = alpn_mod.Protocols;
 const AlpnError = alpn_mod.Error;
+const AlpnProtocols = alpn_mod.Protocols;
 const capabilities = @import("capabilities.zig");
-const CompressionMethod = @import("compression_method.zig").CompressionMethod;
+const supported_certificate_signature_schemes = capabilities.current.certificate_signature_schemes;
+const cert_sig_scheme_count = supported_certificate_signature_schemes.len;
+const supported_signature_schemes = capabilities.current.certificate_verify_schemes;
+const sig_scheme_count = supported_signature_schemes.len;
 const supported_cipher_suites = capabilities.current.cipher_suites;
 const cipher_suite_count = supported_cipher_suites.len;
-const supported_signature_schemes = capabilities.current.certificate_verify_schemes;
-const supported_certificate_signature_schemes = capabilities.current.certificate_signature_schemes;
-const sig_scheme_count = supported_signature_schemes.len;
-const cert_sig_scheme_count = supported_certificate_signature_schemes.len;
+const CompressionMethod = @import("compression_method.zig").CompressionMethod;
+const ec_kex = @import("ec_kex.zig");
+const p256 = ec_kex.p256;
+const p384 = ec_kex.p384;
 const extension_type = @import("extension_type.zig");
 const ExtensionType = extension_type.ExtensionType;
 const OfferedExtensions = extension_type.OfferedExtensions;
+const fuzz_compat = @import("fuzz_compat.zig");
 const handshake = @import("handshake.zig");
 const kex = @import("kex.zig");
 const NamedGroup = kex.NamedGroup;
 const memx = @import("memx.zig");
-const ec_kex = @import("ec_kex.zig");
-const p256 = ec_kex.p256;
-const p384 = ec_kex.p384;
 const ProtocolVersion = @import("protocol_version.zig").ProtocolVersion;
 const root = @import("root.zig");
 const CipherSuite = root.CipherSuite;
 const Random = root.Random;
 const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
 const wire = @import("wire.zig");
-const stdx = @import("stdx");
-const buffer = stdx.buffer;
 const x25519 = @import("x25519.zig");
 
 /// RFC 8446 §4.1.2 — legacy_version is frozen at TLS 1.2.
@@ -3842,9 +3844,9 @@ test "encode: extras are framed and parse back" {
         .extra_extensions = &extras,
     });
     // The extension block ends with the caller's bytes, framed and unmodified.
-    try testing.expect(mem.endsWith(u8, msg, &.{
+    try testing.expectStringEndsWith(msg, &.{
         0x00, 0x39, 0x00, 0x04, 0xde, 0xad, 0xbe, 0xef,
-    }));
+    });
     // And the document still parses as a ClientHello.
     _ = try parse(msg, .{});
 }

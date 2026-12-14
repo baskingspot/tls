@@ -12,15 +12,17 @@
 //! - DNS-fallback-to-CN for hostname and name-constraint checking (RFC 5280 §4.2.1.10).
 
 const std = @import("std");
-const stdx = @import("stdx");
-const Io = std.Io;
 const crypto = std.crypto;
+const assert = std.debug.assert;
+const Io = std.Io;
+const mem = std.mem;
+const testing = std.testing;
+
 /// Provider seam for ML-DSA, whose verification runs inside the linked
 /// libcrypto on those backends and in tree on native.
 const backend = @import("crypto");
-const mem = std.mem;
-const testing = std.testing;
-const assert = std.debug.assert;
+const stdx = @import("stdx");
+
 /// OS trust-store loading stays std-owned; tls owns X.509 parse-and-verify.
 pub const Bundle = std.crypto.Certificate.Bundle;
 
@@ -522,8 +524,12 @@ fn writeEscapedCodePoint(w: *Io.Writer, code_point: u32) Io.Writer.Error!void {
     // Above a byte this can only come from a wide encoding; U+XXXX is enough to
     // identify it and still cannot forge output.
     out = .{
-        '\\',                            'u',                      digits[(code_point >> 12) & 0xf], digits[(code_point >> 8) & 0xf],
-        digits[(code_point >> 4) & 0xf], digits[code_point & 0xf],
+        '\\',
+        'u',
+        digits[(code_point >> 12) & 0xf],
+        digits[(code_point >> 8) & 0xf],
+        digits[(code_point >> 4) & 0xf],
+        digits[code_point & 0xf],
     };
     try w.writeAll(out[0..6]);
 }
@@ -821,12 +827,18 @@ pub const Parsed = struct {
         }
     }
 
-    fn nameConstraintSubtrees(_: []const u8, field: der.Element) NameConstraintError!der.Element.Slice {
+    fn nameConstraintSubtrees(
+        _: []const u8,
+        field: der.Element,
+    ) NameConstraintError!der.Element.Slice {
         if (field.slice.start == field.slice.end) return error.CertificateFieldHasInvalidLength;
         return field.slice;
     }
 
-    fn parseGeneralSubtree(extension: []const u8, subtree: der.Element) NameConstraintError!NameConstraintName {
+    fn parseGeneralSubtree(
+        extension: []const u8,
+        subtree: der.Element,
+    ) NameConstraintError!NameConstraintName {
         if (subtree.identifier.class != .universal or subtree.identifier.tag != .sequence)
             return error.CertificateFieldHasWrongDataType;
         const base = try der.Element.parse(extension, subtree.slice.start);
@@ -843,10 +855,16 @@ pub const Parsed = struct {
                 else => return error.CertificateFieldHasWrongDataType,
             }
         }
-        return (try supportedGeneralName(extension, base)) orelse error.CertificateNameConstraintUnsupported;
+        return (try supportedGeneralName(
+            extension,
+            base,
+        )) orelse error.CertificateNameConstraintUnsupported;
     }
 
-    fn supportedGeneralName(bytes: []const u8, elem: der.Element) NameConstraintError!?NameConstraintName {
+    fn supportedGeneralName(
+        bytes: []const u8,
+        elem: der.Element,
+    ) NameConstraintError!?NameConstraintName {
         if (elem.identifier.class != .context_specific) return error.CertificateFieldHasWrongDataType;
         const tag: GeneralNameTag = @fromBackingInt(@backingInt(elem.identifier.tag));
         return switch (tag) {
@@ -859,7 +877,10 @@ pub const Parsed = struct {
         };
     }
 
-    fn nameMatchesConstraint(name: NameConstraintName, constraint: NameConstraintName) NameConstraintError!bool {
+    fn nameMatchesConstraint(
+        name: NameConstraintName,
+        constraint: NameConstraintName,
+    ) NameConstraintError!bool {
         return switch (name.tag) {
             .dNSName => dnsNameInSubtree(name.value, constraint.value),
             .rfc822Name => emailNameInSubtree(name.value, constraint.value),
@@ -992,7 +1013,10 @@ pub const Parsed = struct {
 
         const unused_bits = extension[bit_string_elem.slice.start];
         if (unused_bits > 7) return error.CertificateHasInvalidBitString;
-        const bits: der.Element.Slice = .{ .start = bit_string_elem.slice.start + 1, .end = bit_string_elem.slice.end };
+        const bits: der.Element.Slice = .{
+            .start = bit_string_elem.slice.start + 1,
+            .end = bit_string_elem.slice.end,
+        };
         const data_len = bits.end - bits.start;
         if (data_len == 0) {
             if (unused_bits != 0) return error.CertificateHasInvalidBitString;
@@ -1174,7 +1198,10 @@ pub const Parsed = struct {
             name_i = general_name.slice.end;
             if (general_name.identifier.class != .context_specific) continue;
             const value = subject_alt_name[general_name.slice.start..general_name.slice.end];
-            switch (@as(GeneralNameTag, @fromBackingInt(@backingInt(general_name.identifier.tag)))) {
+            switch (@as(
+                GeneralNameTag,
+                @fromBackingInt(@backingInt(general_name.identifier.tag)),
+            )) {
                 .dNSName => switch (reference) {
                     .dns => |dns_name| if (checkHostName(dns_name, value)) return,
                     .ip4, .ip6 => {},
@@ -1328,7 +1355,10 @@ test "Parsed.verifyHostName accepts caller-converted A-labels" {
     );
     try parsed.verifyHostName("xn--bcher-kva.example");
     try parsed.verifyHostName("XN--BCHER-KVA.EXAMPLE");
-    try testing.expectError(error.CertificateHostMismatch, parsed.verifyHostName("bücher.example"));
+    try testing.expectError(
+        error.CertificateHostMismatch,
+        parsed.verifyHostName("bücher.example"),
+    );
 }
 
 // RFC 9525 §6.3 — a wildcard matches an A-label, not an unconverted U-label.
@@ -1342,7 +1372,10 @@ test "Parsed.verifyHostName rejects U-label references under a wildcard" {
         false,
     );
     try parsed.verifyHostName("xn--bcher-kva.example.com");
-    try testing.expectError(error.CertificateHostMismatch, parsed.verifyHostName("bücher.example.com"));
+    try testing.expectError(
+        error.CertificateHostMismatch,
+        parsed.verifyHostName("bücher.example.com"),
+    );
 }
 
 // RFC 9525 §2 and §6.3 — matching never treats raw UTF-8 as a DNS-ID.
@@ -1355,8 +1388,14 @@ test "Parsed.verifyHostName rejects matching non-ASCII DNS identities" {
         .empty,
         false,
     );
-    try testing.expectError(error.CertificateHostMismatch, parsed.verifyHostName("bücher.example"));
-    try testing.expectError(error.CertificateHostMismatch, parsed.verifyHostName("xn--bcher-kva.example"));
+    try testing.expectError(
+        error.CertificateHostMismatch,
+        parsed.verifyHostName("bücher.example"),
+    );
+    try testing.expectError(
+        error.CertificateHostMismatch,
+        parsed.verifyHostName("xn--bcher-kva.example"),
+    );
 }
 
 // RFC 9525 §6.2.1 — a reference identity that is an IPv4 address is compared
@@ -1374,7 +1413,10 @@ test "Parsed.verifyHostName matches an IPv4 reference against a four-octet SAN" 
     try testing.expectError(error.CertificateHostMismatch, parsed.verifyHostName("127.0.0.2"));
     // A dotted quad with leading zeros is not canonical text, so it is not the
     // same reference identity.
-    try testing.expectError(error.CertificateHostMismatch, parsed.verifyHostName("127.000.000.001"));
+    try testing.expectError(
+        error.CertificateHostMismatch,
+        parsed.verifyHostName("127.000.000.001"),
+    );
 }
 
 // RFC 9525 §6.2.1 — an IPv6 reference identity is compared against the
@@ -1659,7 +1701,13 @@ test "inspect: SAN kinds and values" {
     builder.raw("\x86\x13https://example.com"); // [6] URI
     builder.close(list);
 
-    var parsed = parsedForNameConstraintsTest(&buf, .empty, .{ .start = 0, .end = @intCast(builder.len) }, .empty, false);
+    var parsed = parsedForNameConstraintsTest(
+        &buf,
+        .empty,
+        .{ .start = 0, .end = @intCast(builder.len) },
+        .empty,
+        false,
+    );
     var sans = try parsed.subjectAltNames();
 
     const first = (try sans.next()).?;
@@ -1805,7 +1853,10 @@ test "Parsed.allowsKeyUsage rejects malformed empty bit payload" {
 test "Parsed.allowsExtKeyUsage finds serverAuth" {
     const server_auth_oid = [_]u8{ 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01 };
     const parsed: Parsed = .{
-        .certificate = .{ .buffer = "\x30\x0a\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x01", .index = 0 },
+        .certificate = .{
+            .buffer = "\x30\x0a\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x01",
+            .index = 0,
+        },
         .issuer_slice = .empty,
         .subject_slice = .empty,
         .common_name_slice = .empty,
@@ -1826,7 +1877,16 @@ test "Parsed.allowsExtKeyUsage finds serverAuth" {
     };
 
     try testing.expect(try parsed.allowsExtKeyUsage(&server_auth_oid));
-    try testing.expect(!try parsed.allowsExtKeyUsage(&.{ 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02 }));
+    try testing.expect(!try parsed.allowsExtKeyUsage(&.{
+        0x2b,
+        0x06,
+        0x01,
+        0x05,
+        0x05,
+        0x07,
+        0x03,
+        0x02,
+    }));
 }
 
 // RFC 5280 §4.2.1.12 — ExtKeyUsageSyntax is a SEQUENCE OF KeyPurposeId.
@@ -1961,7 +2021,10 @@ test "Parsed.verifyNameConstraints: DNS permitted subtree mismatch" {
         .empty,
         false,
     );
-    try testing.expectError(error.CertificateNameConstraintViolation, ca.verifyNameConstraints(leaf));
+    try testing.expectError(
+        error.CertificateNameConstraintViolation,
+        ca.verifyNameConstraints(leaf),
+    );
 }
 
 // RFC 5280 §4.2.1.10 — excluded dNSName subtrees override otherwise valid names.
@@ -1982,7 +2045,10 @@ test "Parsed.verifyNameConstraints: DNS excluded subtree" {
         .empty,
         false,
     );
-    try testing.expectError(error.CertificateNameConstraintViolation, ca.verifyNameConstraints(leaf));
+    try testing.expectError(
+        error.CertificateNameConstraintViolation,
+        ca.verifyNameConstraints(leaf),
+    );
 }
 
 // RFC 5280 §4.2.1.10 — a zero-length dNSName constraint matches every DNS
@@ -2005,7 +2071,10 @@ test "Parsed.verifyNameConstraints: zero-length excluded dNSName rejects any DNS
         .empty,
         false,
     );
-    try testing.expectError(error.CertificateNameConstraintViolation, ca.verifyNameConstraints(leaf));
+    try testing.expectError(
+        error.CertificateNameConstraintViolation,
+        ca.verifyNameConstraints(leaf),
+    );
 }
 
 // RFC 5280 §4.2.1.10 — the zero-length exclusion also binds the Common Name
@@ -2027,7 +2096,10 @@ test "Parsed.verifyNameConstraints: zero-length excluded dNSName rejects CN fall
         .{ .start = 0, .end = common_name.len },
         false,
     );
-    try testing.expectError(error.CertificateNameConstraintViolation, ca.verifyNameConstraints(leaf));
+    try testing.expectError(
+        error.CertificateNameConstraintViolation,
+        ca.verifyNameConstraints(leaf),
+    );
 }
 
 // RFC 5280 §4.2.1.10 — unlike dNSName, zero-length rfc822Name and URI
@@ -2112,7 +2184,10 @@ test "Parsed.verifyNameConstraints: wildcard SAN one label under excluded dNSNam
         .empty,
         false,
     );
-    try testing.expectError(error.CertificateNameConstraintViolation, ca.verifyNameConstraints(leaf));
+    try testing.expectError(
+        error.CertificateNameConstraintViolation,
+        ca.verifyNameConstraints(leaf),
+    );
 }
 
 // RFC 5280 §4.2.1.10 — an exclusion of the wildcard suffix itself, or of a
@@ -2137,7 +2212,10 @@ test "Parsed.verifyNameConstraints: wildcard SAN under excluded ancestors" {
             .empty,
             false,
         );
-        try testing.expectError(error.CertificateNameConstraintViolation, ca.verifyNameConstraints(leaf));
+        try testing.expectError(
+            error.CertificateNameConstraintViolation,
+            ca.verifyNameConstraints(leaf),
+        );
     }
 }
 
@@ -2184,7 +2262,10 @@ test "Parsed.verifyNameConstraints: literal SAN excluded and permitted wildcard 
         .empty,
         false,
     );
-    try testing.expectError(error.CertificateNameConstraintViolation, ca_excl.verifyNameConstraints(literal_leaf));
+    try testing.expectError(
+        error.CertificateNameConstraintViolation,
+        ca_excl.verifyNameConstraints(literal_leaf),
+    );
 
     const wild_san = "\x30\x0F\x82\x0D*.example.com";
     const wild_leaf = parsedForNameConstraintsTest(
@@ -2213,7 +2294,10 @@ test "Parsed.verifyNameConstraints: literal SAN excluded and permitted wildcard 
         .empty,
         true,
     );
-    try testing.expectError(error.CertificateNameConstraintViolation, ca_perm_host.verifyNameConstraints(wild_leaf));
+    try testing.expectError(
+        error.CertificateNameConstraintViolation,
+        ca_perm_host.verifyNameConstraints(wild_leaf),
+    );
 }
 
 // RFC 5280 §6.1.4 — every supported SAN value is checked, not just the name
@@ -2235,7 +2319,10 @@ test "Parsed.verifyNameConstraints: mixed DNS SAN violation is rejected" {
         .empty,
         false,
     );
-    try testing.expectError(error.CertificateNameConstraintViolation, ca.verifyNameConstraints(leaf));
+    try testing.expectError(
+        error.CertificateNameConstraintViolation,
+        ca.verifyNameConstraints(leaf),
+    );
 }
 
 // RFC 5280 §4.2.1.10 — when subjectAltName is absent, tls applies DNS
@@ -2343,7 +2430,10 @@ test "Parsed.verifyNameConstraints: email mailbox local part is case-sensitive" 
         .empty,
         false,
     );
-    try testing.expectError(error.CertificateNameConstraintViolation, ca.verifyNameConstraints(leaf));
+    try testing.expectError(
+        error.CertificateNameConstraintViolation,
+        ca.verifyNameConstraints(leaf),
+    );
 }
 
 // RFC 5280 §4.2.1.10 — URI constraints apply to the host portion.
@@ -2364,7 +2454,10 @@ test "Parsed.verifyNameConstraints: URI excluded subtree" {
         .empty,
         false,
     );
-    try testing.expectError(error.CertificateNameConstraintViolation, ca.verifyNameConstraints(leaf));
+    try testing.expectError(
+        error.CertificateNameConstraintViolation,
+        ca.verifyNameConstraints(leaf),
+    );
 }
 
 // RFC 5280 §4.2.1.10 / RFC 3986 §3.2 — URI constraints use the authority host,
@@ -2386,7 +2479,10 @@ test "Parsed.verifyNameConstraints: URI strips userinfo before host matching" {
         .empty,
         false,
     );
-    try testing.expectError(error.CertificateNameConstraintViolation, ca.verifyNameConstraints(leaf));
+    try testing.expectError(
+        error.CertificateNameConstraintViolation,
+        ca.verifyNameConstraints(leaf),
+    );
 }
 
 // RFC 5280 §4.2.1.10 — an explicitly encoded minimum of zero is equivalent to
@@ -2430,7 +2526,10 @@ test "Parsed.verifyNameConstraints: critical unsupported subtree is rejected" {
         .empty,
         false,
     );
-    try testing.expectError(error.CertificateNameConstraintUnsupported, ca.verifyNameConstraints(leaf));
+    try testing.expectError(
+        error.CertificateNameConstraintUnsupported,
+        ca.verifyNameConstraints(leaf),
+    );
 }
 
 // RFC 5280 §4.2 — non-critical unsupported extensions are outside the relying
@@ -2495,8 +2594,14 @@ pub fn parse(cert: Certificate) ParseError!Parsed {
 
     const pub_key_info = try der.Element.parse(cert_bytes, subject.slice.end);
     const pub_key_signature_algorithm = try der.Element.parse(cert_bytes, pub_key_info.slice.start);
-    const pub_key_algo_elem = try der.Element.parse(cert_bytes, pub_key_signature_algorithm.slice.start);
-    const pub_key_algo: Parsed.PubKeyAlgo = switch (try parseAlgorithmCategory(cert_bytes, pub_key_algo_elem)) {
+    const pub_key_algo_elem = try der.Element.parse(
+        cert_bytes,
+        pub_key_signature_algorithm.slice.start,
+    );
+    const pub_key_algo: Parsed.PubKeyAlgo = switch (try parseAlgorithmCategory(
+        cert_bytes,
+        pub_key_algo_elem,
+    )) {
         .rsaEncryption => rsa_encryption: {
             try parseRsaEncryptionParameters(
                 cert_bytes,
@@ -2640,7 +2745,10 @@ pub fn parse(cert: Certificate) ParseError!Parsed {
                 .key_usage => key_usage_slice = ext_bytes_elem.slice,
                 .ext_key_usage => ext_key_usage_slice = ext_bytes_elem.slice,
                 .basic_constraints => {
-                    const basic_constraints = try parseBasicConstraints(cert_bytes, ext_bytes_elem.slice);
+                    const basic_constraints = try parseBasicConstraints(
+                        cert_bytes,
+                        ext_bytes_elem.slice,
+                    );
                     is_ca = basic_constraints.is_ca;
                     basic_constraints_path_len = basic_constraints.path_len;
                 },
@@ -2687,7 +2795,10 @@ const BasicConstraints = struct {
     path_len: ?u8 = null,
 };
 
-fn parseBasicConstraints(bytes: []const u8, extension_slice: der.Element.Slice) ParseError!BasicConstraints {
+fn parseBasicConstraints(
+    bytes: []const u8,
+    extension_slice: der.Element.Slice,
+) ParseError!BasicConstraints {
     const sequence = try der.Element.parse(bytes, extension_slice.start);
     if (sequence.identifier.tag != .sequence) return error.CertificateFieldHasWrongDataType;
     if (sequence.slice.end != extension_slice.end) return error.CertificateFieldHasInvalidLength;
@@ -2797,7 +2908,10 @@ fn contents(cert: Certificate, elem: der.Element) []const u8 {
     return cert.buffer[elem.slice.start..elem.slice.end];
 }
 
-const ParseBitStringError = error{ CertificateFieldHasWrongDataType, CertificateHasInvalidBitString };
+const ParseBitStringError = error{
+    CertificateFieldHasWrongDataType,
+    CertificateHasInvalidBitString,
+};
 
 fn parseBitString(cert: Certificate, elem: der.Element) !der.Element.Slice {
     if (elem.identifier.tag != .bitstring) return error.CertificateFieldHasWrongDataType;
@@ -2923,7 +3037,10 @@ test "parseTime rejects impossible dates and accepts leap day" {
 
     const non_leap_day: Certificate = .{ .buffer = "\x18\x0f20230229000000Z", .index = 0 };
     const non_leap_day_elem = try der.Element.parse(non_leap_day.buffer, 0);
-    try testing.expectError(error.CertificateTimeInvalid, parseTime(non_leap_day, non_leap_day_elem));
+    try testing.expectError(
+        error.CertificateTimeInvalid,
+        parseTime(non_leap_day, non_leap_day_elem),
+    );
 }
 
 fn dateToSeconds(date: Date) ParseTimeError!u64 {
@@ -3103,7 +3220,10 @@ pub const PssParameters = struct {
     }
 };
 
-fn parseSignatureAlgorithmIdentifier(bytes: []const u8, sig_algo: der.Element) ParseError!Algorithm {
+fn parseSignatureAlgorithmIdentifier(
+    bytes: []const u8,
+    sig_algo: der.Element,
+) ParseError!Algorithm {
     if (sig_algo.identifier.class != .universal or
         sig_algo.identifier.tag != .sequence or
         sig_algo.identifier.pc != .constructed)
@@ -3324,7 +3444,10 @@ fn parseSmallNonNegativeInt(bytes: []const u8, start: u32, end: u32) ParseError!
     return value;
 }
 
-fn parseAlgorithmCategory(bytes: []const u8, element: der.Element) ParseEnumError!AlgorithmCategory {
+fn parseAlgorithmCategory(
+    bytes: []const u8,
+    element: der.Element,
+) ParseEnumError!AlgorithmCategory {
     return parseEnum(AlgorithmCategory, bytes, element);
 }
 
@@ -3340,7 +3463,10 @@ fn parseExtensionId(bytes: []const u8, element: der.Element) ParseEnumError!Exte
     return parseEnum(ExtensionId, bytes, element);
 }
 
-const ParseEnumError = error{ CertificateFieldHasWrongDataType, CertificateHasUnrecognizedObjectId };
+const ParseEnumError = error{
+    CertificateFieldHasWrongDataType,
+    CertificateHasUnrecognizedObjectId,
+};
 
 fn parseEnum(comptime E: type, bytes: []const u8, element: der.Element) ParseEnumError!E {
     if (element.identifier.tag != .object_identifier)
@@ -3686,7 +3812,13 @@ pub const rsa = struct {
             try EMSA_PSS_VERIFY(msg, em, em_bit, Hash.digest_length, Hash);
         }
 
-        fn EMSA_PSS_VERIFY(msg: []const []const u8, em: []const u8, emBit: usize, sLen: usize, comptime Hash: type) VerifyError!void {
+        fn EMSA_PSS_VERIFY(
+            msg: []const []const u8,
+            em: []const u8,
+            emBit: usize,
+            sLen: usize,
+            comptime Hash: type,
+        ) VerifyError!void {
             // 1.   If the length of M is greater than the input limitation for
             //      the hash function (2^61 - 1 octets for SHA-1), output
             //      "inconsistent" and stop.
@@ -3807,7 +3939,12 @@ pub const rsa = struct {
             }
         }
 
-        fn MGF1(comptime Hash: type, out: []u8, seed: *const [Hash.digest_length]u8, len: usize) ![]u8 {
+        fn MGF1(
+            comptime Hash: type,
+            out: []u8,
+            seed: *const [Hash.digest_length]u8,
+            len: usize,
+        ) ![]u8 {
             var counter: u32 = 0;
             var idx: usize = 0;
             var hash = seed.* ++ @as([4]u8, undefined);
@@ -3885,7 +4022,11 @@ pub const rsa = struct {
             if (!std.mem.eql(u8, &em_dec, &em)) return error.InvalidSignature;
         }
 
-        fn EMSA_PKCS1_V1_5_ENCODE(msg: []const []const u8, comptime emLen: usize, comptime Hash: type) VerifyError![emLen]u8 {
+        fn EMSA_PKCS1_V1_5_ENCODE(
+            msg: []const []const u8,
+            comptime emLen: usize,
+            comptime Hash: type,
+        ) VerifyError![emLen]u8 {
             comptime var em_index = emLen;
             var em: [emLen]u8 = undefined;
 
@@ -3973,11 +4114,17 @@ pub const rsa = struct {
 
         pub const FromBytesError = error{CertificatePublicKeyInvalid};
 
-        pub fn fromBytes(pub_bytes: []const u8, modulus_bytes: []const u8) FromBytesError!PublicKey {
+        pub fn fromBytes(
+            pub_bytes: []const u8,
+            modulus_bytes: []const u8,
+        ) FromBytesError!PublicKey {
             // Reject modulus below 512 bits.
             // 512-bit RSA was factored in 1999, so this limit barely means anything,
             // but establish some limit now to ratchet in what we can.
-            const _n = Modulus.fromBytes(modulus_bytes, .big) catch return error.CertificatePublicKeyInvalid;
+            const _n = Modulus.fromBytes(
+                modulus_bytes,
+                .big,
+            ) catch return error.CertificatePublicKeyInvalid;
             if (_n.bits() < 512) return error.CertificatePublicKeyInvalid;
 
             // Exponent must be odd and greater than 2.
@@ -3995,7 +4142,11 @@ pub const rsa = struct {
             while (e_offset < pub_bytes.len and pub_bytes[e_offset] == 0) : (e_offset += 1) {}
             const e_bytes = pub_bytes[e_offset..];
             if (e_bytes.len == 0 or e_bytes.len > 4) return error.CertificatePublicKeyInvalid;
-            const _e = Fe.fromBytes(_n, e_bytes, .big) catch return error.CertificatePublicKeyInvalid;
+            const _e = Fe.fromBytes(
+                _n,
+                e_bytes,
+                .big,
+            ) catch return error.CertificatePublicKeyInvalid;
             if (!_e.isOdd()) return error.CertificatePublicKeyInvalid;
             const e_v = _e.toPrimitive(u32) catch return error.CertificatePublicKeyInvalid;
             if (e_v < 2) return error.CertificatePublicKeyInvalid;
@@ -4008,7 +4159,10 @@ pub const rsa = struct {
 
         pub const ParseDerError = der.Element.ParseError || error{CertificateFieldHasWrongDataType};
 
-        pub fn parseDer(pub_key: []const u8) ParseDerError!struct { modulus: []const u8, exponent: []const u8 } {
+        pub fn parseDer(pub_key: []const u8) ParseDerError!struct {
+            modulus: []const u8,
+            exponent: []const u8,
+        } {
             const pub_key_seq = try der.Element.parse(pub_key, 0);
             if (pub_key_seq.identifier.class != .universal or
                 pub_key_seq.identifier.tag != .sequence or

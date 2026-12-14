@@ -5,12 +5,13 @@
 //! arbitrary application data back to the peer until close_notify.
 //!
 //! This is test harness code; allocators and I/O are acceptable here.
+
 const std = @import("std");
+const ascii = std.ascii;
+const print = std.debug.print;
 const Io = std.Io;
 const mem = std.mem;
 const posix = std.posix;
-const print = std.debug.print;
-const ascii = std.ascii;
 const builtin = @import("builtin");
 
 const tls = @import("tls");

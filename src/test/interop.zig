@@ -1,19 +1,19 @@
 const std = @import("std");
-const heap = std.heap;
-const mem = std.mem;
-const Io = std.Io;
-const testing = std.testing;
 const assert = std.debug.assert;
-const Child = std.process.Child;
-const Allocator = mem.Allocator;
-const IpAddress = Io.net.IpAddress;
-const Stream = Io.net.Stream;
-const Server = Io.net.Server;
+const heap = std.heap;
+const Io = std.Io;
 const path = Io.Dir.path;
-
-const fixtures = @import("fixtures");
+const IpAddress = Io.net.IpAddress;
+const Server = Io.net.Server;
+const Stream = Io.net.Stream;
+const mem = std.mem;
+const Allocator = mem.Allocator;
+const Child = std.process.Child;
+const testing = std.testing;
 
 const entropy = @import("crypto").entropy;
+const fixtures = @import("fixtures");
+
 const tls = @import("../root.zig");
 
 test {

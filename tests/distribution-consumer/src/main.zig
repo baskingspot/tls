@@ -1,7 +1,8 @@
 const std = @import("std");
-const tls = @import("tls");
-const integration = @import("integration");
+
 const options = @import("consumer_options");
+const integration = @import("integration");
+const tls = @import("tls");
 
 comptime {
     _ = tls.RecordBuffer;

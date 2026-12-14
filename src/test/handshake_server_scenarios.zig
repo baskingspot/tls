@@ -1,22 +1,30 @@
 //! Black-box server scenarios over the public record-engine API.
+
 const std = @import("std");
-const assert = std.debug.assert;
 const crypto = std.crypto;
-const mem = std.mem;
+const assert = std.debug.assert;
 const print = std.debug.print;
+const mem = std.mem;
 const testing = std.testing;
+
+const backend = @import("crypto");
+const Sha256 = backend.sha2.Sha256;
+const Sha384 = backend.sha2.Sha384;
+const stdx = @import("stdx");
+const buffer = stdx.buffer;
 
 const aead = @import("../aead.zig");
 const alert = @import("../alert.zig");
-const backend = @import("crypto");
 const capabilities = @import("../capabilities.zig");
 const certificate = @import("../certificate.zig");
-const Certificate = @import("../certificate_parser.zig");
 const CertificateChain = @import("../certificate_chain.zig").CertificateChain;
+const Certificate = @import("../certificate_parser.zig");
 const certificate_request = @import("../certificate_request.zig");
 const client_hello = @import("../client_hello.zig");
 const ClientHandshake = @import("../ClientHandshake.zig");
 const ec_kex = @import("../ec_kex.zig");
+const p256 = ec_kex.p256;
+const p384 = ec_kex.p384;
 const encrypted_extensions = @import("../encrypted_extensions.zig");
 const EstablishedSession = @import("../EstablishedSession.zig");
 const extension_type = @import("../extension_type.zig");
@@ -25,32 +33,16 @@ const frame = @import("../frame.zig");
 const fuzz_compat = @import("../fuzz_compat.zig");
 const handshake = @import("../handshake.zig");
 const hkdf = @import("../hkdf.zig");
+const PskKind = hkdf.PskKind;
 const hybrid_kex = @import("../hybrid_kex.zig");
+const NamedGroup = @import("../kex.zig").NamedGroup;
 const level = @import("../level.zig");
 const memx = @import("../memx.zig");
-const NamedGroup = @import("../kex.zig").NamedGroup;
-const p256 = ec_kex.p256;
-const p384 = ec_kex.p384;
 const RecordLayer = @import("../RecordLayer.zig");
 const root = @import("../root.zig");
-const server_hello = @import("../server_hello.zig");
-const signature = @import("../signature.zig");
-const SignatureScheme = @import("../signature_scheme.zig").SignatureScheme;
-const stdx = @import("stdx");
-const traffic_secrets = @import("../traffic_secrets.zig");
-const transcript_util = @import("../transcript.zig");
-const wiremod = @import("../wire.zig");
-const x25519 = @import("../x25519.zig");
-
-const buffer = stdx.buffer;
 const CipherSuite = root.CipherSuite;
-const HashArm = @import("../suite_state.zig").HashArm;
-const PskKind = hkdf.PskKind;
 const Random = root.Random;
-const Sha256 = backend.sha2.Sha256;
-const Sha384 = backend.sha2.Sha384;
-const Suite = @import("../suite_state.zig").Suite;
-
+const server_hello = @import("../server_hello.zig");
 const ServerHandshake = @import("../ServerHandshake.zig");
 const ClientAuthPolicy = ServerHandshake.ClientAuthPolicy;
 const ClientFinishedError = ServerHandshake.ClientFinishedError;
@@ -66,18 +58,25 @@ const KeyPairs = ServerHandshake.KeyPairs;
 const KeyUpdateRequest = ServerHandshake.KeyUpdateRequest;
 const PrepareTicketError = ServerHandshake.PrepareTicketError;
 const PskEntry = ServerHandshake.PskEntry;
-const PskQuery = ServerHandshake.PskQuery;
 const PskLookup = ServerHandshake.PskLookup;
+const PskQuery = ServerHandshake.PskQuery;
 const ReceiveEvent = ServerHandshake.ReceiveEvent;
 const ServerConfig = ServerHandshake.ServerConfig;
 const State = ServerHandshake.State;
 const TicketParams = ServerHandshake.TicketParams;
 const TicketPsk = ServerHandshake.TicketPsk;
 const TicketSendError = ServerHandshake.TicketSendError;
+const signature = @import("../signature.zig");
+const SignatureScheme = @import("../signature_scheme.zig").SignatureScheme;
+const HashArm = @import("../suite_state.zig").HashArm;
+const Suite = @import("../suite_state.zig").Suite;
+const traffic_secrets = @import("../traffic_secrets.zig");
+const transcript_util = @import("../transcript.zig");
+const wiremod = @import("../wire.zig");
+const x25519 = @import("../x25519.zig");
 
 const compatibility_ccs_len = frame.header_len + 1;
 const handshake_header_len = 4;
-const max_client_leaf_pub_key = 1024;
 const max_new_session_tickets = handshake.max_post_handshake_new_session_tickets;
 const max_post_handshake_messages = handshake.max_post_handshake_messages;
 const max_retry_psk_identities = 8;
@@ -131,16 +130,6 @@ fn sendChainScenario(
     const record = (try server.sendServerFlight(out)).?;
     server.completeWrite();
     return record;
-}
-
-fn sendPreparedScenario(
-    server: *ServerHandshake,
-    certs_der: []const []const u8,
-    signer: signature.Signer,
-    out: []u8,
-) FlightError![]const u8 {
-    try setScenarioCredentials(server, certs_der, signer);
-    return (try server.sendServerFlight(out)).?;
 }
 
 fn sendTestFlight(self: *ServerHandshake, out: []u8) ![]const u8 {
@@ -6124,11 +6113,10 @@ test "handleRecord: client KeyUpdate(update_not_requested) ratchets rx only" {
         rx_ktls_0.key[0..rx_ktls_0.key_len],
         rx_ktls_1.key[0..rx_ktls_1.key_len],
     ));
-    try testing.expect(mem.eql(
-        u8,
+    try testing.expectEqualStrings(
         tx_ktls_0.key[0..tx_ktls_0.key_len],
         tx_ktls_1.key[0..tx_ktls_1.key_len],
-    ));
+    );
     try testing.expectEqualSlices(u8, &(@as([8]u8, @splat(0))), &rx_ktls_1.rec_seq);
 
     var client_tx_1 = try server.rx.clone();

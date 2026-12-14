@@ -7,13 +7,14 @@
 //! rows. They used to be two copied files, and the copy drifted: the P-384
 //! draw skipped the wipe of the drawn scalar and never gained the
 //! caller-supplied-scalar entry point that P-256 had (#125).
+
 const std = @import("std");
-const stdx = @import("stdx");
 const assert = std.debug.assert;
 const testing = std.testing;
 
 const backend = @import("crypto");
 const entropy = @import("crypto").entropy;
+const stdx = @import("stdx");
 
 /// Draws a bounded `generate` may take. A rejected scalar is ~2^-32 of draws
 /// on P-256 and ~2^-194 on P-384, so the first draw is nearly always accepted;

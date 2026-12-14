@@ -1,7 +1,8 @@
 const std = @import("std");
 const Build = std.Build;
-const crypto_libs = @import("crypto_libs.zig");
+
 const passthru = @import("args.zig");
+const crypto_libs = @import("crypto_libs.zig");
 
 pub const Options = struct {
     target: Build.ResolvedTarget,

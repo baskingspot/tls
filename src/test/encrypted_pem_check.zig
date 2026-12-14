@@ -37,14 +37,14 @@
 //! `alarm`) goes through libc on Linux and macOS; reads use `std.posix.read`,
 //! whose `error.WouldBlock` is the typed form of "this non-blocking fd is
 //! empty".
+
 const std = @import("std");
-const mem = std.mem;
 const print = std.debug.print;
-const tls = @import("tls");
+const mem = std.mem;
+
 const fixtures = @import("fixtures");
-
 const c = @import("pty_c");
-
+const tls = @import("tls");
 const PrivateKey = tls.signature.PrivateKey;
 
 /// File descriptors are C `int` here: everything that creates, dupes, or

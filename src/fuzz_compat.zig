@@ -1,7 +1,8 @@
 //! Adapter from std.testing.fuzz's Smith-driven input to byte-slice targets.
+
 const std = @import("std");
-const testing = std.testing;
 const mem = std.mem;
+const testing = std.testing;
 
 const max_input_len = 64 * 1024;
 

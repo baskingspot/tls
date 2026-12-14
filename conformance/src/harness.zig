@@ -1,11 +1,11 @@
 const std = @import("std");
 const Io = std.Io;
 
+const fixtures = @import("fixtures");
 const tls = @import("tls");
 
 pub const Stream = Io.net.Stream;
 
-const fixtures = @import("fixtures");
 const cert_der: []const u8 = &fixtures.server_ecdsa_cert_der;
 const scalar: []const u8 = &fixtures.server_ecdsa_scalar;
 

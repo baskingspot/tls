@@ -1,8 +1,10 @@
 //! Ed25519 credential and handshake coverage shared by native and libcrypto.
+
 const std = @import("std");
 const testing = std.testing;
 
 const fixtures = @import("fixtures");
+
 const tls = @import("../root.zig");
 
 const Loader = enum { pem_auto, der_auto, seed };

@@ -1,15 +1,16 @@
 //! TLS 1.3 EncryptedExtensions handshake message parsing.
 //!
 //! RFC 8446 §4.3.1
+
 const std = @import("std");
 const mem = std.mem;
 const testing = std.testing;
 
 const extension_type = @import("extension_type.zig");
-const frame = @import("frame.zig");
-const fuzz_compat = @import("fuzz_compat.zig");
 const ExtensionType = extension_type.ExtensionType;
 const OfferedExtensions = extension_type.OfferedExtensions;
+const frame = @import("frame.zig");
+const fuzz_compat = @import("fuzz_compat.zig");
 const handshake = @import("handshake.zig");
 const memx = @import("memx.zig");
 const wire = @import("wire.zig");

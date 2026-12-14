@@ -14,6 +14,7 @@
 //! `certificate_expired`, or `bad_certificate` depending on which check
 //! failed. Integrations project errors through `classify` and alerts through
 //! `alert.alertForError`.
+
 const std = @import("std");
 const testing = std.testing;
 

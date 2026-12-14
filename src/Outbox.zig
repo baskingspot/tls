@@ -4,6 +4,7 @@
 //! `write(bytes) !usize`; returning 0 means the transport made no progress
 //! (for example, WouldBlock). The queued record slice is borrowed and must stay
 //! valid until `writeBlocked()` becomes false.
+
 const std = @import("std");
 const assert = std.debug.assert;
 const testing = std.testing;

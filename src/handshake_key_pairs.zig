@@ -2,16 +2,18 @@
 //!
 //! TLS 1.3 ClientHello may carry multiple KeyShareEntry values, so this is a
 //! small product type rather than a tagged union.
+
 const std = @import("std");
-const stdx = @import("stdx");
+const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
-const assert = std.debug.assert;
 
-const NamedGroup = @import("kex.zig").NamedGroup;
+const stdx = @import("stdx");
+
 const ec_kex = @import("ec_kex.zig");
 const p256 = ec_kex.p256;
 const p384 = ec_kex.p384;
+const NamedGroup = @import("kex.zig").NamedGroup;
 const x25519 = @import("x25519.zig");
 
 pub const KeyPairs = struct {

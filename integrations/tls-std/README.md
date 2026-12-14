@@ -686,7 +686,7 @@ just `cd` into this directory — direnv loads it via `.envrc`.
 just build             # smoke executable
 just test              # unit + round-trip + OpenSSL interop + example tests
 just build-examples    # compile every example (no peer required)
-just lint              # zig fmt, ziglint, workspace std-alias rules
+just lint              # ziglint fmt, ziglint, workspace std-alias rules
 just ci                # everything above
 ```
 

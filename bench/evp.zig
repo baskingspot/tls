@@ -1,7 +1,8 @@
 const std = @import("std");
 
-const testingx = @import("testingx");
 const c = @import("c").openssl;
+const testingx = @import("testingx");
+
 const Suite = struct {
     name: []const u8,
     cipher: *const fn () callconv(.c) ?*const c.EVP_CIPHER,

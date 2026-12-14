@@ -82,15 +82,12 @@
               ];
             in
             rec {
-              # Lint against the supported API surface from every shell.
-              lint = [ config.packages."ziglint-0-17" ];
-
               # The repo's own toolset. The attr is `tls-base` because the
               # shared flake module owns `base`.
               tls-base = pkgs.mkShell {
                 name = "tls-base";
                 inputsFrom = tooling;
-                packages = commonPackages ++ lint;
+                packages = commonPackages;
                 shellHook = commonHook zig-tools;
               };
 
@@ -99,7 +96,7 @@
                 inputsFrom = tooling;
                 inherit zig-tools;
                 inherit (opensslBackend) pkgConfigPath;
-                packages = lint ++ opensslBackend.packages;
+                packages = opensslBackend.packages;
               };
 
               aws-lc = backendShell {
@@ -107,7 +104,7 @@
                 inputsFrom = tooling;
                 inherit zig-tools;
                 pkgConfigPath = "${awsLc.dev}/lib/pkgconfig";
-                packages = lint ++ [
+                packages = [
                   awsLc.dev
                   awsLc
                 ];
@@ -118,7 +115,7 @@
                 inputsFrom = tooling;
                 inherit zig-tools;
                 pkgConfigPath = "${boringsslPc}";
-                packages = lint ++ [
+                packages = [
                   pkgs.boringssl.dev
                   pkgs.boringssl
                 ];

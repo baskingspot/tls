@@ -5,13 +5,16 @@
 //! validates encapsulation keys, and encapsulates/decapsulates fixed-size
 //! ciphertexts. Keeping composition above the backend seam makes the TLS wire
 //! construction identical for OpenSSL, AWS-LC, BoringSSL, and native.
+
 const std = @import("std");
 const assert = std.debug.assert;
 const testing = std.testing;
+
 const backend = @import("crypto");
 const kem_impl = backend.kem;
 
 pub const ParameterSet = @import("crypto").ParameterSet;
+
 pub const Error = error{
     BufferTooShort,
     IdentityElement,

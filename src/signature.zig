@@ -1,21 +1,24 @@
 //! Signature helpers for TLS 1.3 CertificateVerify.
+
 const std = @import("std");
-const testing = std.testing;
-const assert = std.debug.assert;
-const mem = std.mem;
 const secureZero = std.crypto.secureZero;
 const Ed25519 = std.crypto.sign.Ed25519;
+const assert = std.debug.assert;
+const mem = std.mem;
+const testing = std.testing;
 
 const backend = @import("crypto");
 const mldsa = @import("crypto").mldsa;
+
+const capabilities = @import("capabilities.zig");
 const CertificateParser = @import("certificate_parser.zig");
 const der = CertificateParser.der;
-const capabilities = @import("capabilities.zig");
 const memx = @import("memx.zig");
 const signature_scheme = @import("signature_scheme.zig");
 const SignatureScheme = signature_scheme.SignatureScheme;
-pub const OfferedCertificateSchemes = signature_scheme.OfferedCertificateSchemes;
+
 pub const max_certificate_signature_schemes = signature_scheme.max_certificate_signature_schemes;
+pub const OfferedCertificateSchemes = signature_scheme.OfferedCertificateSchemes;
 
 /// The libcrypto loader names RSA keys and a richer error taxonomy; the native
 /// loader rejects RSA outright. Loader tests that assert libcrypto behaviour

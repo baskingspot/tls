@@ -1,11 +1,13 @@
 //! Wycheproof ML-DSA verification vectors (#250). Unmodified upstream JSON is
 //! embedded at compile time; every case calls `crypto.mldsa.verify`.
+
 const std = @import("std");
+const print = std.debug.print;
 const mem = std.mem;
 const testing = std.testing;
-const print = std.debug.print;
-const fixtures = @import("fixtures");
+
 const mldsa = @import("crypto").mldsa;
+const fixtures = @import("fixtures");
 
 const VectorFile = struct {
     algorithm: []const u8,

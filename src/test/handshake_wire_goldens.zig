@@ -20,14 +20,15 @@
 //! than pinning a shape these constants do not describe. RFC 8448 §3 and the
 //! OpenSSL interop suite remain the cross-implementation evidence; these
 //! goldens are the intra-engine regression gate.
+
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
 const print = std.debug.print;
+const testing = std.testing;
 
 const fixtures = @import("fixtures");
-const tls = @import("../root.zig");
 
+const tls = @import("../root.zig");
 const frame = tls.frame;
 
 /// Which pinned capability table this lane's first flight matches.

@@ -20,15 +20,16 @@
 //! available here: issue NewSessionTickets before extracting. kTLS callers
 //! keep using ServerHandshake.
 
-const alert = @import("alert.zig");
-const handshake = @import("handshake.zig");
 const stdx = @import("stdx");
 const buffer = stdx.buffer;
+
+const alert = @import("alert.zig");
+const frame = @import("frame.zig");
+const handshake = @import("handshake.zig");
+const NamedGroup = @import("kex.zig").NamedGroup;
 const PendingWrite = @import("pending_write.zig").PendingWrite;
 const RecordLayer = @import("RecordLayer.zig");
-const frame = @import("frame.zig");
 const Suite = @import("suite_state.zig").Suite;
-const NamedGroup = @import("kex.zig").NamedGroup;
 
 // Private on purpose: a pub self-alias is a self-referential declaration, and
 // test.zig's refAllDeclsRecursive follows it as an unbounded runtime

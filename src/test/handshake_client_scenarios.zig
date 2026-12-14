@@ -1,34 +1,36 @@
 //! Black-box client scenarios over the public record-engine API.
+
 const std = @import("std");
-const assert = std.debug.assert;
 const crypto = std.crypto;
+const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
 
+const Sha256 = @import("crypto").sha2.Sha256;
+const fixtures = @import("fixtures");
+
+const fuzz_compat = @import("../fuzz_compat.zig");
+const memx = @import("../memx.zig");
 const tls = @import("../root.zig");
 const capabilities = tls.capabilities;
+const CipherSuite = tls.CipherSuite;
 const client_hello = tls.client_hello;
 const ClientHandshake = tls.ClientHandshake;
 const Config = ClientHandshake.Config;
-const CipherSuite = tls.CipherSuite;
-const extension_type = tls.extension_type;
-const fixtures = @import("fixtures");
-const frame = tls.frame;
-const fuzz_compat = @import("../fuzz_compat.zig");
-const hkdf = tls.hkdf;
-const memx = @import("../memx.zig");
+const HandshakeReader = ClientHandshake.HandshakeReader;
 const HybridPolicy = ClientHandshake.HybridPolicy;
 const KeyPairs = ClientHandshake.KeyPairs;
+const SessionTicket = ClientHandshake.SessionTicket;
+const StartError = ClientHandshake.StartError;
+const extension_type = tls.extension_type;
+const frame = tls.frame;
+const hkdf = tls.hkdf;
 const NamedGroup = tls.kex.NamedGroup;
 const p256 = tls.p256;
 const server_hello = tls.server_hello;
-const SessionTicket = ClientHandshake.SessionTicket;
-const Sha256 = @import("crypto").sha2.Sha256;
 const signature = tls.signature;
 const SignatureScheme = tls.SignatureScheme;
-const StartError = ClientHandshake.StartError;
 const x25519 = tls.x25519;
-const HandshakeReader = ClientHandshake.HandshakeReader;
 
 test "SessionTicket.secureZero erases identity, PSK, and metadata" {
     var ticket: SessionTicket = .init(0x11111111, 0x22222222, .aes_256_gcm_sha384, 0x33333333);

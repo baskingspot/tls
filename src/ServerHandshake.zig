@@ -3,11 +3,15 @@
 //! The core owns negotiation, the transcript, and the key schedule. This file
 //! owns record framing, caller-owned reassembly, and backend record layers.
 //! No allocations and no I/O. RFC 8446 §4, §5, and Appendix A.
+
 const std = @import("std");
-const assert = std.debug.assert;
 const ascii = std.ascii;
 const crypto = std.crypto;
+const assert = std.debug.assert;
 const mem = std.mem;
+
+const stdx = @import("stdx");
+const buffer = stdx.buffer;
 
 const aead = @import("aead.zig");
 const alert = @import("alert.zig");
@@ -16,32 +20,30 @@ const certificate = @import("certificate.zig");
 const Certificate = @import("certificate_parser.zig");
 const client_hello = @import("client_hello.zig");
 const encrypted_extensions = @import("encrypted_extensions.zig");
+const EstablishedSession = @import("EstablishedSession.zig");
 const extension_type = @import("extension_type.zig");
 const frame = @import("frame.zig");
 const handshake = @import("handshake.zig");
 const handshake_core = @import("handshake_core.zig");
+const CoreError = handshake_core.Error;
+const Core = handshake_core.Server;
 const handshake_key_pairs = @import("handshake_key_pairs.zig");
 const hkdf = @import("hkdf.zig");
+const NamedGroup = @import("kex.zig").NamedGroup;
 const level = @import("level.zig");
 const NewSessionTicket = @import("NewSessionTicket.zig");
 const PendingWrite = @import("pending_write.zig").PendingWrite;
 const RecordLayer = @import("RecordLayer.zig");
-const EstablishedSession = @import("EstablishedSession.zig");
 const root = @import("root.zig");
+const CipherSuite = root.CipherSuite;
 const signature = @import("signature.zig");
-const stdx = @import("stdx");
+const Suite = @import("suite_state.zig").Suite;
 const traffic_secrets = @import("traffic_secrets.zig");
 
-const buffer = stdx.buffer;
-const CipherSuite = root.CipherSuite;
-const Core = handshake_core.Server;
-const CoreError = handshake_core.Error;
 const HandshakeBuffer = buffer.Slice(u8);
 const HandshakeReader = handshake.Reader;
 const HandshakeType = handshake.Type;
-const NamedGroup = @import("kex.zig").NamedGroup;
 const Random = root.Random;
-const Suite = @import("suite_state.zig").Suite;
 
 const ServerHandshake = @This();
 

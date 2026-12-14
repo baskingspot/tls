@@ -13,14 +13,16 @@
 //! After the handshake, all records are TLSCiphertext: the ContentType byte is
 //! always application_data (23), and the real type is smuggled inside the AEAD
 //! plaintext as TLSInnerPlaintext.
+
 const std = @import("std");
+const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
-const fuzz_compat = @import("fuzz_compat.zig");
-const assert = std.debug.assert;
 
 const stdx = @import("stdx");
 const buffer = stdx.buffer;
+
+const fuzz_compat = @import("fuzz_compat.zig");
 const memx = @import("memx.zig");
 const ProtocolVersion = @import("protocol_version.zig").ProtocolVersion;
 

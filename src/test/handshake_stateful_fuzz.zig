@@ -4,32 +4,33 @@
 //! keys, pending-write violations, sequence regressions, and partial rollback.
 
 const std = @import("std");
+const Sha256 = std.crypto.hash.sha2.Sha256;
 const assert = std.debug.assert;
+const print = std.debug.print;
 const hashInt = std.hash.int;
 const mem = std.mem;
-const print = std.debug.print;
 const testing = std.testing;
+const Smith = testing.Smith;
 
+const fixtures = @import("fixtures");
+
+const PendingWrite = @import("../pending_write.zig").PendingWrite;
 const tls = @import("../root.zig");
 const CipherSuite = tls.CipherSuite;
 const ClientHandshake = tls.ClientHandshake;
 const Event = ClientHandshake.Event;
-const KeyPairs = tls.KeyPairs;
 const KeyUpdateRequest = ClientHandshake.KeyUpdateRequest;
-const NamedGroup = tls.kex.NamedGroup;
-const PendingWrite = @import("../pending_write.zig").PendingWrite;
-const PskEntry = ServerHandshake.PskEntry;
-const PskQuery = ServerHandshake.PskQuery;
-const RecordLayer = tls.RecordLayer;
-const ServerHandshake = tls.ServerHandshake;
 const SessionTicket = ClientHandshake.SessionTicket;
-const Sha256 = std.crypto.hash.sha2.Sha256;
-const Smith = testing.Smith;
-const Suite = @import("../suite_state.zig").Suite;
-const fixtures = @import("fixtures");
 const frame = tls.frame;
 const handshake = tls.handshake;
+const NamedGroup = tls.kex.NamedGroup;
+const KeyPairs = tls.KeyPairs;
+const RecordLayer = tls.RecordLayer;
+const ServerHandshake = tls.ServerHandshake;
+const PskEntry = ServerHandshake.PskEntry;
+const PskQuery = ServerHandshake.PskQuery;
 const signature = tls.signature;
+const Suite = @import("../suite_state.zig").Suite;
 
 const max_ops = 64;
 const max_garbage_len = 64;

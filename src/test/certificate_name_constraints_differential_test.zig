@@ -21,13 +21,13 @@
 //! exact host matching per RFC 5280 §4.2.1.10.
 
 const std = @import("std");
-const testing = std.testing;
 const print = std.debug.print;
-const cert = @import("../certificate_parser.zig");
-const fuzz_compat = @import("../fuzz_compat.zig");
+const testing = std.testing;
 
+const cert = @import("../certificate_parser.zig");
 const Certificate = cert;
 const Parsed = cert.Parsed;
+const fuzz_compat = @import("../fuzz_compat.zig");
 
 const Case = struct {
     name: []const u8,

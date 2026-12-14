@@ -1,7 +1,6 @@
+const p256 = @import("../ec_kex.zig").p256;
 const Random = @import("../root.zig").Random;
 const x25519 = @import("../x25519.zig");
-const p256 = @import("../ec_kex.zig").p256;
-
 const inputs = @import("replay_inputs.zig");
 
 pub const replay_host_name = inputs.host_name;

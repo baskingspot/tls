@@ -1,9 +1,11 @@
 //! X.509 policy checks used by TLS Certificate parsing.
 //!
 //! RFC 8446 §4.4.2.2
+
 const std = @import("std");
 const mem = std.mem;
 const testing = std.testing;
+
 const capabilities = @import("capabilities.zig");
 const Certificate = @import("certificate_parser.zig");
 const fuzz_compat = @import("fuzz_compat.zig");

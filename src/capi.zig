@@ -16,13 +16,16 @@
 //! certificate verification, KeyUpdate initiation, PSK/resumption, and
 //! dynamic linking are deferred per #30.
 
-const CApi = @This();
 const std = @import("std");
-const assert = std.debug.assert;
-const testing = std.testing;
+
+const fixtures = @import("fixtures");
 
 const fuzz_compat = @import("fuzz_compat.zig");
 const tls = @import("root.zig");
+
+const CApi = @This();
+const assert = std.debug.assert;
+const testing = std.testing;
 const ClientHandshake = tls.ClientHandshake;
 const ServerHandshake = tls.ServerHandshake;
 const Config = ClientHandshake.Config;
@@ -435,8 +438,6 @@ comptime {
 // through the C ABI shims on the client side, mirroring the pattern in
 // examples/in_memory_handshake.zig. The server side uses the native Zig API
 // directly (server-side C ABI is deferred per #30).
-
-const fixtures = @import("fixtures");
 
 test "capi: baskingspot_tls_version returns a non-empty string" {
     const v = versionImpl();

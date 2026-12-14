@@ -7,12 +7,14 @@
 //!
 //! All three share the same tag length (16 bytes) and nonce length (12 bytes).
 //! Keys are derived during the handshake and held for the connection lifetime.
+
 const std = @import("std");
-const stdx = @import("stdx");
 const assert = std.debug.assert;
 const testing = std.testing;
 
 const backend = @import("crypto");
+const stdx = @import("stdx");
+
 const CipherSuite = @import("cipher_suite.zig").CipherSuite;
 const memx = @import("memx.zig");
 

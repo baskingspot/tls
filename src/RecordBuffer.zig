@@ -17,18 +17,21 @@
 //!
 //! `init` requires `min_storage` bytes so any single record fits. `initLimited`
 //! accepts smaller storage and reports legal oversized-for-storage records.
+
 const std = @import("std");
 const assert = std.debug.assert;
 const testing = std.testing;
 
 const stdx = @import("stdx");
 const buffer = stdx.buffer;
+
 const frame = @import("frame.zig");
 const RecordLayer = @import("RecordLayer.zig");
 
 /// Smallest storage that guarantees any one record fits: a full-size wire
 /// record (header + maximum ciphertext).
 pub const min_storage: usize = frame.max_wire_record_len;
+
 /// Smallest storage that can frame the smallest legal RFC 8449 protected
 /// record. Larger headers receive an explicit verdict instead of spinning.
 pub const min_limited_storage: usize = RecordLayer.overhead + 64;

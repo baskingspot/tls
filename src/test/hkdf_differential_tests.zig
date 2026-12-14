@@ -1,12 +1,12 @@
 //! Product HMAC and HKDF differentials against the provider's SHA-2.
+
 const std = @import("std");
 const testing = std.testing;
+
 const backend = @import("crypto");
-const backend_native = struct {
-    const sha2 = std.crypto.hash.sha2;
-};
-const hmac = @import("../hmac.zig");
+
 const Hkdf = @import("../hkdf.zig").Hkdf;
+const hmac = @import("../hmac.zig");
 
 fn sha2Input(buf: []u8, seed: u64) []u8 {
     var prng: std.Random.DefaultPrng = .init(seed);

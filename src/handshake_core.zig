@@ -15,6 +15,45 @@
 //! bounded post-handshake control messages. Callers may supply encoded messages
 //! or use the core's ClientHello encoders; record protection stays outside.
 
+const std = @import("std");
+
+const backend = @import("crypto");
+// Test-only module; not needed by the core itself.
+const fixtures = @import("fixtures");
+const stdx = @import("stdx");
+
+const aead = @import("aead.zig");
+const alert = @import("alert.zig");
+const capabilities = @import("capabilities.zig");
+const certificate = @import("certificate.zig");
+const CertificateChain = @import("certificate_chain.zig").CertificateChain;
+const Certificate = @import("certificate_parser.zig");
+const certificate_request = @import("certificate_request.zig");
+const CipherSuite = @import("cipher_suite.zig").CipherSuite;
+const client_hello = @import("client_hello.zig");
+const ec_kex = @import("ec_kex.zig");
+const encrypted_extensions = @import("encrypted_extensions.zig");
+const extension_type = @import("extension_type.zig");
+const finished = @import("finished.zig");
+const fuzz_compat = @import("fuzz_compat.zig");
+const handshake = @import("handshake.zig");
+const KeyPairs = @import("handshake_key_pairs.zig").KeyPairs;
+const hkdf = @import("hkdf.zig");
+const hybrid_kex = @import("hybrid_kex.zig");
+const kem_kex = @import("kem_kex.zig");
+const kex = @import("kex.zig");
+const level = @import("level.zig");
+const memx = @import("memx.zig");
+const NewSessionTicket = @import("NewSessionTicket.zig");
+const root = @import("root.zig");
+const server_hello = @import("server_hello.zig");
+const signature = @import("signature.zig");
+const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
+const suite_state = @import("suite_state.zig");
+const traffic_secrets = @import("traffic_secrets.zig");
+const wire = @import("wire.zig");
+const x25519 = @import("x25519.zig");
+
 /// RFC 8446 §4.4.1 - the HRR transcript replaces ClientHello1 with a
 /// message_hash handshake message, then absorbs the HelloRetryRequest.
 fn resetTranscriptForHrr(suite: *suite_state.Suite, ch1_hash: []const u8, hrr: []const u8) void {
@@ -114,54 +153,15 @@ pub const HandshakeSecrets = struct {
     client: [48]u8,
     server: [48]u8,
 };
-
-const std = @import("std");
 const testing = std.testing;
 const crypto = std.crypto;
 const mem = std.mem;
 const meta = std.meta;
-
-const backend = @import("crypto");
-const alert = @import("alert.zig");
-const certificate = @import("certificate.zig");
-const Certificate = @import("certificate_parser.zig");
-const NewSessionTicket = @import("NewSessionTicket.zig");
-const certificate_request = @import("certificate_request.zig");
-const client_hello = @import("client_hello.zig");
-const kex = @import("kex.zig");
-const root = @import("root.zig");
 const Random = root.Random;
-const KeyPairs = @import("handshake_key_pairs.zig").KeyPairs;
-const hkdf = @import("hkdf.zig");
-const memx = @import("memx.zig");
-const CertificateChain = @import("certificate_chain.zig").CertificateChain;
-const signature = @import("signature.zig");
-const encrypted_extensions = @import("encrypted_extensions.zig");
-const extension_type = @import("extension_type.zig");
-const finished = @import("finished.zig");
-const handshake = @import("handshake.zig");
-const level = @import("level.zig");
-const server_hello = @import("server_hello.zig");
-const aead = @import("aead.zig");
-const x25519 = @import("x25519.zig");
-const ec_kex = @import("ec_kex.zig");
 const p256 = ec_kex.p256;
 const p384 = ec_kex.p384;
-const wire = @import("wire.zig");
 const assert = std.debug.assert;
-// Test-only module; not needed by the core itself.
-const fixtures = @import("fixtures");
-const fuzz_compat = @import("fuzz_compat.zig");
-const suite_state = @import("suite_state.zig");
-const capabilities = @import("capabilities.zig");
-const hybrid_kex = @import("hybrid_kex.zig");
-const kem_kex = @import("kem_kex.zig");
-const traffic_secrets = @import("traffic_secrets.zig");
-const stdx = @import("stdx");
 const buffer = stdx.buffer;
-
-const CipherSuite = @import("cipher_suite.zig").CipherSuite;
-const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
 
 const StandaloneKemKeys = [capabilities.standalone_kem_slot_count]?kem_kex.ClientKeyPair;
 const StandaloneKemPublicBuffers =

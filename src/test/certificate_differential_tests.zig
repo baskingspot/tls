@@ -1,19 +1,20 @@
 //! TLS certificate and CertificateVerify differentials against libcrypto.
+
 const std = @import("std");
-const stdx = @import("stdx");
-const testing = std.testing;
 const assert = std.debug.assert;
+const testing = std.testing;
 
 const backend = @import("crypto");
-const certificate = @import("../certificate.zig");
-const tls_signature = @import("../signature.zig");
-const Certificate = @import("../certificate_parser.zig");
 const SignatureAlgorithm = backend.SignatureAlgorithm;
 const fixtures = @import("fixtures");
-const fuzz_compat = @import("../fuzz_compat.zig");
-const c = @import("openssl_c");
-
 const rsa_pss_key_pem = @import("fixtures").rsa_pss_key_pem;
+const c = @import("openssl_c");
+const stdx = @import("stdx");
+
+const certificate = @import("../certificate.zig");
+const Certificate = @import("../certificate_parser.zig");
+const fuzz_compat = @import("../fuzz_compat.zig");
+const tls_signature = @import("../signature.zig");
 
 fn rsaPssPublicKeyBits() ![]const u8 {
     const parsed = try Certificate.parse(.{

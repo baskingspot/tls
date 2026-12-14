@@ -3,21 +3,22 @@
 //! The backend supplies pure ML-KEM and ECDHE primitives. This module owns the
 //! role-specific key_share component order and the shared-secret concatenation
 //! required by RFC 10024, without allocating or copying whole shares.
+
 const std = @import("std");
 const assert = std.debug.assert;
 const testing = std.testing;
 
 const backend = @import("crypto");
+
 const capabilities = @import("capabilities.zig");
-const KeyPairs = @import("handshake_key_pairs.zig").KeyPairs;
-const kex = @import("kex.zig");
-const mlkem = @import("mlkem.zig");
 const ec_kex = @import("ec_kex.zig");
 const p256 = ec_kex.p256;
 const p384 = ec_kex.p384;
-const x25519 = @import("x25519.zig");
-
+const KeyPairs = @import("handshake_key_pairs.zig").KeyPairs;
+const kex = @import("kex.zig");
 const NamedGroup = kex.NamedGroup;
+const mlkem = @import("mlkem.zig");
+const x25519 = @import("x25519.zig");
 
 pub const max_client_share_len = 1665;
 pub const max_server_share_len = 1665;

@@ -11,8 +11,8 @@
 
 const std = @import("std");
 const crypto = std.crypto;
-const testing = std.testing;
 const assert = std.debug.assert;
+const testing = std.testing;
 
 /// Longest traffic secret: a SHA-384 output.
 pub const max_len = 48;

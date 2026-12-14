@@ -2,26 +2,28 @@
 //!
 //! Composes record framing, nonce construction, and AEAD to implement
 //! TLSCiphertext encrypt/decrypt. RFC 8446 §5.2
+
 const std = @import("std");
 const assert = std.debug.assert;
-const stdx = @import("stdx");
+const math = std.math;
 const mem = std.mem;
 const testing = std.testing;
-const fuzz_compat = @import("fuzz_compat.zig");
-const math = std.math;
+
+const stdx = @import("stdx");
 
 const aead_mod = @import("aead.zig");
 const Aead = aead_mod.Aead;
+const Aes128GcmKey = aead_mod.Aes128GcmKey;
+const construct = aead_mod.construct;
 const AeadContext = aead_mod.Context;
 const AeadError = aead_mod.Error;
-const Aes128GcmKey = aead_mod.Aes128GcmKey;
 const Iv = aead_mod.Iv;
 const Tag = aead_mod.Tag;
 const tag_len = aead_mod.tag_len;
-const construct = aead_mod.construct;
 const frame = @import("frame.zig");
 const ContentType = frame.ContentType;
 const Header = frame.Header;
+const fuzz_compat = @import("fuzz_compat.zig");
 const memx = @import("memx.zig");
 
 const RecordLayer = @This();

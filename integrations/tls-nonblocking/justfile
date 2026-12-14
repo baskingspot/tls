@@ -17,14 +17,14 @@ footprint:
 [doc("Format Zig and Just sources")]
 [group("check")]
 fmt:
-    zig fmt build.zig build.zig.zon src/ examples/
+    ziglint fmt build.zig build.zig.zon src/ examples/
     just --fmt
 
 [doc("Check Zig and Just sources")]
 [group("check")]
 lint:
-    zig fmt --check build.zig build.zig.zon src/ examples/
-    ziglint-0-17 build.zig src/ examples/
+    ziglint fmt --check build.zig build.zig.zon src/ examples/
+    ziglint build.zig src/ examples/
     rc=0; for rule in ../../rules/std-alias-*.yml; do ast-grep scan --custom-languages allow --rule "$rule" src examples --globs '*.zig' --report-style short || rc=1; done; exit $rc
     ast-grep scan --custom-languages allow --rule ../../rules/no-tls-owned-allocations.yml src/Server.zig --report-style short
     just --fmt --check

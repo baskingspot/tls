@@ -3,22 +3,23 @@
 //! The client side is deterministic (fixed keypair + random); OpenSSL still
 //! chooses fresh server randomness/key_share. The generated records are then
 //! frozen into a txtar archive for replay benchmarks.
+
 const std = @import("std");
+const heap = std.heap;
 const Io = std.Io;
 const mem = std.mem;
-const heap = std.heap;
 const Allocator = mem.Allocator;
 
 const tls = @import("tls");
 
 const inputs = @import("replay_inputs.zig");
-
 // One source for the recording client's fixed inputs. The replay in
 // `replay_fixture.zig` rebuilds this exact ClientHello to drive the capture, so
 // a second copy of these constants would rot into a silently unreplayable
 // fixture. This generator is a separate module and cannot import `root.zig`,
 // so it reconstructs the typed values from the same raw bytes.
 const replay_host_name = inputs.host_name;
+
 const client_random: tls.Random = .{ .data = inputs.client_random };
 const client_keypair: tls.x25519.KeyPair = .{
     .secret_key = .init(inputs.client_secret),

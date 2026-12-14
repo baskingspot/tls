@@ -1,36 +1,39 @@
 //! TLS 1.3 Certificate and CertificateVerify handshake message handling.
 //!
 //! RFC 8446 §4.4.2, §4.4.3
+
 const std = @import("std");
-const Io = std.Io;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const Sha384 = std.crypto.hash.sha2.Sha384;
 const Sha512 = std.crypto.hash.sha2.Sha512;
 const Ed25519 = std.crypto.sign.Ed25519;
-const testing = std.testing;
-const print = std.debug.print;
-const mem = std.mem;
 const assert = std.debug.assert;
-const fixtures = @import("fixtures");
-const fuzz_compat = @import("fuzz_compat.zig");
+const print = std.debug.print;
+const Io = std.Io;
+const mem = std.mem;
+const testing = std.testing;
 
-const stdx = @import("stdx");
-const buffer = stdx.buffer;
-const capabilities = @import("capabilities.zig");
-const certificate_policy = @import("certificate_policy.zig");
-pub const LeafUsage = certificate_policy.LeafUsage;
-pub const Policy = certificate_policy.Policy;
-pub const PolicyError = certificate_policy.PolicyError;
-const Certificate = @import("certificate_parser.zig");
 const ecdsa = @import("crypto").ecdsa;
 const mldsa = @import("crypto").mldsa;
+const fixtures = @import("fixtures");
+const stdx = @import("stdx");
+const buffer = stdx.buffer;
+
+const capabilities = @import("capabilities.zig");
+const Certificate = @import("certificate_parser.zig");
+const certificate_policy = @import("certificate_policy.zig");
 const extension_type = @import("extension_type.zig");
 const ExtensionType = extension_type.ExtensionType;
+const fuzz_compat = @import("fuzz_compat.zig");
 const handshake = @import("handshake.zig");
 const signature_scheme = @import("signature_scheme.zig");
 const OfferedCertificateSchemes = signature_scheme.OfferedCertificateSchemes;
-pub const SignatureScheme = signature_scheme.SignatureScheme;
 const wire = @import("wire.zig");
+
+pub const LeafUsage = certificate_policy.LeafUsage;
+pub const Policy = certificate_policy.Policy;
+pub const PolicyError = certificate_policy.PolicyError;
+pub const SignatureScheme = signature_scheme.SignatureScheme;
 
 /// Test-only overrides for the fields a certificate test varies.
 const PolicyOverrides = struct {

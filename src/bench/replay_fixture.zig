@@ -12,13 +12,14 @@
 //! - `src/test/openssl_replay_gate.zig` replays it on every `zig build test`,
 //!   so a regenerated fixture that the replay cannot consume fails a gate
 //!   instead of a benchmark.
+
 const std = @import("std");
 
-const tls = @import("../root.zig");
 const fixtures = @import("fixtures");
-const rfc8448 = @import("rfc8448.zig");
 
+const tls = @import("../root.zig");
 const RecordBuffer = tls.RecordBuffer;
+const rfc8448 = @import("rfc8448.zig");
 
 /// Feed one captured server transcript to a fresh client and require the
 /// handshake to complete. `records` is the decoded archive section; `out` must

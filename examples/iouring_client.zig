@@ -5,19 +5,18 @@
 //! emitted TLS record calls completeWrite() after the io_uring send completes.
 //! If io_uring or the peer is unavailable, this example exits non-zero instead
 //! of pretending it proved TLS.
+
 const std = @import("std");
-const Io = std.Io;
-const IoUring = std.os.linux.IoUring;
-const print = std.debug.print;
-const posix = std.posix;
 const crypto = std.crypto;
+const print = std.debug.print;
+const Io = std.Io;
+const IpAddress = Io.net.IpAddress;
+const IoUring = std.os.linux.IoUring;
+const posix = std.posix;
 const builtin = @import("builtin");
 
-const IpAddress = Io.net.IpAddress;
-
-const tls = @import("tls");
-
 const fixtures = @import("fixtures");
+const tls = @import("tls");
 
 const trust_anchor_der: []const u8 = &fixtures.server_ecdsa_cert_der;
 
@@ -28,8 +27,6 @@ comptime {
 const connect_host = "127.0.0.1";
 const server_name = "ztls.server.test";
 const port: u16 = 8443;
-
-const IoError = error{ IoUringFailed, PeerClosed };
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;

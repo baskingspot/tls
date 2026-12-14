@@ -4,9 +4,10 @@
 //! engine's classical ClientHello with fixed client secrets. Nothing else in
 //! CI reads it, so without this test a capture regenerated with the default
 //! post-quantum policy would break `just bench` and nothing else.
+
 const std = @import("std");
-const testing = std.testing;
 const print = std.debug.print;
+const testing = std.testing;
 
 const replay_fixture = @import("../bench/replay_fixture.zig");
 

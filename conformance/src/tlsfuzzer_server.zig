@@ -1,10 +1,10 @@
 const std = @import("std");
-const Io = std.Io;
 const crypto = std.crypto;
-const fmt = std.fmt;
-const mem = std.mem;
 const print = std.debug.print;
+const fmt = std.fmt;
+const Io = std.Io;
 const IpAddress = Io.net.IpAddress;
+const mem = std.mem;
 
 const tls = @import("tls");
 

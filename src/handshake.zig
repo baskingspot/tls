@@ -5,14 +5,14 @@
 //! handshake completion: record classification, KeyUpdate reassembly and
 //! ratchet discipline, the encrypted alert path, and the connected event
 //! shapes. RFC 8446 §4, §4.6.3, §5.1, §6.
-const std = @import("std");
-const testing = std.testing;
 
-const fuzz_compat = @import("fuzz_compat.zig");
+const std = @import("std");
 const assert = std.debug.assert;
+const testing = std.testing;
 
 const alert = @import("alert.zig");
 const frame = @import("frame.zig");
+const fuzz_compat = @import("fuzz_compat.zig");
 const RecordLayer = @import("RecordLayer.zig");
 const wire = @import("wire.zig");
 

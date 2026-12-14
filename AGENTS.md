@@ -75,7 +75,7 @@ missing the updated environment.
 
 The tree builds on Zig 0.17, the current stable. `nix develop` is the one shell.
 `just check` runs the debug, safe, and fast suites; CI runs `ci`,
-`check`, and the distribution smoke on 0.17. `just lint` uses `ziglint-0-17`.
+`check`, and the distribution smoke on 0.17. `just lint` uses `ziglint`.
 
 `just ci` is the gate before a push, run by CI and by hand. `just test` and
 `just integrations-ci` are subsets of it: the conformance subproject has its
@@ -250,14 +250,14 @@ provenance, or unclear ownership of generated files.
   wrong place.
 - Keep functions short. If a function doesn't fit on a screen, it probably does
   too much.
-- Format with `zig fmt`. Non-negotiable.
-- `zig fmt` is necessary but NOT sufficient: it does not enforce line length
+- Format with `ziglint fmt`. Non-negotiable.
+- `ziglint fmt` is necessary but NOT sufficient: it does not enforce line length
   (`ziglint` Z024) or the `std-alias` ast-grep rules, and `just lint-fixtures`
   rejects tracked binary fixtures (`.der`/`.bin`/`.sig` — embed DER via
   `decodeSection()` in `tests/fixtures/fixtures.zig` instead, as
-  `rsa_pss` does). Run `just lint` (full lint, not just `zig fmt --check`)
+  `rsa_pss` does). Run `just lint` (full lint, not just `ziglint fmt --check`)
   before committing, and `just ci` before pushing — a green `zig build test` +
-  `zig fmt --check` alone can still leave `just ci` red.
+  `ziglint fmt --check` alone can still leave `just ci` red.
 
 ---
 

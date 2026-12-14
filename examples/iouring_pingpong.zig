@@ -5,18 +5,17 @@
 //! socket reads/writes use io_uring. Blocking `listen`/`accept`/`connect` setup
 //! is intentionally boring; the point is proving tls's Sans-I/O record driver
 //! composes with io_uring for the TLS data path.
+
 const std = @import("std");
-const mem = std.mem;
-const Io = std.Io;
-const IoUring = std.os.linux.IoUring;
 const print = std.debug.print;
+const Io = std.Io;
+const IpAddress = Io.net.IpAddress;
+const mem = std.mem;
+const IoUring = std.os.linux.IoUring;
 const builtin = @import("builtin");
 
-const tls = @import("tls");
-
-const IpAddress = Io.net.IpAddress;
-
 const fixtures = @import("fixtures");
+const tls = @import("tls");
 
 comptime {
     if (builtin.os.tag != .linux) @compileError("iouring_pingpong is Linux-only");
@@ -31,8 +30,6 @@ const server_name = "ztls.server.test";
 const port: u16 = 0;
 const alpn = "pingpong";
 const rounds = 4;
-
-const IoError = error{ IoUringFailed, PeerClosed };
 
 const ServerCtx = struct {
     io: Io,

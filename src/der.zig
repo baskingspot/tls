@@ -16,10 +16,12 @@
 //! RFC 5280 §4.1, RFC 7468 §2.
 
 const std = @import("std");
-const testing = std.testing;
-const fixtures = @import("fixtures");
-const fuzz_compat = @import("fuzz_compat.zig");
 const print = std.debug.print;
+const testing = std.testing;
+
+const fixtures = @import("fixtures");
+
+const fuzz_compat = @import("fuzz_compat.zig");
 
 const Element = struct {
     tag: u8,

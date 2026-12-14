@@ -1,13 +1,14 @@
 //! TLS 1.3 NewSessionTicket encoding and parsing.
 //! RFC 8446 §4.6.1.
+
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
-const fuzz_compat = @import("fuzz_compat.zig");
+const testing = std.testing;
 
 const extension_type = @import("extension_type.zig");
 const ExtensionType = extension_type.ExtensionType;
 const frame = @import("frame.zig");
+const fuzz_compat = @import("fuzz_compat.zig");
 const handshake = @import("handshake.zig");
 const wire = @import("wire.zig");
 

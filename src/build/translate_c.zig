@@ -20,8 +20,9 @@
 
 const std = @import("std");
 const Build = std.Build;
-const crypto_libs = @import("crypto_libs.zig");
 const mem = std.mem;
+
+const crypto_libs = @import("crypto_libs.zig");
 
 pub const Modules = struct {
     /// libcrypto-family C API — the decls behind `src/crypto/c_openssl.zig`,

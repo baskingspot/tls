@@ -447,18 +447,18 @@ lint-readme-index:
 [doc("Format Zig sources")]
 [group("check")]
 fmt-zig:
-    zig fmt src/ examples/ bench/ build.zig
+    ziglint fmt src/ examples/ bench/ build.zig
 
 [doc("Format the Rust benchmark harness")]
 [group("check")]
 fmt-rust:
     cargo fmt --manifest-path bench/rustls/Cargo.toml
 
-[doc("Lint Zig sources: fmt --check, ziglint-0-17 (the supported API surface), ast-grep (baskingspot-lint and the repo's own rules)")]
+[doc("Lint Zig sources: fmt --check, ziglint (the supported API surface), ast-grep (baskingspot-lint and the repo's own rules)")]
 [group("check")]
 lint-zig:
-    zig fmt --check src/ examples/ bench/ tests/distribution-consumer/ build.zig
-    ziglint-0-17 build.zig examples bench tests/distribution-consumer $(fd --extension zig --exclude certificate_parser.zig . src)
+    ziglint fmt --check src/ examples/ bench/ tests/distribution-consumer/ build.zig
+    ziglint build.zig examples bench tests/distribution-consumer $(fd --extension zig --exclude certificate_parser.zig . src)
     baskingspot-lint src
     # Every engine file under `src/`. Test-only and benchmark modules live in
     # `src/test/` and `src/bench/`, so the allocation rule needs no per-file

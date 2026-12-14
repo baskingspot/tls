@@ -1,14 +1,16 @@
 //! Hash-parameterized TLS 1.3 traffic-secret state shared by client and server.
+
 const std = @import("std");
-const mem = std.mem;
 const crypto = std.crypto;
+const mem = std.mem;
+
+const sha2 = @import("crypto").sha2;
 
 const aead = @import("aead.zig");
 const CipherSuite = @import("cipher_suite.zig").CipherSuite;
-const RecordLayer = @import("RecordLayer.zig");
 const hkdf = @import("hkdf.zig");
+const RecordLayer = @import("RecordLayer.zig");
 
-const sha2 = @import("crypto").sha2;
 pub const Sha256 = sha2.Sha256;
 pub const Sha384 = sha2.Sha384;
 

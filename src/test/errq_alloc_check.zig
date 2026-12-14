@@ -36,17 +36,17 @@
 //! that count, and all buffers are stack-owned. BoringSSL builds skip at
 //! comptime because the API is absent. Its err.c uses system malloc directly;
 //! queue hygiene still applies there.
-const std = @import("std");
-const mem = std.mem;
-const print = std.debug.print;
-const tls = @import("tls");
-const fixtures = @import("fixtures");
 
+const std = @import("std");
+const print = std.debug.print;
+const mem = std.mem;
+
+const fixtures = @import("fixtures");
 /// #114 — the PKCS#8-encrypted form of the RSA fixture key, re-loaded under
 /// the counting hooks to measure the declined path.
 const encrypted_pkcs8_pem = fixtures.rsa_pss_key_encrypted_pkcs8_pem;
-
 const c = @import("openssl_c");
+const tls = @import("tls");
 
 /// Plain globals, not thread-locals: this executable is single-threaded, and
 /// the counters only exist to observe libcrypto's allocation behavior here.

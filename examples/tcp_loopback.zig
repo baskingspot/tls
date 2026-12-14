@@ -3,16 +3,16 @@
 //! Both engines run in the same process, connected by a real `net.Stream`
 //! over 127.0.0.1. This is the smallest end-to-end proof that tls's Sans-I/O
 //! API composes with actual sockets: no OpenSSL, no external processes.
+
 const std = @import("std");
-const Io = std.Io;
 const print = std.debug.print;
+const Io = std.Io;
+const IpAddress = Io.net.IpAddress;
+const Server = Io.net.Server;
+const Stream = Io.net.Stream;
 
 const fixtures = @import("fixtures");
 const tls = @import("tls");
-
-const IpAddress = Io.net.IpAddress;
-const Stream = Io.net.Stream;
-const Server = Io.net.Server;
 
 // Test fixtures: ECDSA P-256 server certificate and signing scalar.
 const cert_der: []const u8 = &fixtures.server_ecdsa_cert_der;

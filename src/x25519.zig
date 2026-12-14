@@ -1,14 +1,16 @@
 //! X25519 ephemeral key exchange for TLS 1.3.
 //!
 //! RFC 8446 §4.2.8.2, RFC 7748
+
 const std = @import("std");
-const stdx = @import("stdx");
 const assert = std.debug.assert;
 const testing = std.testing;
 
 const backend = @import("crypto");
-pub const Error = backend.x25519.Error;
 const entropy = @import("crypto").entropy;
+const stdx = @import("stdx");
+
+pub const Error = backend.x25519.Error;
 
 pub const public_length = 32;
 pub const secret_length = 32;

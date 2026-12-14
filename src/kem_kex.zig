@@ -3,19 +3,20 @@
 //! The backend supplies the ML-KEM primitive. This module owns only the TLS
 //! role-specific shares: the client sends `pk`, the server sends `ct`, and the
 //! raw KEM secret enters the TLS key schedule without an ECDHE combiner.
+
 const std = @import("std");
 const testing = std.testing;
 
-const alert = @import("alert.zig");
 const backend = @import("crypto");
-const kex = @import("kex.zig");
-const mlkem = @import("mlkem.zig");
 
+const alert = @import("alert.zig");
+const kex = @import("kex.zig");
 const NamedGroup = kex.NamedGroup;
+const mlkem = @import("mlkem.zig");
 const ParameterSet = mlkem.ParameterSet;
 
-pub const max_client_share_len = mlkem.max_public_key_len;
 pub const max_server_share_len = mlkem.max_ciphertext_len;
+pub const max_client_share_len = mlkem.max_public_key_len;
 pub const max_shared_secret_len = mlkem.max_shared_secret_len;
 
 pub const Error = error{

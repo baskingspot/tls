@@ -2,13 +2,13 @@ const std = @import("std");
 const Build = std.Build;
 const panic = std.debug.panic;
 
-const CryptoBackend = enum { auto, native, openssl, @"aws-lc", boringssl };
-
 const bench_mod = @import("src/build/bench.zig");
 const crypto_libs = @import("src/build/crypto_libs.zig");
 const examples_mod = @import("src/build/examples.zig");
 const tests = @import("src/build/tests.zig");
 const translate_c = @import("src/build/translate_c.zig");
+
+const CryptoBackend = enum { auto, native, openssl, @"aws-lc", boringssl };
 
 /// The libcrypto-family pkg-config modules this build resolved (#223):
 /// `libcrypto`/`libssl` when the package answers to OpenSSL's names,

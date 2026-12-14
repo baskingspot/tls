@@ -15,7 +15,7 @@ Rule zero: verify APIs against the pinned toolchain, not memory.
 ```bash
 zigdoc <symbol>        # toolchain-aware API discovery
 zig env                # .std_dir = the std source for THIS compiler
-ziglint-0-17 src/      # style and correctness lint
+ziglint src/           # style and correctness lint
 ```
 
 If a capability seems missing, grep `.std_dir` for where it moved before
@@ -26,7 +26,7 @@ capability, and 0.17 moved more.
 
 - `@cImport` is gone; use `b.addTranslateC` and `const c = @import("c")`.
 - Array multiplication `**` is gone; build repeated bytes with a loop or `@memcpy`.
-- `zig fmt` and ziglint prefer `std.mem.print` over `std.bufPrint`, and `Allocator.print` over `allocPrint`.
-- `@intFromEnum` is spelled `@backingInt` in 0.17, and `zig fmt` rewrites it.
+- `ziglint fmt` prefers `std.mem.print` over `std.bufPrint`, and `Allocator.print` over `allocPrint`.
+- `@intFromEnum` is spelled `@backingInt` in 0.17, and `ziglint fmt` rewrites it.
 - `Build.Step.Run` gained `addPassthruArgs`; 0.16 has no such member.
-- `ziglint-0-17` replaces `ziglint-0-16`.
+- `ziglint` replaces `ziglint-0-16`, and its `fmt` subcommand replaces `zig fmt`.

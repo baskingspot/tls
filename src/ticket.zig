@@ -13,10 +13,11 @@
 //! or 108 bytes (SHA-384 suites), well within the 256-byte server issuance cap.
 //! Opened tickets always set `max_early_data_size = null`; 0-RTT requires a
 //! separate caller-owned anti-replay store.
+
 const std = @import("std");
 const ascii = std.ascii;
-const assert = std.debug.assert;
 const crypto = std.crypto;
+const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
 

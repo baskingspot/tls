@@ -11,14 +11,14 @@
 //!
 //! The server exits successfully only after handling one request. A 5-second
 //! idle timeout exits non-zero so CI cannot mistake "no client" for TLS proof.
-const std = @import("std");
-const Io = std.Io;
-const print = std.debug.print;
-const tls = @import("tls");
 
+const std = @import("std");
+const print = std.debug.print;
+const Io = std.Io;
 const IpAddress = Io.net.IpAddress;
 
 const fixtures = @import("fixtures");
+const tls = @import("tls");
 
 const host = "127.0.0.1";
 const port: u16 = 8443;

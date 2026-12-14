@@ -1,9 +1,9 @@
 const std = @import("std");
-const mem = std.mem;
 const assert = std.debug.assert;
+const mem = std.mem;
 
-const testingx = @import("testingx");
 const c = @import("c_ssl").openssl;
+const testingx = @import("testingx");
 
 const sizes = [_]usize{ 16, 128, 1350, 8192, 16384 };
 const cert_path = "tests/fixtures/server.crt";

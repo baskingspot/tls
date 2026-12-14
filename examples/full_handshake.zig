@@ -9,11 +9,12 @@
 //!
 //! After the handshake completes, rx/tx carry application traffic keys; the
 //! finale round-trips a message through them to show they are live.
+
 const std = @import("std");
 const Io = std.Io;
 
-const tls = @import("tls");
 const fixtures = @import("fixtures");
+const tls = @import("tls");
 
 // RFC 8448 §3 client ephemeral X25519 keypair. We replay the fixed §3
 // ClientHello via injectClientHello, so the public key here is unused, but

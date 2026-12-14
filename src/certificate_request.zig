@@ -1,12 +1,13 @@
 //! TLS 1.3 CertificateRequest handshake message handling.
 //!
 //! RFC 8446 §4.3.2
+
 const std = @import("std");
 const testing = std.testing;
 
-const fuzz_compat = @import("fuzz_compat.zig");
 const extension_type = @import("extension_type.zig");
 const ExtensionType = extension_type.ExtensionType;
+const fuzz_compat = @import("fuzz_compat.zig");
 const handshake = @import("handshake.zig");
 const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
 const wire = @import("wire.zig");

@@ -8,15 +8,17 @@
 //! provider guarantee. For the post-quantum groups the evidence is the test
 //! "every advertised PQ group negotiates against the linked provider", which
 //! completes a handshake over each group a row lists, in every backend lane.
+
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
+const testing = std.testing;
 
 const backend = @import("crypto");
+
 const CipherSuite = @import("cipher_suite.zig").CipherSuite;
-const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
 const kex = @import("kex.zig");
 const NamedGroup = kex.NamedGroup;
+const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
 
 pub const Backend = backend.Backend;
 

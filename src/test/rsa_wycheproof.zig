@@ -3,13 +3,15 @@
 //! The JSON is committed under tests/fixtures/wycheproof. Tests decode the
 //! upstream cases at run time, but never fetch them. Each vector uses the same
 //! slice-based entry point as certificate or CertificateVerify verification.
+
 const std = @import("std");
+const print = std.debug.print;
 const mem = std.mem;
 const testing = std.testing;
-const print = std.debug.print;
+
+const fixtures = @import("fixtures");
 
 const Certificate = @import("../certificate_parser.zig");
-const fixtures = @import("fixtures");
 
 const VectorFile = struct {
     numberOfTests: u32,

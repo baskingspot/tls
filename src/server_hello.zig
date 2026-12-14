@@ -1,24 +1,26 @@
 //! TLS 1.3 ServerHello handshake message parsing.
 //!
 //! RFC 8446 §4.1.3
-const std = @import("std");
-const testing = std.testing;
-const fuzz_compat = @import("fuzz_compat.zig");
-const mem = std.mem;
 
-const CipherSuite = @import("root.zig").CipherSuite;
+const std = @import("std");
+const mem = std.mem;
+const testing = std.testing;
+
+const stdx = @import("stdx");
+const buffer = stdx.buffer;
+
 const CompressionMethod = @import("compression_method.zig").CompressionMethod;
-const extension_type = @import("extension_type.zig");
-const ExtensionType = extension_type.ExtensionType;
-const handshake = @import("handshake.zig");
-const NamedGroup = @import("kex.zig").NamedGroup;
 const ec_kex = @import("ec_kex.zig");
 const p256 = ec_kex.p256;
 const p384 = ec_kex.p384;
+const extension_type = @import("extension_type.zig");
+const ExtensionType = extension_type.ExtensionType;
+const fuzz_compat = @import("fuzz_compat.zig");
+const handshake = @import("handshake.zig");
+const NamedGroup = @import("kex.zig").NamedGroup;
 const ProtocolVersion = @import("protocol_version.zig").ProtocolVersion;
+const CipherSuite = @import("root.zig").CipherSuite;
 const wire = @import("wire.zig");
-const stdx = @import("stdx");
-const buffer = stdx.buffer;
 const x25519 = @import("x25519.zig");
 
 const ext_header_len = 2 + 2;

@@ -4,16 +4,17 @@
 //! no OpenSSL). This is the simplest end-to-end proof: it exercises the full
 //! server-authenticated 1-RTT handshake plus an application-data round trip
 //! using only stack buffers and existing test fixtures.
+
 const std = @import("std");
+const assert = std.debug.assert;
 const print = std.debug.print;
+const Io = std.Io;
 const mem = std.mem;
 const testing = std.testing;
-const assert = std.debug.assert;
-const Io = std.Io;
-
-const tls = @import("tls");
 
 const fixtures = @import("fixtures");
+const tls = @import("tls");
+
 const cert_der: []const u8 = &fixtures.server_cert_der;
 
 pub fn main(init: std.process.Init) !void {

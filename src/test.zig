@@ -1,7 +1,8 @@
 const std = @import("std");
-const builtin = @import("builtin");
-const testing = std.testing;
 const assert = std.debug.assert;
+const testing = std.testing;
+const builtin = @import("builtin");
+
 const tls = @import("root.zig");
 
 pub fn hex(comptime len: usize, comptime encoded: []const u8) [len]u8 {

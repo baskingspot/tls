@@ -1,10 +1,12 @@
 //! TLS 1.3 Finished handshake message — verify and encode.
 //!
 //! RFC 8446 §4.4.4
+
 const std = @import("std");
 const crypto = std.crypto;
-const Sha256 = @import("crypto").sha2.Sha256;
 const testing = std.testing;
+
+const Sha256 = @import("crypto").sha2.Sha256;
 
 const handshake = @import("handshake.zig");
 const hmac = @import("hmac.zig");

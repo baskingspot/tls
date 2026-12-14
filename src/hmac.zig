@@ -8,9 +8,12 @@
 //! The pad states are key-equivalent secrets. Keep a value of this type on
 //! the stack of one derivation, never in a struct that outlives the call, and
 //! wipe it with `secureZero` in a `defer`. `mac` wipes its own working copies.
+
 const std = @import("std");
 const crypto = std.crypto;
 const mem = std.mem;
+
+const sha2 = @import("crypto").sha2;
 
 pub fn Hmac(comptime Hash: type) type {
     return struct {
@@ -73,7 +76,6 @@ pub inline fn wipe(bytes: []u8) void {
 }
 
 const testing = std.testing;
-const sha2 = @import("crypto").sha2;
 
 const hmac_pairs = .{
     .{ Hmac(sha2.Sha256), crypto.auth.hmac.sha2.HmacSha256 },

@@ -23,21 +23,22 @@
 //!       --trust /path/to/root.pem \
 //!       --host rsa-pss.test \
 //!       --rounds 4
+
 const std = @import("std");
-const debug_print = std.debug.print;
-const mem = std.mem;
-const posix = std.posix;
-const crypto = std.crypto;
-const linux = std.os.linux;
-const Allocator = mem.Allocator;
-const Thread = std.Thread;
 const Base64Decoder = std.base64.standard.Decoder;
+const crypto = std.crypto;
+const debug_print = std.debug.print;
 const Io = std.Io;
 const IpAddress = Io.net.IpAddress;
+const mem = std.mem;
+const Allocator = mem.Allocator;
+const linux = std.os.linux;
+const posix = std.posix;
+const Thread = std.Thread;
 const builtin = @import("builtin");
 
-const tls = @import("tls");
 const fixtures = @import("fixtures");
+const tls = @import("tls");
 
 const cert_der: []const u8 = &fixtures.server_ecdsa_cert_der;
 const scalar: []const u8 = &fixtures.server_ecdsa_scalar;

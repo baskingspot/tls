@@ -1,4 +1,5 @@
 //! Independent native/OpenSSL ML-KEM and RFC 10024 differentials (#199).
+
 const std = @import("std");
 const crypto = std.crypto;
 const mem = std.mem;
@@ -6,6 +7,13 @@ const testing = std.testing;
 
 const backend = @import("crypto");
 const c = @import("openssl_c");
+
+const p256 = @import("../ec_kex.zig").p256;
+const HybridKeyPairs = @import("../handshake_key_pairs.zig").KeyPairs;
+const hkdf = @import("../hkdf.zig");
+const hybrid_kex = @import("../hybrid_kex.zig");
+const kex = @import("../kex.zig");
+const x25519 = @import("../x25519.zig");
 
 const backend_native = struct {
     const KemKey = MlKem768.KeyPair;
@@ -103,13 +111,7 @@ const backend_native = struct {
         crypto.secureZero(u8, mem.asBytes(key));
     }
 };
-const hkdf = @import("../hkdf.zig");
-const hybrid_kex = @import("../hybrid_kex.zig");
-const HybridKeyPairs = @import("../handshake_key_pairs.zig").KeyPairs;
-const kex = @import("../kex.zig");
 const NamedGroup = kex.NamedGroup;
-const p256 = @import("../ec_kex.zig").p256;
-const x25519 = @import("../x25519.zig");
 const MlKem768 = crypto.kem.ml_kem.MLKem768;
 const assert = std.debug.assert;
 

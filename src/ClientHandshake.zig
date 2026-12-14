@@ -3,39 +3,38 @@
 //! Owns the running transcript hash and drives the handshake message sequence.
 //! Does no I/O: the caller feeds in decrypted record bytes and receives bytes
 //! to send. RFC 8446 §4, Appendix A.
+
 const std = @import("std");
-const assert = std.debug.assert;
 const crypto = std.crypto;
+const assert = std.debug.assert;
+const mem = std.mem;
+const testing = std.testing;
+
+const backend = @import("crypto");
 const Sha256 = backend.sha2.Sha256;
 const Sha384 = backend.sha2.Sha384;
-const testing = std.testing;
-const fuzz_compat = @import("fuzz_compat.zig");
-const mem = std.mem;
+const stdx = @import("stdx");
+const buffer = stdx.buffer;
 
 const aead = @import("aead.zig");
 const alert = @import("alert.zig");
-const errors = @import("errors.zig");
-const stdx = @import("stdx");
-const buffer = stdx.buffer;
+const capabilities = @import("capabilities.zig");
 const certificate = @import("certificate.zig");
+const certificate_chain = @import("certificate_chain.zig");
 const Certificate = @import("certificate_parser.zig");
 const certificate_request = @import("certificate_request.zig");
 const client_hello = @import("client_hello.zig");
-const capabilities = @import("capabilities.zig");
-const backend = @import("crypto");
+const ec_kex = @import("ec_kex.zig");
+const p256 = ec_kex.p256;
+const p384 = ec_kex.p384;
 const encrypted_extensions = @import("encrypted_extensions.zig");
+const errors = @import("errors.zig");
 const extension_type = @import("extension_type.zig");
 const OfferedExtensions = extension_type.OfferedExtensions;
 const finished = @import("finished.zig");
 const frame = @import("frame.zig");
-pub const max_out_len = frame.max_wire_record_len;
-pub const OutBuffer = frame.OutBuffer;
+const fuzz_compat = @import("fuzz_compat.zig");
 const handshake = @import("handshake.zig");
-const handshake_core = @import("handshake_core.zig");
-const level = @import("level.zig");
-pub const HandshakeReader = handshake.Reader;
-pub const HandshakeType = handshake.Type;
-pub const KeyUpdateRequest = handshake.KeyUpdateRequest;
 /// Max consecutive KeyUpdates with no intervening application data before we
 /// treat the peer as flooding us. RFC 8446 §4.6.3 allows either side to force
 /// updates, so the stream must be bounded. Reset by application data.
@@ -44,37 +43,41 @@ const max_post_handshake_key_updates = handshake.max_post_handshake_key_updates;
 /// separate, generous burst bound so tickets cannot consume the KeyUpdate cap.
 const max_post_handshake_new_session_tickets =
     handshake.max_post_handshake_new_session_tickets;
+const handshake_core = @import("handshake_core.zig");
+const handshake_key_pairs = @import("handshake_key_pairs.zig");
 const hkdf = @import("hkdf.zig");
 const PskKind = hkdf.PskKind;
-const handshake_key_pairs = @import("handshake_key_pairs.zig");
-const traffic_secrets = @import("traffic_secrets.zig");
+const NamedGroup = @import("kex.zig").NamedGroup;
+const level = @import("level.zig");
 const memx = @import("memx.zig");
+const PendingWrite = @import("pending_write.zig").PendingWrite;
+const RecordLayer = @import("RecordLayer.zig");
+const root = @import("root.zig");
+const AlpnError = root.AlpnError;
+const AlpnProtocols = root.AlpnProtocols;
+const CipherSuite = root.CipherSuite;
+const Random = root.Random;
+const server_hello = @import("server_hello.zig");
+const signature = @import("signature.zig");
+const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
+const suite_state = @import("suite_state.zig");
+const HashArm = suite_state.HashArm;
+const traffic_secrets = @import("traffic_secrets.zig");
+const transcript_util = @import("transcript.zig");
+const wiremod = @import("wire.zig");
+const x25519 = @import("x25519.zig");
+
+pub const CertificateChain = certificate_chain.CertificateChain;
+pub const max_out_len = frame.max_wire_record_len;
+pub const OutBuffer = frame.OutBuffer;
+pub const KeyUpdateRequest = handshake.KeyUpdateRequest;
 /// Named so a caller can spell the type its `Event.new_session_ticket` arm
 /// carries. RFC 8446 §4.6.1. Defined with the event shapes in handshake.zig,
 /// because both roles' event types name it.
 pub const NewSessionTicket = handshake.NewSessionTicket;
-const ec_kex = @import("ec_kex.zig");
-const p256 = ec_kex.p256;
-const p384 = ec_kex.p384;
-const PendingWrite = @import("pending_write.zig").PendingWrite;
-const RecordLayer = @import("RecordLayer.zig");
-const root = @import("root.zig");
-const CipherSuite = root.CipherSuite;
-const AlpnError = root.AlpnError;
-const AlpnProtocols = root.AlpnProtocols;
-const Random = root.Random;
-const server_hello = @import("server_hello.zig");
-const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
-const signature = @import("signature.zig");
+pub const HandshakeReader = handshake.Reader;
+pub const HandshakeType = handshake.Type;
 pub const Signer = signature.Signer;
-const certificate_chain = @import("certificate_chain.zig");
-pub const CertificateChain = certificate_chain.CertificateChain;
-const suite_state = @import("suite_state.zig");
-const HashArm = suite_state.HashArm;
-const transcript_util = @import("transcript.zig");
-const wiremod = @import("wire.zig");
-const x25519 = @import("x25519.zig");
-const NamedGroup = @import("kex.zig").NamedGroup;
 
 const ClientHandshake = @This();
 
@@ -521,7 +524,6 @@ const Core = handshake_core.Client;
 const Suite = suite_state.Suite;
 const CoreError = handshake_core.Error;
 const Level = level.Level;
-const max_leaf_pub_key = 1024;
 const SelectedAlpnBuffer = buffer.Array(u8, 255);
 const HandshakeBuffer = buffer.Slice(u8);
 
@@ -3629,11 +3631,10 @@ test "handleRecord: server KeyUpdate(update_not_requested) surfaces key_update r
         rx_ktls_0.key[0..rx_ktls_0.key_len],
         rx_ktls_1.key[0..rx_ktls_1.key_len],
     ));
-    try testing.expect(mem.eql(
-        u8,
+    try testing.expectEqualStrings(
         tx_ktls_0.key[0..tx_ktls_0.key_len],
         tx_ktls_1.key[0..tx_ktls_1.key_len],
-    ));
+    );
     try testing.expectEqualSlices(u8, &(@as([8]u8, @splat(0))), &rx_ktls_1.rec_seq);
 }
 
@@ -3957,8 +3958,8 @@ test "EncryptedExtensions: rejects early_data after HelloRetryRequest" {
 test "processServerHello rejects selected PSK with incompatible cipher suite hash" {
     const psk: [48]u8 = @splat(0x42);
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
-    const client_keypair = x25519.KeyPair.generate();
-    const server_keypair = x25519.KeyPair.generate();
+    const client_keypair: x25519.KeyPair = .generate();
+    const server_keypair: x25519.KeyPair = .generate();
     var client: ClientHandshake = .init(.{
         .keypairs = try .init(client_keypair),
         .host_name = null,
@@ -4007,8 +4008,8 @@ test "handleRecord: PSK-offering client rejects bare Finished unless server sele
     const identity_bytes = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     // Common setup: client offers a PSK, server has its own ephemeral keypair.
-    const client_kp = x25519.KeyPair.generate();
-    const server_kp = x25519.KeyPair.generate();
+    const client_kp: x25519.KeyPair = .generate();
+    const server_kp: x25519.KeyPair = .generate();
     var server_ks: server_hello.KeyShare = serverShareForTest(server_kp);
 
     var ticket: SessionTicket = .init(0x262a6494, 0, .aes_128_gcm_sha256, null);
@@ -5269,7 +5270,7 @@ test "processServerHello: failed key exchange rolls back the transcript union" {
     try testing.expect(std.meta.activeTag(hs.core.suite) == .buffering);
 
     var good_buf: [256]u8 = undefined;
-    const server_keypair = x25519.KeyPair.generate();
+    const server_keypair: x25519.KeyPair = .generate();
     var good_share: server_hello.KeyShare = serverShareForTest(server_keypair);
     const good_sh = try server_hello.encodeWithKeyShare(
         &good_buf,

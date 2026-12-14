@@ -31,12 +31,12 @@ lint-python:
 [doc("Format Zig harness code")]
 [group("conformance")]
 fmt-zig:
-    zig fmt build.zig src/
+    ziglint fmt build.zig src/
 
 [doc("Lint Zig harness code")]
 [group("conformance")]
 lint-zig:
-    zig fmt --check build.zig src/
+    ziglint fmt --check build.zig src/
     ziglint build.zig src/
 
 [doc("Format Justfile")]

@@ -28,18 +28,19 @@
 //!   - https://docs.kernel.org/networking/tls.html
 //!   - include/uapi/linux/tls.h
 //!   - RFC 8446 §5.3 (per-record nonce / IV split), §7.1 (traffic key derivation)
+
 const std = @import("std");
-const testing = std.testing;
+const crypto = std.crypto;
 const assert = std.debug.assert;
+const mem = std.mem;
 const linux = std.os.linux;
 const posix = std.posix;
-const mem = std.mem;
-const crypto = std.crypto;
+const testing = std.testing;
 const builtin = @import("builtin");
 
 const RecordLayer = @import("RecordLayer.zig");
-const KtlsInfo = RecordLayer.KtlsInfo;
 const KtlsCipherType = RecordLayer.KtlsCipherType;
+const KtlsInfo = RecordLayer.KtlsInfo;
 
 /// `SOL_TCP` (IPPROTO_TCP) for `setsockopt(fd, SOL_TCP, TCP_ULP, ...)`.
 /// Kernel UAPI name kept verbatim for grep-ability against include/uapi/linux/tls.h.

@@ -5,20 +5,20 @@ const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
 
+const fixtures = @import("fixtures");
+
 const capabilities = @import("../capabilities.zig");
 const certificate = @import("../certificate.zig");
 const client_hello = @import("../client_hello.zig");
-const core = @import("../handshake_core.zig");
 const encrypted_extensions = @import("../encrypted_extensions.zig");
-const fixtures = @import("fixtures");
 const handshake = @import("../handshake.zig");
+const core = @import("../handshake_core.zig");
+const Client = core.Client;
+const KeyPairs = @import("../handshake_key_pairs.zig").KeyPairs;
 const kex = @import("../kex.zig");
 const level = @import("../level.zig");
 const server_hello = @import("../server_hello.zig");
 const signature = @import("../signature.zig");
-
-const Client = core.Client;
-const KeyPairs = @import("../handshake_key_pairs.zig").KeyPairs;
 
 fn testPolicy() certificate.Policy {
     var policy: certificate.Policy = .init;

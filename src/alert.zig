@@ -1,12 +1,13 @@
 //! TLS Alert protocol.
 //!
 //! RFC 8446 §6
+
 const std = @import("std");
 const testing = std.testing;
-const fuzz_compat = @import("fuzz_compat.zig");
-const HandshakeError = @import("errors.zig").HandshakeError;
 
+const HandshakeError = @import("errors.zig").HandshakeError;
 const frame = @import("frame.zig");
+const fuzz_compat = @import("fuzz_compat.zig");
 
 pub const Level = enum(u8) {
     warning = 1,

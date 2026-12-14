@@ -10,15 +10,15 @@
 //! Or use `example-tcp_loopback` for a single-process client+server proof.
 //! If no peer is listening, this example exits non-zero instead of pretending
 //! it proved TLS.
+
 const std = @import("std");
-const Io = std.Io;
-const print = std.debug.print;
 const CertificateBundle = std.crypto.Certificate.Bundle;
+const print = std.debug.print;
+const Io = std.Io;
+const IpAddress = Io.net.IpAddress;
 
 const fixtures = @import("fixtures");
 const tls = @import("tls");
-
-const IpAddress = Io.net.IpAddress;
 
 const trust_anchor_der: []const u8 = &fixtures.server_ecdsa_cert_der;
 const connect_host = "127.0.0.1";
