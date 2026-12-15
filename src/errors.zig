@@ -248,6 +248,7 @@ pub fn classify(err: HandshakeError) Class {
         error.PendingKeyUpdateResponse,
         error.PendingWrite,
         error.PlaintextTooLarge,
+        error.MessageTooLong,
         error.RequestContextTooLong,
         error.SequenceNumberOverflow,
         error.InputAliasesOutput,

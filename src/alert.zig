@@ -329,6 +329,7 @@ pub fn alertForHandshakeError(err: HandshakeError) ?Description {
         error.PendingKeyUpdateResponse,
         error.PendingWrite,
         error.PlaintextTooLarge,
+        error.MessageTooLong,
         error.RequestContextTooLong,
         error.SequenceNumberOverflow,
         error.InputAliasesOutput,

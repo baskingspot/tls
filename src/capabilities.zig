@@ -71,17 +71,6 @@ const all_groups: []const NamedGroup = &.{
     .secp384r1_mlkem1024,
 };
 
-/// Native implements ML-KEM-768 in tree and has no ML-KEM-1024 primitive, so
-/// the P-384 hybrid is absent (#199).
-const native_groups: []const NamedGroup = &.{
-    .x25519,
-    .secp256r1,
-    .secp384r1,
-    .mlkem768,
-    .x25519_mlkem768,
-    .secp256r1_mlkem768,
-};
-
 /// Approved key agreement: P-256, P-384, and standalone ML-KEM. FIPS 140-3 IG
 /// excludes X25519. FIPS 203 approves ML-KEM, so the standalone groups belong
 /// here even though the RFC 10024 hybrid composition does not: that
@@ -174,9 +163,10 @@ const approved_verify_schemes: []const SignatureScheme = &approved_verify_list;
 /// ecdsa_secp521r1_sha512 remains excluded on every backend. Zig 0.17
 /// std.crypto has no P-521 curve implementation (`Certificate.NamedCurve.Curve`
 /// marks secp521r1 unimplemented), and the pinned baskingspot/crypto revision
-/// exposes only P-256/P-384 ECDSA arithmetic. Libcrypto can load a P-521 key,
-/// but CertificateVerify signing is in tree; supporting P-521 would require a
-/// new curve implementation or a wider provider signing seam (#237).
+/// exposes only P-256/P-384 ECDSA arithmetic. The libcrypto key loader rejects
+/// a P-521 key with `InvalidEncoding`; CertificateVerify signing is in tree,
+/// and supporting P-521 would require a new curve implementation or a wider
+/// provider signing seam (#237).
 const classical_provider_verify_schemes: []const SignatureScheme = &.{
     .ecdsa_secp256r1_sha256,
     .ecdsa_secp384r1_sha384,
@@ -204,8 +194,8 @@ const native_verify_schemes: []const SignatureScheme = &native_verify_list;
 
 const native: Profile = .{
     .cipher_suites = all_cipher_suites,
-    .client_groups = native_groups,
-    .server_groups = native_groups,
+    .client_groups = all_groups,
+    .server_groups = all_groups,
     .certificate_verify_schemes = native_verify_schemes,
     .certificate_signature_schemes = chain_signature_schemes,
 };
@@ -299,8 +289,7 @@ pub const hybrid_groups = [_]NamedGroup{
 /// remains selectable, and neither role enables these groups by default.
 pub const kem_groups = [_]NamedGroup{ .mlkem768, .mlkem1024 };
 
-/// Private client key slots needed by this build, not by the registry. Native
-/// needs one slot because it implements only ML-KEM-768; libcrypto needs two.
+/// Private client key slots needed by this build, not by the registry.
 pub const standalone_kem_slot_count = blk: {
     var count: usize = 0;
     for (current.client_groups) |group| {
@@ -370,12 +359,12 @@ comptime {
         assert(containsGroup(current.server_groups, .x25519_mlkem768));
         assert(containsGroup(current.client_groups, .secp256r1_mlkem768));
         assert(containsGroup(current.server_groups, .secp256r1_mlkem768));
-        assert(!containsGroup(current.client_groups, .secp384r1_mlkem1024));
-        assert(!containsGroup(current.server_groups, .secp384r1_mlkem1024));
+        assert(containsGroup(current.client_groups, .secp384r1_mlkem1024));
+        assert(containsGroup(current.server_groups, .secp384r1_mlkem1024));
         assert(containsGroup(current.client_groups, .mlkem768));
         assert(containsGroup(current.server_groups, .mlkem768));
-        assert(!containsGroup(current.client_groups, .mlkem1024));
-        assert(!containsGroup(current.server_groups, .mlkem1024));
+        assert(containsGroup(current.client_groups, .mlkem1024));
+        assert(containsGroup(current.server_groups, .mlkem1024));
     }
     if (active_backend != .native) {
         assertApprovedSubset(openssl_approved, openssl);
@@ -657,9 +646,7 @@ test "hybrid capability queries match the active backend" {
     try testing.expect(!supportsHybridGroup(.server, unknown));
 
     for (hybrid_groups) |group| {
-        if (approved_only or
-            (active_backend == .native and group == .secp384r1_mlkem1024))
-        {
+        if (approved_only) {
             try testing.expect(!supportsHybridGroup(.client, group));
             try testing.expect(!supportsHybridGroup(.server, group));
         } else {
@@ -731,19 +718,16 @@ test "standalone KEM capability and policy validation" {
 }
 
 // draft-ietf-tls-mlkem §4.1 — private client storage follows implemented
-// standalone groups: one native slot, two on every libcrypto backend whether
-// or not the build is approved-only, because FIPS 203 approves ML-KEM.
+// standalone groups: two slots on every backend whether or not the build is
+// approved-only, because FIPS 203 approves ML-KEM and native implements both
+// parameter sets.
 test "standalone KEM client slots track build support" {
     var expected: usize = 0;
     for (current.client_groups) |group| {
         if (group.kemParameterSet() != null) expected += 1;
     }
     try testing.expectEqual(expected, standalone_kem_slot_count);
-    if (active_backend == .native) {
-        try testing.expectEqual(@as(usize, 1), standalone_kem_slot_count);
-    } else {
-        try testing.expectEqual(@as(usize, 2), standalone_kem_slot_count);
-    }
+    try testing.expectEqual(@as(usize, 2), standalone_kem_slot_count);
 }
 
 // draft-ietf-tls-mlkem §4.1 and FIPS 203 — approved-only rows carry the
@@ -891,12 +875,12 @@ test "native capabilities scope RSA to verification" {
     try testing.expect(supportsGroup(.server, .x25519_mlkem768));
     try testing.expect(supportsGroup(.client, .secp256r1_mlkem768));
     try testing.expect(supportsGroup(.server, .secp256r1_mlkem768));
-    try testing.expect(!supportsGroup(.client, .secp384r1_mlkem1024));
-    try testing.expect(!supportsGroup(.server, .secp384r1_mlkem1024));
+    try testing.expect(supportsGroup(.client, .secp384r1_mlkem1024));
+    try testing.expect(supportsGroup(.server, .secp384r1_mlkem1024));
     try testing.expect(supportsGroup(.client, .mlkem768));
     try testing.expect(supportsGroup(.server, .mlkem768));
-    try testing.expect(!supportsGroup(.client, .mlkem1024));
-    try testing.expect(!supportsGroup(.server, .mlkem1024));
+    try testing.expect(supportsGroup(.client, .mlkem1024));
+    try testing.expect(supportsGroup(.server, .mlkem1024));
 }
 
 test "approved: chacha20_poly1305_sha256 excluded from the approved cipher_suites" {

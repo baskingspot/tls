@@ -142,12 +142,13 @@ fn printCapabilities() void {
             tls.capabilities.supportsCertificateVerifyScheme(scheme),
         );
     }
-    // RSA-PSS verification does not imply RSA private-key loading or signing.
-    printCapability(
-        "private_key",
-        "rsa_pss_rsae_sha256",
-        tls.capabilities.active_backend != .native,
-    );
+    // RSA-PSS signing is a real key load: the loader fails on a backend that
+    // cannot open the key.
+    printCapability("private_key", "rsa_pss_rsae_sha256", blk: {
+        var key = harness.testRsaSigner() catch break :blk false;
+        key.deinit();
+        break :blk true;
+    });
     // ML-DSA signing is a real key load, not a table lookup: the loader fails
     // when the backend lacks the signing symbols.
     printCapability("private_key", "mldsa65", blk: {

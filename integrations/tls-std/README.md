@@ -626,10 +626,10 @@ pub fn serveOne(io: std.Io, listener: *std.Io.net.Server,
 
 `accept` builds the handshake engine and the ClientHello reassembly buffer
 inside `scratch`, drives the handshake there, and replaces the engine with the
-856-byte established session before it returns. A finished `tls.Server` is
-83,768 bytes with the default buffers instead of 135,184: 51,416 fewer per
-connection, about 514 MB across 10,000 idle connections. The engine and its
-reassembly are one per worker, not one per connection.
+compact established session before it returns. A finished `tls.Server` is
+85,248 bytes with the default native buffers instead of 135,184: 49,936 fewer
+per connection, about 499 MB across 10,000 idle connections. The engine and
+its reassembly are one per worker, not one per connection.
 
 Declare the scratch beside the accept loop and keep it for the worker's life.
 A worker handshakes one connection at a time, which a blocking accept loop

@@ -56,6 +56,7 @@ pub const Error = error{
     AeadSetupFailed,
     AeadEncryptFailed,
     InputAliasesOutput,
+    MessageTooLong,
     SliceLengthMismatch,
 };
 
@@ -104,7 +105,14 @@ pub const Aead = union(CipherSuite) {
     ) Error!void {
         if (ciphertext.len != plaintext.len) return error.SliceLengthMismatch;
         assert(self.suite() == ctx.suite);
-        try backend.aead.encrypt(&ctx.inner, ciphertext, &tag.data, plaintext, ad, &npub.data);
+        backend.aead.encrypt(
+            &ctx.inner,
+            ciphertext,
+            &tag.data,
+            plaintext,
+            ad,
+            &npub.data,
+        ) catch |err| return mapBackendError(err);
     }
 
     /// Decrypt `ciphertext` into `plaintext` and verify the authentication tag.
@@ -125,9 +133,31 @@ pub const Aead = union(CipherSuite) {
     ) Error!void {
         if (plaintext.len != ciphertext.len) return error.SliceLengthMismatch;
         assert(self.suite() == ctx.suite);
-        try backend.aead.decrypt(&ctx.inner, plaintext, ciphertext, &tag.data, ad, &npub.data);
+        backend.aead.decrypt(
+            &ctx.inner,
+            plaintext,
+            ciphertext,
+            &tag.data,
+            ad,
+            &npub.data,
+        ) catch |err| return mapBackendError(err);
     }
 };
+
+/// Map the crypto backend's AEAD error set into the engine's.
+///
+/// Every call site checks matching input and output lengths first, so the
+/// backend's duplicate length check cannot fire.
+fn mapBackendError(err: backend.aead.Error) Error {
+    return switch (err) {
+        error.InputOutputLengthMismatch => unreachable,
+        error.AuthenticationFailed => error.AuthenticationFailed,
+        error.AeadSetupFailed => error.AeadSetupFailed,
+        error.AeadEncryptFailed => error.AeadEncryptFailed,
+        error.InputAliasesOutput => error.InputAliasesOutput,
+        error.MessageTooLong => error.MessageTooLong,
+    };
+}
 
 fn toProvider(suite: CipherSuite) backend.AeadAlgorithm {
     return switch (suite) {
@@ -142,10 +172,9 @@ pub const Context = struct {
     inner: backend.aead.Context,
 
     pub fn init(aead: Aead) Error!Context {
-        return .{
-            .suite = aead.suite(),
-            .inner = try backend.aead.init(toProvider(aead.suite()), aead.keyBytes()),
-        };
+        const inner = backend.aead.init(toProvider(aead.suite()), aead.keyBytes()) catch |err|
+            return mapBackendError(err);
+        return .{ .suite = aead.suite(), .inner = inner };
     }
 
     pub fn deinit(self: *Context) void {

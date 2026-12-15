@@ -612,6 +612,8 @@ fn verifyMlDsa(
         signed_content,
         sig,
     ) catch |err| switch (err) {
+        // `verify` passes the empty context and cannot exceed the 255-byte bound.
+        error.ContextTooLong => unreachable,
         error.InvalidEncoding => error.InvalidEncoding,
         error.SignatureVerificationFailed => error.SignatureVerificationFailed,
         error.LibcryptoFailed => error.LibcryptoFailed,
@@ -619,11 +621,13 @@ fn verifyMlDsa(
 }
 
 /// RFC 8446 §4.2.3 — ECDSA over the curve the scheme names. The key is the
-/// certificate's SEC1 point. A point that does not decode on the named curve
-/// is an invalid encoding; a well-formed key with a bad signature is a
-/// verification failure. Chain verification answers `CertificateSignatureInvalid`
-/// for both; this path keeps them apart because the handshake reports
-/// `decode_error` for the first and `decrypt_error` for the second.
+/// certificate's SEC1 point and the signature is strict RFC 3279 DER. A key
+/// point that does not decode on the named curve or a non-canonical signature
+/// encoding is an invalid encoding; a well-formed key and signature with a bad
+/// value is a verification failure. Chain verification answers
+/// `CertificateSignatureInvalid` for both; this path keeps them apart because
+/// the handshake reports `decode_error` for the first and `decrypt_error` for
+/// the second.
 ///
 /// The key is decoded before the signature, so a peer that sends garbage for
 /// both gets the key verdict, as the deleted EVP path did and as
@@ -3332,9 +3336,10 @@ test "verifySignedContent: Wycheproof ECDSA P-256 tcId 1" {
 }
 
 // Wycheproof v1 (google-wycheproof 0.9rc5) — ECDSA P-256 SHA-256 tcId 6,
-// invalid (ASN.1 encoding of s misses the required leading zero).
+// invalid (ASN.1 encoding of s misses the required leading zero). The strict
+// RFC 3279 DER check rejects it as an invalid encoding before verification.
 // Source: ecdsa_secp256r1_sha256_test.json.
-test "verifySignedContent: Wycheproof ECDSA P-256 tcId 6 invalid signature" {
+test "verifySignedContent: Wycheproof ECDSA P-256 tcId 6 invalid DER encoding" {
     const pub_sec1: [65]u8 = stdx.fmt.comptimeHex(
         "042927b10512bae3eddcfe467828128bad2903269919f7086069c8c4df6c73283" ++
             "8c7787964eaac00e5921fb1498a60f4606766b3d9685001558d1a974e7341513e",
@@ -3347,7 +3352,7 @@ test "verifySignedContent: Wycheproof ECDSA P-256 tcId 6 invalid signature" {
     );
 
     try testing.expectError(
-        error.SignatureVerificationFailed,
+        error.InvalidEncoding,
         verifySignedContent(.ecdsa_secp256r1_sha256, &pub_sec1, &msg, &sig),
     );
 }
@@ -3372,9 +3377,10 @@ test "verifySignedContent: Wycheproof ECDSA P-384 tcId 1" {
 }
 
 // Wycheproof v1 (google-wycheproof 0.9rc5) — ECDSA P-384 SHA-384 tcId 6,
-// invalid (ASN.1 encoding of s misses the required leading zero).
+// invalid (ASN.1 encoding of s misses the required leading zero). The strict
+// RFC 3279 DER check rejects it as an invalid encoding before verification.
 // Source: ecdsa_secp384r1_sha384_test.json.
-test "verifySignedContent: Wycheproof ECDSA P-384 tcId 6 invalid signature" {
+test "verifySignedContent: Wycheproof ECDSA P-384 tcId 6 invalid DER encoding" {
     const pub_sec1: [97]u8 = stdx.fmt.comptimeHex(
         "042da57dda1089276a543f9ffdac0bff0d976cad71eb7280e7d9bfd9fee4bdb2f2" ++
             "0f47ff888274389772d98cc5752138aa4b6d054d69dcf3e25ec49df870715e34" ++
@@ -3389,7 +3395,7 @@ test "verifySignedContent: Wycheproof ECDSA P-384 tcId 6 invalid signature" {
     );
 
     try testing.expectError(
-        error.SignatureVerificationFailed,
+        error.InvalidEncoding,
         verifySignedContent(.ecdsa_secp384r1_sha384, &pub_sec1, &msg, &sig),
     );
 }
@@ -3640,7 +3646,7 @@ test "fuzz: CertificateVerify verification only with well-formed messages" {
     try verifyFuzzSeed(corpus[0]);
     try verifyFuzzSeed(corpus[1]);
     try testing.expectError(error.SignatureVerificationFailed, verifyFuzzSeed(corpus[2]));
-    try testing.expectError(error.SignatureVerificationFailed, verifyFuzzSeed(corpus[3]));
+    try testing.expectError(error.InvalidEncoding, verifyFuzzSeed(corpus[3]));
     try testing.expectError(error.InvalidEncoding, verifyFuzzSeed(corpus[4]));
     try testing.expectError(error.InvalidEncoding, verifyFuzzSeed(corpus[5]));
     try testing.expectError(error.SignatureVerificationFailed, verifyFuzzSeed(corpus[6]));

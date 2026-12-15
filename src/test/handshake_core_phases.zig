@@ -304,7 +304,7 @@ test "handshake core phases: rejected CertificateVerify is retry-safe" {
     );
     for (0..2) |_| {
         try testing.expectError(
-            error.SignatureVerificationFailed,
+            error.InvalidEncoding,
             client.provideHandshake(.handshake, cv),
         );
         try testing.expectEqual(Client.State.wait_certificate_verify, client.state());
@@ -588,7 +588,7 @@ test "handshake core phases: rejected server client CertificateVerify is retry-s
     );
     for (0..2) |_| {
         try testing.expectError(
-            error.SignatureVerificationFailed,
+            error.InvalidEncoding,
             pair.server.provideClientFlight(.handshake, cv),
         );
         try expectServerPhaseRetrySafe(&pair.server, .wait_client_verify);

@@ -4773,8 +4773,6 @@ test "sendServerFlight: excluded signature_algorithms_cert gets handshake_failur
 // RFC 8446 §4.2.3, §4.4.2.2 — when signature_algorithms_cert is omitted, the
 // server falls back to signature_algorithms for certificate chain selection.
 test "sendServerFlight: omitted signature_algorithms_cert falls back" {
-    // Native verifies RSA-PSS but deliberately has no RSA private-key signing.
-    if (comptime backend.active == .native) return error.SkipZigTest;
     if (comptime !capabilities.supportsCertificateVerifyScheme(.rsa_pss_rsae_sha256))
         return error.SkipZigTest;
     var signer: signature.PrivateKey = try .fromPem(.rsa_pss_rsae_sha256, serverRsaPssKeyPem());
@@ -4927,7 +4925,6 @@ test "sendServerFlight: permitted signature_algorithms_cert completes handshake"
 // client can verify via signature_algorithms_cert, rather than its own
 // preference order, even when signature_algorithms allows both signers.
 test "sendServerFlight: two-chain server selects the chain the client can verify" {
-    if (comptime backend.active == .native) return error.SkipZigTest;
     if (comptime !capabilities.supportsCertificateVerifyScheme(.rsa_pss_rsae_sha256))
         return error.SkipZigTest;
     var rsa_key: signature.PrivateKey = try .fromPem(.rsa_pss_rsae_sha256, serverRsaPssKeyPem());
@@ -5068,7 +5065,6 @@ test "sendServerFlight: two-chain server selects the chain the client can verify
 // signature_algorithms_cert or fallback signature_algorithms, and is rejected
 // when excluded.
 test "sendServerFlight: RSASSA-PSS signed certificate matches rsa_pss_rsae_sha256" {
-    if (comptime backend.active == .native) return error.SkipZigTest;
     if (comptime !capabilities.supportsCertificateVerifyScheme(.rsa_pss_rsae_sha256))
         return error.SkipZigTest;
     var signer: signature.PrivateKey = try .fromPem(.rsa_pss_rsae_sha256, serverRsaPssKeyPem());
@@ -5138,8 +5134,6 @@ test "sendServerFlight: RSASSA-PSS signed certificate matches rsa_pss_rsae_sha25
 // RSASSA-PSS certificate schemes, and a client completes a handshake with a
 // server whose certificate is signed with RSASSA-PSS.
 test "client accepts an RSASSA-PSS-signed server certificate by default" {
-    // Native verifies RSA-PSS but deliberately has no RSA private-key signing.
-    if (comptime backend.active == .native) return error.SkipZigTest;
     if (comptime !capabilities.supportsCertificateVerifyScheme(.rsa_pss_rsae_sha256))
         return error.SkipZigTest;
 
@@ -5181,7 +5175,6 @@ test "client accepts an RSASSA-PSS-signed server certificate by default" {
 // RFC 8446 §4.2.3, §4.4.2.2 — a client that excludes PSS certificate schemes
 // rejects a PSS-signed certificate even if a peer sends it anyway.
 test "client rejects an excluded RSASSA-PSS-signed server certificate" {
-    if (comptime backend.active == .native) return error.SkipZigTest;
     if (comptime !capabilities.supportsCertificateVerifyScheme(.rsa_pss_rsae_sha256))
         return error.SkipZigTest;
 
@@ -5498,7 +5491,6 @@ test "sendServerFlight: mixed signature offer selects the credential scheme" {
 // RFC 8446 §4.2.3 — an explicit RSA-PSS-SHA512 credential remains valid when
 // the client offers it beside a backend-advertised ECDSA scheme.
 test "sendServerFlight: offered RSA-PSS-SHA512 matches its credential" {
-    if (comptime backend.active == .native) return error.SkipZigTest;
     if (capabilities.approved_only) return error.SkipZigTest;
     var signer: signature.PrivateKey = try .fromPem(
         .rsa_pss_rsae_sha512,
@@ -6412,7 +6404,14 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
 // BoringSSL make it larger); the 2 KiB bound and the 10x ratio hold on
 // OpenSSL, AWS-LC, and BoringSSL.
 test "EstablishedSession: struct stays compact against the handshake engine" {
-    try testing.expect(@sizeOf(EstablishedSession) < 2 * 1024);
+    // The libcrypto record layers hold compact provider contexts; native holds
+    // 736-byte cached AES-GCM key tables per direction, so its session is
+    // 2,272 bytes against ServerHandshake's 23,440.
+    const established_ceiling = if (comptime backend.active == .native)
+        3 * 1024
+    else
+        2 * 1024;
+    try testing.expect(@sizeOf(EstablishedSession) < established_ceiling);
     try testing.expect(@sizeOf(EstablishedSession) * 10 < @sizeOf(ServerHandshake));
 }
 

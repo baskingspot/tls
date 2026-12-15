@@ -12,9 +12,9 @@ production.** No independent security review exists for native, and its record
 AEAD is about 5x slower than libcrypto at 4 KiB. Production builds must select
 `-Dcrypto=openssl` or `-Dcrypto=aws-lc`.
 
-Native does not support RSA signing, encrypted PEM, or ML-KEM-1024. A native
-server needs an ECDSA P-256/P-384 or Ed25519 credential. Native loads Ed25519
-keys, verifies Ed25519 chain signatures, and signs and verifies Ed25519
+Native does not support encrypted PEM. A native server needs an ECDSA
+P-256/P-384, Ed25519, ML-DSA, or RSA credential. Native loads Ed25519 keys,
+verifies Ed25519 chain signatures, and signs and verifies Ed25519
 CertificateVerify.
 
 The engine is a TLS 1.3 state machine. You feed it the bytes you read off the
@@ -107,9 +107,9 @@ way. Under nixpkgs, build the unprefixed package for the dependency,
 `libcrypto-awslc.so`, which tls resolves through pkg-config.
 
 Native verifies RSA PKCS#1 v1.5 certificate-chain signatures and RSA-PSS
-CertificateVerify with SHA-256, SHA-384, and SHA-512. It loads unencrypted
-P-256/P-384 PKCS#8 and SEC1 keys from PEM and DER, plus Ed25519 seeds from
-PKCS#8.
+CertificateVerify with SHA-256, SHA-384, and SHA-512, and signs RSA-PSS
+CertificateVerify. It loads unencrypted P-256/P-384 PKCS#8 and SEC1 keys, RSA
+private keys, Ed25519 keys, and ML-DSA seeds from PEM and DER.
 
 ## Documentation
 

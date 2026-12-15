@@ -8,8 +8,6 @@ const std = @import("std");
 const assert = std.debug.assert;
 const testing = std.testing;
 
-const backend = @import("crypto");
-
 const capabilities = @import("capabilities.zig");
 const ec_kex = @import("ec_kex.zig");
 const p256 = ec_kex.p256;
@@ -414,14 +412,4 @@ test "hybrid decapsulation cannot ignore a tampered ciphertext" {
         );
         try testing.expect(!std.mem.eql(u8, server.shared_secret, client_secret));
     }
-}
-
-// RFC 10024 §4 — a native ML-KEM-1024 request remains a named unsupported
-// operation, and no group capability or partial key exists for it.
-test "native rejects the unsupported ML-KEM-1024 hybrid" {
-    if (comptime backend.active != .native) return error.SkipZigTest;
-    try testing.expectError(
-        error.UnsupportedPrimitive,
-        ClientKeyPair.generate(.secp384r1_mlkem1024),
-    );
 }

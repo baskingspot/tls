@@ -7,6 +7,12 @@ All notable changes to tls are recorded here. The format follows
 
 ### Added
 
+- Native crypto reaches RSA-PSS CertificateVerify signing and loads unencrypted
+  RSA PKCS#8/PKCS#1 private keys from PEM and DER. Encrypted PEM remains
+  unsupported by the tls loader.
+- Native crypto supports standalone ML-KEM-1024 and the
+  `secp384r1_mlkem1024` hybrid group, so the native capability row lists all
+  three RFC 10024 groups and both standalone ML-KEM parameter sets.
 - C ABI: `baskingspot_tls_client_send_alert` encodes an alert, and
   `baskingspot_tls_event.reply_alert` carries the description a failed
   `handle_record` wants sent (RFC 8446 §6.2), or `BASKINGSPOT_TLS_ALERT_NONE`
@@ -21,6 +27,22 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `aead.Error` gained `MessageTooLong`, returned when an AEAD
+  plaintext, ciphertext, or AAD exceeds the backend's maximum message length
+  (2^31 - 1 bytes). An exhaustive switch over `aead.Error` stops compiling until
+  it adds the member.
+- ECDSA CertificateVerify verification enforces RFC 3279 canonical DER for the
+  signature. A non-canonical signature encoding now returns `InvalidEncoding`
+  and maps to `decode_error` instead of returning
+  `SignatureVerificationFailed`.
+- Private-key loading applies one policy on every backend: RSA 2048-4096 bits,
+  P-256/P-384, or Ed25519, with no trailing DER bytes. A P-521 or secp224r1 key
+  fails at load (`InvalidEncoding` on libcrypto, `UnsupportedCurve` on native)
+  instead of loading and later failing with `UnsupportedKeyScheme`.
+- Native handshake and session storage grew with the crypto backend's expanded
+  ML-KEM key handles and cached AES-GCM key tables. On aarch64-linux,
+  `tls_std.Client` is 223,776 bytes with default buffers, `tls_std.Server` is
+  85,248 bytes, and `EstablishedSession` is 2,272 bytes.
 - **Breaking:** `baskingspot_tls_client_init_insecure` takes a trailing
   `now_sec`, so a C caller recompiles against the new header. The engine never
   reads the clock, and the old hard-coded zero made every certificate issued

@@ -17,20 +17,20 @@
 //! dynamic linking are deferred per #30.
 
 const std = @import("std");
+const assert = std.debug.assert;
+const testing = std.testing;
 
 const fixtures = @import("fixtures");
 
 const fuzz_compat = @import("fuzz_compat.zig");
 const tls = @import("root.zig");
+const alert = tls.alert;
+const ClientHandshake = tls.ClientHandshake;
+const Config = ClientHandshake.Config;
+const frame = tls.frame;
+const ServerHandshake = tls.ServerHandshake;
 
 const CApi = @This();
-const assert = std.debug.assert;
-const testing = std.testing;
-const ClientHandshake = tls.ClientHandshake;
-const ServerHandshake = tls.ServerHandshake;
-const Config = ClientHandshake.Config;
-const alert = tls.alert;
-const frame = tls.frame;
 
 // C-facing types
 pub const BaskingspotTlsResult = enum(c_int) {
@@ -148,6 +148,7 @@ fn mapError(err: anyerror) BaskingspotTlsResult {
         error.AuthenticationFailed,
         error.AeadSetupFailed,
         error.AeadEncryptFailed,
+        error.MessageTooLong,
         => .err_handshake_failure,
 
         // Parse / framing errors.

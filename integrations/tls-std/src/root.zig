@@ -1970,9 +1970,11 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // #245 raised the retained leaf-key capacity from 1,024 to 2,592 bytes,
     // which adds 1,568 to both handshake structs and nothing to the compact
     // session: Client is 153_744 and Server.Scratch grows by the same 1_568.
-    // #258 measures native Client at 153_712. Its standalone KEM storage has
-    // one slot because native implements ML-KEM-768 but not ML-KEM-1024.
-    try testing.expect(@sizeOf(Client) <= 153_760);
+    // #258 measures native Client at 153_712 with one standalone KEM slot.
+    // Crypto now keeps both native ML-KEM key pairs and both standalone groups
+    // are advertised: native measures Client 223_776, Server 85_248, and
+    // Server.Scratch 56_224. The ceilings keep 64 bytes of headroom.
+    try testing.expect(@sizeOf(Client) <= 223_840);
     try testing.expect(@sizeOf(Server) <= 135_360);
 
     // #169 — a finished server connection carries the compact session, not the
@@ -1980,17 +1982,17 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // worker's `Scratch` now, so the slot pays for the session (856 bytes)
     // instead of the engine (19,528) and its reassembly (32,772).
     //
-    // OpenSSL is 83,768 and native is 83,840. Before #169 the slot was
+    // OpenSSL is 83,768 and native is 85,248. Before #169 the slot was
     // 135,184, so the compact session still saves about 514 MB across 10k.
-    // #258 leaves native Server at 83,840; the 83,904 ceiling reserves 64
-    // bytes of headroom instead of silently landing on the measurement.
-    try testing.expect(@sizeOf(Server) <= 83_904);
+    // Native Server is 85,248; the 85_312 ceiling reserves 64 bytes of
+    // headroom instead of silently landing on the measurement.
+    try testing.expect(@sizeOf(Server) <= 85_312);
     // Slot plus scratch must not exceed what one slot used to cost, or the
     // buffer did not move out so much as get duplicated. #236's bounded SNI
     // ownership adds 128 bytes; native measured 136,384 before #245's 1,568.
-    // #258 measures Server plus Scratch at 137,952 and deliberately leaves 64
-    // bytes of headroom.
-    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 138_016);
+    // Crypto's expanded ML-KEM storage measures Server plus Scratch at
+    // 141,472, and the 141,536 ceiling leaves 64 bytes of headroom.
+    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 141_536);
     // One scratch per worker, and it is the engine plus the reassembly.
     try testing.expect(@sizeOf(Server.Scratch) >= @sizeOf(tls.ServerHandshake));
     try testing.expect(@sizeOf(ServerEngine) < @sizeOf(tls.ServerHandshake) / 8);

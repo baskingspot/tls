@@ -18,11 +18,12 @@ production.** No performance measurement against libcrypto or independent
 security review exists for native. Production builds must select
 `-Dcrypto=openssl` or `-Dcrypto=aws-lc`.
 
-Native does not support RSA signing, encrypted PEM, or ML-KEM-1024. A native
-server needs an ECDSA P-256/P-384, Ed25519, or ML-DSA credential. Native loads
-Ed25519 keys, verifies Ed25519 chain signatures, and signs and verifies
-Ed25519 CertificateVerify. It loads ML-DSA keys from a seed-only PKCS#8 and
-signs and verifies ML-DSA CertificateVerify, hedging with the entropy seam.
+Native does not support encrypted PEM. A native server needs an ECDSA
+P-256/P-384, Ed25519, ML-DSA, or RSA credential. Native loads Ed25519 keys,
+verifies Ed25519 chain signatures, and signs and verifies Ed25519
+CertificateVerify. It loads ML-DSA keys from a seed-only PKCS#8 and signs and
+verifies ML-DSA CertificateVerify, hedging with the entropy seam. It loads RSA
+private keys and signs RSA-PSS CertificateVerify.
 
 - [Why this exists](#why-this-exists): when to reach for it, when to use something mature instead, and what the engine and libcrypto each do.
 - [Supported surface](#supported-surface): what CI exercises, what the caller owns, and what is out of scope.
@@ -64,9 +65,9 @@ choose:
 The default `native` backend uses `std.crypto` and in-tree primitives. It needs
 no libcrypto headers, library, or `pkg-config`. Native verifies RSA PKCS#1 v1.5
 certificate-chain signatures and RSA-PSS CertificateVerify with
-SHA-256/384/512, and signs and verifies ML-DSA-44/65/87. It loads unencrypted
-P-256/P-384 PKCS#8 and SEC1 keys from PEM and DER, plus Ed25519 and ML-DSA
-seeds from PKCS#8.
+SHA-256/384/512, signs RSA-PSS CertificateVerify, and signs and verifies
+ML-DSA-44/65/87. It loads unencrypted P-256/P-384 PKCS#8 and SEC1 keys, RSA
+private keys, plus Ed25519 and ML-DSA seeds from PKCS#8.
 
 For a production build, set `.crypto = .openssl` or `.crypto = .@"aws-lc"` in
 `b.dependency`. The corresponding root build flags are `-Dcrypto=openssl` and
@@ -214,14 +215,13 @@ Select crypto primitives at build time:
 | Auto      | `-Dcrypto=auto`. Detect the family from the selected headers |
 
 Native supports X25519, P-256/P-384, ECDSA, Ed25519 chain signatures, RSA
-PKCS#1 v1.5 chain signatures and RSA-PSS CertificateVerify with
-SHA-256/384/512, ML-DSA-44/65/87 chain signatures and CertificateVerify, and
-both ML-KEM-768 hybrid groups. It loads unencrypted P-256/P-384 PKCS#8 and
-SEC1 keys from PEM and DER, Ed25519 seeds from PKCS#8, and ML-DSA seeds from a
-seed-only PKCS#8. RSA signing and encrypted PEM remain unsupported. Use
-`-Dcrypto=openssl` or `-Dcrypto=aws-lc` for those capabilities. ML-KEM-1024 is
-unsupported on native too. Production builds must select `-Dcrypto=openssl` or
-`-Dcrypto=aws-lc`.
+PKCS#1 v1.5 chain signatures and RSA-PSS CertificateVerify signing and
+verification with SHA-256/384/512, ML-DSA-44/65/87 chain signatures and
+CertificateVerify, all three RFC 10024 hybrid groups, and both standalone
+ML-KEM groups. It loads unencrypted P-256/P-384 PKCS#8 and SEC1 keys, RSA
+private keys, Ed25519 seeds from PKCS#8, and ML-DSA seeds from a seed-only
+PKCS#8. Encrypted PEM remains unsupported. Production builds must select
+`-Dcrypto=openssl` or `-Dcrypto=aws-lc`.
 
 The symbol prefix is a packaging choice, not an aws-lc default: nixpkgs
 enables it (`symbolPrefix = "AWS_LC"`, nixpkgs 5.14 and later), while
@@ -232,8 +232,8 @@ way. Under nixpkgs, build the unprefixed variant for the dependency,
 `aws-lc.override { symbolPrefix = null; }`; the package still installs
 `libcrypto-awslc.so`, which tls resolves through pkg-config.
 
-All three RFC 10024 groups use provider-backed pure ML-KEM with engine-owned
-hybrid composition on OpenSSL, AWS-LC, and BoringSSL. Approved-only builds do
+All three RFC 10024 groups use the selected backend's pure ML-KEM with
+engine-owned hybrid composition. Approved-only builds do
 not advertise them: FIPS 203 approves ML-KEM, but the RFC 10024 composition is
 this library's own construction. `-Dcrypto-approved-only=true` narrows
 negotiation to approved algorithms for OpenSSL or AWS-LC builds, selected
@@ -699,7 +699,7 @@ After the handshake, `selectedAlpnProtocol()` returns the negotiated protocol (o
 
 ## RFC 10024 hybrid key exchange
 
-Post-quantum key exchange is on by default. A client advertises and shares `x25519_mlkem768` without any configuration, and a server answers both ML-KEM-768 hybrids. `secp384r1_mlkem1024` is opt-in because it requires a P-384 keypair on every connection. Set `hybrid = .empty` on a client, or `hybrid_groups = &.{}` on a server, to restrict it to classical key exchange. `classical_groups` is the server's control in the other direction: an explicit list replaces the classical groups the server accepts, and `&.{}` refuses classical key exchange, so a ClientHello that offers nothing in `hybrid_groups` fails with `error.KeyExchangePolicyRejected`. A null list keeps the default order, X25519 then P-256 then P-384. OpenSSL, AWS-LC, and BoringSSL support all three RFC 10024 groups. Native supports `x25519_mlkem768` and `secp256r1_mlkem768`, but not `secp384r1_mlkem1024`. A libcrypto provider supplies pure ML-KEM operations on libcrypto builds. The engine owns group negotiation and classical-secret composition. Approved-only builds advertise no hybrid groups and no X25519, so a client sends a P-256 first flight.
+Post-quantum key exchange is on by default. A client advertises and shares `x25519_mlkem768` without any configuration, and a server answers both ML-KEM-768 hybrids. `secp384r1_mlkem1024` is opt-in because it requires a P-384 keypair on every connection. Set `hybrid = .empty` on a client, or `hybrid_groups = &.{}` on a server, to restrict it to classical key exchange. `classical_groups` is the server's control in the other direction: an explicit list replaces the classical groups the server accepts, and `&.{}` refuses classical key exchange, so a ClientHello that offers nothing in `hybrid_groups` fails with `error.KeyExchangePolicyRejected`. A null list keeps the default order, X25519 then P-256 then P-384. OpenSSL, AWS-LC, BoringSSL, and native support all three RFC 10024 groups. The selected crypto backend supplies pure ML-KEM operations. The engine owns group negotiation and classical-secret composition. Approved-only builds advertise no hybrid groups and no X25519, so a client sends a P-256 first flight.
 
 A caller that drives the state machine directly (`tls.handshake_core`) gets no default: `Client` stays classical until `offerHybrid()`, and `Server` until `supportHybrid()`. The recommended constants above are what the record-adapter types pass for you.
 

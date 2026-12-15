@@ -20,13 +20,9 @@ const SignatureScheme = signature_scheme.SignatureScheme;
 pub const max_certificate_signature_schemes = signature_scheme.max_certificate_signature_schemes;
 pub const OfferedCertificateSchemes = signature_scheme.OfferedCertificateSchemes;
 
-/// The libcrypto loader names RSA keys and a richer error taxonomy; the native
-/// loader rejects RSA outright. Loader tests that assert libcrypto behaviour
-/// skip on native; the crypto repo owns the native loader's own tests (#249).
-fn skipNativeLoader() error{SkipZigTest}!void {
-    if (capabilities.active_backend == .native) return error.SkipZigTest;
-}
-
+/// The libcrypto loader keeps its provider error spellings. Loader tests that
+/// assert those spellings branch on the active backend; the crypto repo owns
+/// the native loader's own error taxonomy (#249).
 const LegacySignatureError = error{
     BufferTooShort,
     InvalidEncoding,
@@ -40,11 +36,14 @@ const NativeKeyLoadExtras = error{
     EncryptedPrivateKeyUnsupported,
     InvalidDer,
     InvalidPemEncoding,
+    InvalidPassword,
     InvalidPrivateKey,
     PemLabelMismatch,
     PrivateKeyTooLarge,
     PublicKeyMismatch,
-    RsaUnsupported,
+    RsaMultiPrimeUnsupported,
+    RsaPssParametersUnsupported,
+    UnsupportedModulusLength,
     UnsupportedCurve,
     UnsupportedKeyAlgorithm,
     UnsupportedPemLabel,
@@ -360,6 +359,9 @@ pub const PrivateKey = struct {
             };
         }
         const key = backend.sign.privateKeyFromDer(der_bytes) catch |err| {
+            if (comptime backend.active == .native) {
+                if (err == error.SigningFailed) return error.LibcryptoFailed;
+            }
             if (err == error.UnsupportedSignatureAlgorithm)
                 return error.UnsupportedSignatureScheme;
             return @errorCast(err);
@@ -376,6 +378,9 @@ pub const PrivateKey = struct {
             return fromDer(scheme, der_bytes);
         }
         const key = backend.sign.privateKeyFromPem(pem) catch |err| {
+            if (comptime backend.active == .native) {
+                if (err == error.SigningFailed) return error.LibcryptoFailed;
+            }
             if (err == error.UnsupportedSignatureAlgorithm)
                 return error.UnsupportedSignatureScheme;
             return @errorCast(err);
@@ -387,9 +392,10 @@ pub const PrivateKey = struct {
     /// key (#112). The explicit `fromPem` stays caller-pins-scheme; this
     /// path derives the scheme from the key's exact type and curve, then
     /// gates it against the active backend's advertised CertificateVerify
-    /// schemes. A key the backend loads but cannot sign (P-521 today) fails
-    /// here with `error.UnsupportedKeyScheme`, at load time instead of at the
-    /// first handshake signature.
+    /// schemes. The backend loader accepts RSA 2048-4096, P-256/P-384, and
+    /// Ed25519; any other key fails at load (`InvalidEncoding` on libcrypto,
+    /// the native loader's own error on native), and a loaded key the active
+    /// backend cannot sign fails here with `error.UnsupportedKeyScheme`.
     pub fn fromPemAuto(pem: []const u8) LoadError!PrivateKey {
         var buf: [8192]u8 = undefined;
         defer secureZero(u8, &buf);
@@ -406,6 +412,9 @@ pub const PrivateKey = struct {
             }
         }
         var key = backend.sign.privateKeyFromPem(pem) catch |err| {
+            if (comptime backend.active == .native) {
+                if (err == error.SigningFailed) return error.LibcryptoFailed;
+            }
             if (err == error.UnsupportedSignatureAlgorithm)
                 return error.UnsupportedSignatureScheme;
             return @errorCast(err);
@@ -433,6 +442,9 @@ pub const PrivateKey = struct {
             };
         }
         var key = backend.sign.privateKeyFromDer(der_bytes) catch |err| {
+            if (comptime backend.active == .native) {
+                if (err == error.SigningFailed) return error.LibcryptoFailed;
+            }
             if (err == error.UnsupportedSignatureAlgorithm)
                 return error.UnsupportedSignatureScheme;
             return @errorCast(err);
@@ -458,6 +470,9 @@ pub const PrivateKey = struct {
 
     pub fn fromP256Scalar(scalar: *const [32]u8) ScalarKeyError!PrivateKey {
         const key = backend.sign.privateKeyFromP256Scalar(scalar) catch |err| {
+            if (comptime backend.active == .native) {
+                if (err == error.SigningFailed) return error.LibcryptoFailed;
+            }
             if (err == error.UnsupportedSignatureAlgorithm)
                 return error.UnsupportedSignatureScheme;
             return @errorCast(err);
@@ -497,11 +512,23 @@ pub const PrivateKey = struct {
             if (self.nonce_mode == .deterministic)
                 return error.DeterministicNonceUnsupported;
             return mldsa.sign(key.set, &key.seed, msg, out) catch |err| switch (err) {
+                // `sign` passes the empty context and cannot exceed the 255-byte bound.
+                error.ContextTooLong => unreachable,
                 error.BufferTooShort => error.BufferTooShort,
                 error.LibcryptoFailed => error.LibcryptoFailed,
             };
         }
         if (self.scheme == .ed25519) return signEd25519(self, msg, out);
+        // RFC 8017 §9.1 — RSA-PSS draws a random salt. The deterministic mode
+        // is an ECDSA-only request; refuse it here so every backend agrees.
+        switch (self.scheme) {
+            .rsa_pss_rsae_sha256,
+            .rsa_pss_rsae_sha384,
+            .rsa_pss_rsae_sha512,
+            => if (self.nonce_mode == .deterministic)
+                return error.DeterministicNonceUnsupported,
+            else => {},
+        }
         const scheme = try toProvider(self.scheme);
         return backend.sign.sign(
             self.key.provider,
@@ -509,9 +536,14 @@ pub const PrivateKey = struct {
             msg,
             out,
             self.nonce_mode,
-        ) catch |err| switch (err) {
-            error.UnsupportedSignatureAlgorithm => error.UnsupportedSignatureScheme,
-            else => @errorCast(err),
+        ) catch |err| {
+            if (comptime backend.active == .native) {
+                if (err == error.SigningFailed) return error.LibcryptoFailed;
+            }
+            return switch (err) {
+                error.UnsupportedSignatureAlgorithm => error.UnsupportedSignatureScheme,
+                else => @errorCast(err),
+            };
         };
     }
 
@@ -770,7 +802,6 @@ test "PrivateKey.fromPem: ML-DSA set pin rejects another set" {
 // RFC 8446 §4.2.3 — RSA-PSS CertificateVerify uses the scheme hash for both
 // the signature digest and MGF1, with salt length equal to the digest length.
 test "PrivateKey.sign: RSA-PSS SHA-256 uses TLS parameters" {
-    try skipNativeLoader();
     const rsa_pss_key_pem = @import("fixtures").rsa_pss_key_pem;
     var key: PrivateKey = try .fromPem(.rsa_pss_rsae_sha256, rsa_pss_key_pem);
     defer key.deinit();
@@ -783,7 +814,6 @@ test "PrivateKey.sign: RSA-PSS SHA-256 uses TLS parameters" {
 // RFC 8446 §4.2.3 — RSA-PSS CertificateVerify signatures must fit the
 // caller-provided output buffer or fail without truncation.
 test "PrivateKey.sign: short RSA-PSS output buffer is rejected" {
-    try skipNativeLoader();
     const rsa_pss_key_pem = @import("fixtures").rsa_pss_key_pem;
     var key: PrivateKey = try .fromPem(.rsa_pss_rsae_sha256, rsa_pss_key_pem);
     defer key.deinit();
@@ -794,8 +824,7 @@ test "PrivateKey.sign: short RSA-PSS output buffer is rejected" {
 
 // RFC 8446 §4.4.3 — the CertificateVerify scheme must be compatible with the
 // signing key; backend failures are not reported as output-buffer failures.
-test "PrivateKey.sign: key and scheme mismatch is a libcrypto failure" {
-    try skipNativeLoader();
+test "PrivateKey.sign: key and scheme mismatch is a backend failure" {
     const scalar = @as([31]u8, @splat(0)) ++ .{1};
     var key: PrivateKey = try .fromP256Scalar(&scalar);
     defer key.deinit();
@@ -875,7 +904,6 @@ test "PrivateKey.sign: deterministic ECDSA P-384 matches the RFC 6979 A.2.6 vect
 // A scheme with no RFC 6979 to follow cannot honor the request — fail
 // loudly, never fall back to a random nonce.
 test "PrivateKey.sign: deterministic nonce with RSA-PSS is rejected" {
-    try skipNativeLoader();
     const rsa_pss_key_pem = @import("fixtures").rsa_pss_key_pem;
     var key: PrivateKey = try .fromPem(.rsa_pss_rsae_sha256, rsa_pss_key_pem);
     defer key.deinit();
@@ -906,10 +934,9 @@ fn certificateVerifyContent() [64 + "TLS 1.3, server CertificateVerify".len + 1 
 }
 
 // RFC 8446 §4.2.3 — an rsaEncryption key maps to rsa_pss_rsae_sha256
-// regardless of PEM container (libcrypto owns PKCS#8/PKCS#1 parsing), and
+// regardless of PEM container (each loader owns PKCS#8/PKCS#1 parsing), and
 // the auto-inferred key signs a CertificateVerify-shaped content (#112).
 test "PrivateKey.fromPemAuto: RSA PKCS#8 and PKCS#1 both infer rsa_pss_rsae_sha256" {
-    try skipNativeLoader();
     const rsa_pkcs1_key_pem = @import("fixtures").rsa_pkcs1_key_pem;
     const rsa_pss_key_pem = @import("fixtures").rsa_pss_key_pem;
     var key: PrivateKey = try .fromPemAuto(rsa_pss_key_pem);
@@ -954,23 +981,22 @@ test "PrivateKey.fromPemAuto: P-384 infers ecdsa_secp384r1_sha384 and signs" {
     try testing.expect(out.len > 0);
 }
 
-// RFC 8446 §4.2.3 — secp521r1 maps to ecdsa_secp521r1_sha512, but no backend
-// advertises that scheme for CertificateVerify yet, so the capability gate
-// rejects the key at load instead of letting it fail at the first
-// CertificateVerify signature (#112).
-test "PrivateKey.fromPemAuto: P-521 is rejected at load by the capability gate" {
-    try skipNativeLoader();
+// RFC 8446 §4.2.3 — secp521r1 maps to ecdsa_secp521r1_sha512, but the backend
+// key loader accepts only RSA 2048-4096, P-256/P-384, and Ed25519. The key
+// fails at load before scheme inference runs (#112).
+test "PrivateKey.fromPemAuto: P-521 is rejected at load by the backend key policy" {
     const ec_p521_key_pem = @import("fixtures").ec_p521_key_pem;
-    var backend_key = try backend.sign.privateKeyFromPem(ec_p521_key_pem);
-    defer backend.sign.freeKey(&backend_key);
-    try testing.expectEqual(
-        backend.SignatureAlgorithm.ecdsa_p521_sha512,
-        try backend.sign.keyScheme(backend_key),
-    );
-    try testing.expectError(
-        error.UnsupportedKeyScheme,
-        PrivateKey.fromPemAuto(ec_p521_key_pem),
-    );
+    if (comptime capabilities.active_backend == .native) {
+        try testing.expectError(
+            error.UnsupportedCurve,
+            PrivateKey.fromPemAuto(ec_p521_key_pem),
+        );
+    } else {
+        try testing.expectError(
+            error.InvalidEncoding,
+            PrivateKey.fromPemAuto(ec_p521_key_pem),
+        );
+    }
 }
 
 fn Ed25519TestFixtures() type {
@@ -1057,24 +1083,31 @@ test "PrivateKey: approved-only rejects Ed25519 automatic loaders" {
     );
 }
 
-// RFC 8446 §4.2.3 defines ECDSA schemes only for secp256r1, secp384r1, and
-// secp521r1: a secp224r1 key loads on every backend but has no scheme to
-// map to — the deterministic loads-then-rejects vector for the mapping
-// itself (#112).
-test "PrivateKey.fromPemAuto: secp224r1 has no CertificateVerify scheme" {
-    try skipNativeLoader();
+// RFC 8446 §4.2.3 — secp224r1 has no ECDSA CertificateVerify scheme, and the
+// backend key loader rejects the curve at load with InvalidEncoding (#112).
+test "PrivateKey.fromPemAuto: secp224r1 is rejected at load by the backend key policy" {
     const ec_secp224r1_key_pem = @import("fixtures").ec_secp224r1_key_pem;
-    try testing.expectError(
-        error.UnsupportedKeyScheme,
-        PrivateKey.fromPemAuto(ec_secp224r1_key_pem),
-    );
+    if (comptime capabilities.active_backend == .native) {
+        try testing.expectError(
+            error.UnsupportedCurve,
+            PrivateKey.fromPemAuto(ec_secp224r1_key_pem),
+        );
+    } else {
+        try testing.expectError(
+            error.InvalidEncoding,
+            PrivateKey.fromPemAuto(ec_secp224r1_key_pem),
+        );
+    }
 }
 
 // RFC 8446 §4.2.3 — inference cannot even begin: the PEM never loads, so
 // the failure is the backend load error, not a scheme rejection (#112).
 test "PrivateKey.fromPemAuto: garbage PEM fails at load" {
-    try skipNativeLoader();
-    try testing.expectError(error.LibcryptoFailed, PrivateKey.fromPemAuto("not a pem"));
+    if (comptime capabilities.active_backend == .native) {
+        try testing.expectError(error.InvalidPemEncoding, PrivateKey.fromPemAuto("not a pem"));
+    } else {
+        try testing.expectError(error.LibcryptoFailed, PrivateKey.fromPemAuto("not a pem"));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1084,22 +1117,33 @@ test "PrivateKey.fromPemAuto: garbage PEM fails at load" {
 // #114 — encrypted private keys are outside the loader contract. Both APIs
 // must fail with the backend load error, never prompt on a terminal and never
 // read process stdin, so an unattended startup cannot hang or consume input.
-// The two containers libcrypto accepts are covered: PKCS#8 `ENCRYPTED PRIVATE
-// KEY` (PBES2) and the legacy `Proc-Type: 4,ENCRYPTED` / `DEK-Info` headers.
-// Non-interaction itself is proven by `zig build encrypted-pem-check` (pipe
-// and PTY probes), which the test suite runs; this test pins the error.
+// The two containers both loaders recognize are covered: PKCS#8 `ENCRYPTED
+// PRIVATE KEY` (PBES2) and the legacy `Proc-Type: 4,ENCRYPTED` / `DEK-Info`
+// headers. Non-interaction itself is proven by `zig build encrypted-pem-check`
+// (pipe and PTY probes), which the libcrypto test suite runs; this test pins
+// each lane's error.
 test "PrivateKey.fromPem: encrypted PEM fails at load" {
-    try skipNativeLoader();
     const encrypted_pkcs8_pem = @import("fixtures").rsa_pss_key_encrypted_pkcs8_pem;
     const encrypted_legacy_pem = @import("fixtures").rsa_pss_key_encrypted_legacy_pem;
-    try testing.expectError(
-        error.LibcryptoFailed,
-        PrivateKey.fromPem(.rsa_pss_rsae_sha256, encrypted_pkcs8_pem),
-    );
-    try testing.expectError(
-        error.LibcryptoFailed,
-        PrivateKey.fromPem(.rsa_pss_rsae_sha256, encrypted_legacy_pem),
-    );
+    if (comptime capabilities.active_backend == .native) {
+        try testing.expectError(
+            error.EncryptedPrivateKeyUnsupported,
+            PrivateKey.fromPem(.rsa_pss_rsae_sha256, encrypted_pkcs8_pem),
+        );
+        try testing.expectError(
+            error.EncryptedPrivateKeyUnsupported,
+            PrivateKey.fromPem(.rsa_pss_rsae_sha256, encrypted_legacy_pem),
+        );
+    } else {
+        try testing.expectError(
+            error.LibcryptoFailed,
+            PrivateKey.fromPem(.rsa_pss_rsae_sha256, encrypted_pkcs8_pem),
+        );
+        try testing.expectError(
+            error.LibcryptoFailed,
+            PrivateKey.fromPem(.rsa_pss_rsae_sha256, encrypted_legacy_pem),
+        );
+    }
 
     // The decline is scoped to password-protected input: the same key in
     // plaintext still loads through the identical call path.
@@ -1112,17 +1156,27 @@ test "PrivateKey.fromPem: encrypted PEM fails at load" {
 // must hold there too: encrypted input fails at load instead of falling
 // through to scheme inference.
 test "PrivateKey.fromPemAuto: encrypted PEM fails at load" {
-    try skipNativeLoader();
     const encrypted_pkcs8_pem = @import("fixtures").rsa_pss_key_encrypted_pkcs8_pem;
     const encrypted_legacy_pem = @import("fixtures").rsa_pss_key_encrypted_legacy_pem;
-    try testing.expectError(
-        error.LibcryptoFailed,
-        PrivateKey.fromPemAuto(encrypted_pkcs8_pem),
-    );
-    try testing.expectError(
-        error.LibcryptoFailed,
-        PrivateKey.fromPemAuto(encrypted_legacy_pem),
-    );
+    if (comptime capabilities.active_backend == .native) {
+        try testing.expectError(
+            error.EncryptedPrivateKeyUnsupported,
+            PrivateKey.fromPemAuto(encrypted_pkcs8_pem),
+        );
+        try testing.expectError(
+            error.EncryptedPrivateKeyUnsupported,
+            PrivateKey.fromPemAuto(encrypted_legacy_pem),
+        );
+    } else {
+        try testing.expectError(
+            error.LibcryptoFailed,
+            PrivateKey.fromPemAuto(encrypted_pkcs8_pem),
+        );
+        try testing.expectError(
+            error.LibcryptoFailed,
+            PrivateKey.fromPemAuto(encrypted_legacy_pem),
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1143,7 +1197,6 @@ test "PrivateKey.pairsWith: P-256 scalar key pairs with its leaf certificate" {
 // RFC 8446 §4.4.3 — the startup shape #112/#113 enable together: an
 // auto-inferred key whose pairing with its leaf is proven at load time.
 test "PrivateKey.pairsWith: auto-inferred RSA and P-256 keys pair with their leaves" {
-    try skipNativeLoader();
     const ec_p256_key_pem = @import("fixtures").ec_p256_key_pem;
     const rsa_pss_cert_der = @import("fixtures").rsa_pss_cert_der;
     const rsa_pss_key_pem = @import("fixtures").rsa_pss_key_pem;
@@ -1197,7 +1250,6 @@ test "PrivateKey.pairsWith: garbage leaf DER is not a certificate" {
 // certificate. A valid leaf followed by trailing bytes is not exact leaf DER
 // and must remain distinct from a parsed-but-unpaired certificate (#113).
 test "PrivateKey.pairsWith: trailing bytes make leaf DER invalid" {
-    try skipNativeLoader();
     const rsa_pss_cert_der = @import("fixtures").rsa_pss_cert_der;
     const rsa_pss_key_pem = @import("fixtures").rsa_pss_key_pem;
     const leaf_with_trailing_byte = rsa_pss_cert_der ++ [_]u8{0};

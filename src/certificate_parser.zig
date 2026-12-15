@@ -3615,6 +3615,8 @@ fn verifyMlDsa(
         message,
         encoded_sig,
     ) catch |err| switch (err) {
+        // `verify` passes the empty context and cannot exceed the 255-byte bound.
+        error.ContextTooLong => unreachable,
         // Both lengths were checked above, so InvalidEncoding can only mean
         // the signature no longer decodes as one FIPS 204 encoding.
         error.InvalidEncoding, error.SignatureVerificationFailed => error.CertificateSignatureInvalid,

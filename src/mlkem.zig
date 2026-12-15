@@ -35,7 +35,7 @@ pub const KeyHandle = struct {
     key: kem_impl.KemKey,
 
     pub fn deinit(self: *KeyHandle) void {
-        kem_impl.freeKey(self.key);
+        kem_impl.freeKey(&self.key);
         std.crypto.secureZero(u8, std.mem.asBytes(self));
         self.* = undefined;
     }
@@ -46,7 +46,7 @@ pub const PeerHandle = struct {
     key: kem_impl.KemPeerKey,
 
     pub fn deinit(self: *PeerHandle) void {
-        kem_impl.freeKey(self.key);
+        kem_impl.freeKey(&self.key);
         std.crypto.secureZero(u8, std.mem.asBytes(self));
         self.* = undefined;
     }
@@ -62,7 +62,7 @@ pub fn generate(parameter_set: ParameterSet) Error!KeyHandle {
 pub fn publicKey(key: *const KeyHandle, out: []u8) Error![]u8 {
     const expected = key.parameter_set.publicKeyLen();
     if (out.len < expected) return error.BufferTooShort;
-    const public_key = try kem_impl.kemPublic(key.key, out[0..expected]);
+    const public_key = try kem_impl.kemPublic(&key.key, out[0..expected]);
     if (public_key.len != expected) return error.LibcryptoFailed;
     return public_key;
 }
@@ -78,8 +78,8 @@ pub fn loadPeerPublic(
         return error.MalformedKeyShare;
     if (!encapsulationKeyIsCanonical(parameter_set, public_key))
         return error.IdentityElement;
-    out.* = .{ .parameter_set = parameter_set, .key = undefined };
-    try kem_impl.kemLoadPublic(parameter_set, public_key, &out.key);
+    const key = try kem_impl.kemLoadPublic(parameter_set, public_key);
+    out.* = .{ .parameter_set = parameter_set, .key = key };
 }
 
 fn encapsulationKeyIsCanonical(
@@ -137,7 +137,7 @@ pub fn decapsulate(
     errdefer std.crypto.secureZero(u8, secret_out[0..expected_secret_len]);
     const secret = try kem_impl.kemDecapsulate(
         key.parameter_set,
-        key.key,
+        &key.key,
         ciphertext,
         secret_out[0..expected_secret_len],
     );
