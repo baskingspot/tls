@@ -11,7 +11,7 @@ dependencies = [
 bench = "ec2bench.cli:main"
 
 [dependency-groups]
-dev = ["pytest==9.1.1", "ruff==0.17.2", "ty==0.0.91"]
+dev = ["pytest>=9.2.0", "ruff>=0.17.7", "ty>=1.4.0"]
 
 [build-system]
 requires = ["hatchling"]
