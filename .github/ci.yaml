@@ -7,15 +7,15 @@ jobs:
   - recipe: check-backend-boringssl
     # The BoringSSL suite needs the devshell that links BoringSSL.
     shell: boringssl
+  - recipe: integrations-ci
+  # The distribution smoke tests the minimum supported Zig by design.
+  - recipe: distribution-ci
   # macOS coverage for the transport-facing packages. The engine is
   # platform-neutral, but every integration here drives a real socket, and the
   # readiness backends differ in ways Linux never shows. Scoped to the
   # integration packages and the distribution smoke gate rather than the whole
   # lane: conformance needs a Python/TLS-Anvil stack that has never been
-  # exercised on macOS.
-  - recipe: integrations-ci
-    runners: [ubuntu-26.04, macos-26]
-
-  # The distribution smoke tests the minimum supported Zig by design.
-  - recipe: distribution-ci
-    runners: [ubuntu-26.04, macos-26]
+  # exercised on macOS. Both run in one macOS job because GitHub-hosted macOS
+  # runners are scarce and each job is another chance to wait out the queue.
+  - recipe: macos-ci
+    runners: [macos-26]

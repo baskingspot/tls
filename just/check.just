@@ -228,6 +228,10 @@ integrations-ci:
 distribution-ci:
     ./scripts/distribution-smoke.sh
 
+[doc("Both macOS CI gates in one job: the integration suites and the distribution smoke")]
+[group("check")]
+macos-ci: integrations-ci distribution-ci
+
 # Consumer compatibility gate (#119). tls owns candidate provenance,
 # isolation, and the record; the consumers own their commands. See
 # docs/research/CONSUMER_GATE.md. Consumer checkouts come from
