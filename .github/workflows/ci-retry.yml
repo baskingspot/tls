@@ -1,0 +1,21 @@
+name: ci-retry
+
+# A job that never acquired a hosted runner is cancelled before its first
+# step, which makes the ci run fail. That is an infrastructure failure, not a
+# test result. GitHub has no automatic retry, so this reruns only the jobs
+# with no steps; a job that failed after it started is left alone.
+on:
+  # The workflow only calls the shared retry workflow, which reads job
+  # metadata and reruns a zero-step cancelled job; it never checks out or
+  # runs code from the triggering run.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [ci]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    permissions:
+      actions: write
+    uses: baskingspot/gh-actions/.github/workflows/ci-retry.yml@1e19a2240c7aa3c466db610fd3b346755fb124d0 # v0.15.0

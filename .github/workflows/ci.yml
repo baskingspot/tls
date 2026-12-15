@@ -12,7 +12,7 @@ jobs:
   ci:
     permissions:
       contents: read
-    uses: baskingspot/gh-actions/.github/workflows/ci.yml@aaac88c6e515fef8f63e667605da5a8a2e18e9f4 # v0.14.1
+    uses: baskingspot/gh-actions/.github/workflows/ci.yml@1e19a2240c7aa3c466db610fd3b346755fb124d0 # v0.15.0
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
@@ -24,7 +24,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && vars.CLOUDFLARE_ACCOUNT_ID != ''
     permissions:
       contents: read
-    uses: baskingspot/gh-actions/.github/workflows/deploy-docs.yml@aaac88c6e515fef8f63e667605da5a8a2e18e9f4 # v0.14.1
+    uses: baskingspot/gh-actions/.github/workflows/deploy-docs.yml@1e19a2240c7aa3c466db610fd3b346755fb124d0 # v0.15.0
     with:
       account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
     secrets:
