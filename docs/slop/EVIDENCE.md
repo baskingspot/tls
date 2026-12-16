@@ -5,6 +5,44 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+## 2026-12-15 crypto update and readiness audit
+
+Scope: `baskingspot/crypto` pin `af398b05` to `1724bec`, `stdx` v0.7.0 to
+v0.9.0, native ML-KEM-1024 and `secp384r1_mlkem1024`, native RSA-PSS
+CertificateVerify signing and RSA private-key loading, and the
+`PRODUCTION_READINESS.md` audit. Base revision `81ec4d6`; host Linux aarch64,
+Zig 0.17.1, OpenSSL 3.5.9, AWS-LC 5.15.0, BoringSSL 0.20261105.0.
+
+- `just ci` passed. It included Memcheck with zero errors in the test and
+  benchmark lanes, the auto-detected OpenSSL conformance suite (143 passed, 1
+  skipped), `check-backends` on AWS-LC and BoringSSL, `check-approved-builds`,
+  the integrations, examples, C ABI, bench adapter tests, consumer-gate
+  selftest, and distribution smoke.
+- `just conformance/ci-native` passed with 143 passed and 1 skipped. The
+  skip is the negative `secp384r1_mlkem1024` offer control, now skipped because
+  native supports the group. Native RSA-PSS key-loading and handshake cases
+  run instead of being named unsupported, and the native tlsfuzzer matrix
+  passes all three RFC 10024 hybrid groups.
+- Native tests cover standalone ML-KEM-1024, all three RFC 10024 hybrid
+  groups, RSA-PSS CertificateVerify signing, and RSA PKCS#8/PKCS#1 private-key
+  loading. Encrypted PEM remains rejected on every backend because the `tls`
+  loaders have no password input (#114).
+- Measured aarch64-linux footprints moved with crypto's expanded ML-KEM key
+  handles and cached AES-GCM tables: `tls_std.Client` 223,776 bytes,
+  `tls_std.Server` 85,248, `Server.Scratch` 56,224, and `EstablishedSession`
+  2,272. The ceilings in `integrations/tls-std/src/root.zig` and
+  `src/test/handshake_server_scenarios.zig` were updated to the measurements.
+- Readiness cross-checks: the latest scheduled all-backend TLS-Anvil runs were
+  client run `48673013618` at `a641fbd` and server run `48405495156` at
+  `a87e192`; each completed 437 cases per role on every backend with zero
+  unexpected results. The C ABI grading job was added in `2ea9b74` after the
+  2026-12-10 client run and has not run yet. `baskingspot/http` now pins
+  `tls` v0.6.1 (`ae4efee`); its CI run `49653060815` passed on ubuntu-26.04
+  and macos-26 with h2spec over the TLS readiness example.
+- The only committed native-vs-libcrypto performance comparison is
+  `docs/research/perf/20261127-095500-launchpad-aead-backends/` at revision
+  `94957db`. It predates this crypto revision and was not retaken.
+
 ## 2026-12-10 standalone ML-KEM groups (#258)
 
 Scope: standalone `mlkem768` and `mlkem1024` key exchange, opt-in client and

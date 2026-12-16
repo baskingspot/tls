@@ -14,9 +14,9 @@ Production readiness is tracked per commit in
 Releases are tagged, so pin a version and read the docs at that tag.
 
 **Warning: the default `native` backend is for development and iteration, not
-production.** No performance measurement against libcrypto or independent
-security review exists for native. Production builds must select
-`-Dcrypto=openssl` or `-Dcrypto=aws-lc`.
+production.** No independent security review exists for native, and its record
+AEAD is about 5x slower than libcrypto at 4 KiB in the committed comparison.
+Production builds must select `-Dcrypto=openssl` or `-Dcrypto=aws-lc`.
 
 Native does not support encrypted PEM. A native server needs an ECDSA
 P-256/P-384, Ed25519, ML-DSA, or RSA credential. Native loads Ed25519 keys,
