@@ -503,7 +503,9 @@ fn benchEncrypt(comptime suite: Suite, comptime size: usize) testingx.Function {
         pub fn benchFn(b: *testingx.B) !void {
             var plaintext: [size]u8 = @splat(0xab);
             var out: [RecordLayer.overhead + size]u8 = undefined;
-            var tx: RecordLayer = RecordLayer.init(suite.aead(), Iv.zero) catch unreachable;
+            var aead_cfg: Aead = suite.aead();
+            defer aead_cfg.secureZero();
+            var tx: RecordLayer = RecordLayer.init(&aead_cfg, Iv.zero) catch unreachable;
             defer tx.deinit();
 
             for (0..32) |_| _ = tx.encrypt(.application_data, &plaintext, &out) catch unreachable;
@@ -536,7 +538,9 @@ fn benchDecrypt(comptime suite: Suite, comptime size: usize) testingx.Function {
             defer allocator.free(records);
 
             var plaintext: [size]u8 = @splat(0xcd);
-            var tx: RecordLayer = RecordLayer.init(suite.aead(), .zero) catch unreachable;
+            var aead_cfg: Aead = suite.aead();
+            defer aead_cfg.secureZero();
+            var tx: RecordLayer = RecordLayer.init(&aead_cfg, .zero) catch unreachable;
             defer tx.deinit();
             for (0..4096) |i| {
                 const record = tx.encrypt(
@@ -547,13 +551,13 @@ fn benchDecrypt(comptime suite: Suite, comptime size: usize) testingx.Function {
                 assert(record.len == record_len);
             }
 
-            var rx: RecordLayer = RecordLayer.init(suite.aead(), .zero) catch unreachable;
+            var rx: RecordLayer = RecordLayer.init(&aead_cfg, .zero) catch unreachable;
             defer rx.deinit();
 
             var warm_record: [record_len]u8 = undefined;
-            var warm_tx: RecordLayer = RecordLayer.init(suite.aead(), .zero) catch unreachable;
+            var warm_tx: RecordLayer = RecordLayer.init(&aead_cfg, .zero) catch unreachable;
             defer warm_tx.deinit();
-            var warm_rx: RecordLayer = RecordLayer.init(suite.aead(), .zero) catch unreachable;
+            var warm_rx: RecordLayer = RecordLayer.init(&aead_cfg, .zero) catch unreachable;
             defer warm_rx.deinit();
             const warm = warm_tx.encrypt(
                 .application_data,
@@ -589,7 +593,9 @@ fn benchEncryptPrepared(comptime suite: Suite, comptime size: usize) testingx.Fu
     return struct {
         pub fn benchFn(b: *testingx.B) !void {
             var out: [RecordLayer.overhead + size]u8 = undefined;
-            var tx: RecordLayer = RecordLayer.init(suite.aead(), Iv.zero) catch unreachable;
+            var aead_cfg: Aead = suite.aead();
+            defer aead_cfg.secureZero();
+            var tx: RecordLayer = RecordLayer.init(&aead_cfg, Iv.zero) catch unreachable;
             defer tx.deinit();
             out[frame.header_len..][0..size].* = @splat(0xab);
 

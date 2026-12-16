@@ -2012,39 +2012,33 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // session: Client is 153_744 and Server.Scratch grows by the same 1_568.
     // #258 measures native Client at 153_712 with one standalone KEM slot.
     // Crypto now keeps both native ML-KEM key pairs and both standalone groups
-    // are advertised. On aarch64-linux native measures Client 223_776, Server
-    // 85_248, and Server.Scratch 39_904; on x86_64-linux the same fields are
-    // Client 223_808, Server 85_312, and Server.Scratch 39_936 (#270 removed
-    // the engine's inline client-flight buffer, dropping Server.Scratch from
-    // 56_224/56_256). The ceilings keep 64 bytes of headroom over the larger
-    // layout.
-    try testing.expect(@sizeOf(Client) <= 223_872);
-    try testing.expect(@sizeOf(Server) <= 135_360);
+    // are advertised. #275 replaced RecordLayer with directional layers and
+    // EstablishedSession's Suite with AppSecrets, and crypto a6b830f shrank
+    // native KemKey to 65 B and AeadContext to 464 B. On aarch64-linux the
+    // largest layouts now measure OpenSSL Client 153_416 / Server 83_128 /
+    // Scratch 37_536, AWS-LC 155_144 / 84_280 / 39_264, BoringSSL 155_112 /
+    // 84_264 / 39_232, and native 154_976 / 84_080 / 38_992. The ceilings keep
+    // 64 bytes of headroom over the larger x86_64 layout.
+    try testing.expect(@sizeOf(Client) <= 155_240);
+    try testing.expect(@sizeOf(Server) <= 84_408);
 
     // #169 — a finished server connection carries the compact session, not the
     // handshake engine or its handshake reassembly buffer. Both live in the
-    // worker's `Scratch` now, so the slot pays for the session (856 bytes)
-    // instead of the engine and its reassembly (#270 shrank the engine to
-    // 4,928 bytes on OpenSSL and 7,120 native by removing its inline
-    // client-flight buffer).
-    //
-    // OpenSSL is 83,768 and native is 85,248 on aarch64 and 85,312 on x86_64.
-    // Before #169 the slot was 135,184, so the compact session still saves
-    // about 514 MB across 10k. The 85_376 ceiling keeps 64 bytes of headroom
-    // over the larger layout.
-    try testing.expect(@sizeOf(Server) <= 85_376);
+    // worker's `Scratch` now, so the slot pays for the session instead of the
+    // engine and its reassembly (#275 shrank the engine to 4,760 bytes on
+    // OpenSSL and 6,208 native).
     // Slot plus scratch must not exceed what one slot used to cost, or the
     // buffer did not move out so much as get duplicated. #236's bounded SNI
     // ownership adds 128 bytes; native measured 136,384 before #245's 1,568.
-    // Crypto's expanded ML-KEM storage measures Server plus Scratch at
-    // 125,152 on aarch64 and 125,248 on x86_64; 125_312 leaves 64 bytes of
-    // headroom over the larger layout.
-    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 125_312);
+    // With #275 and crypto a6b830f, Server plus Scratch measures at most
+    // 123_544 on aarch64 (AWS-LC); 123_704 leaves 64 bytes of headroom over
+    // the larger x86_64 layout.
+    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 123_704);
     // One scratch per worker, and it is the engine plus the handshake
-    // reassembly buffer. #270 dropped the native scratch from 56_224/56_256 to
-    // 39_904 on aarch64 and 39_936 on x86_64.
+    // reassembly buffer. #275 measures 39,264 on aarch64 AWS-LC; 39_360
+    // leaves 64 bytes of headroom over the larger x86_64 layout.
     try testing.expect(@sizeOf(Server.Scratch) >= @sizeOf(tls.ServerHandshake));
-    try testing.expect(@sizeOf(Server.Scratch) <= 40_000);
+    try testing.expect(@sizeOf(Server.Scratch) <= 39_360);
     // #270 shrank the engine below the old 8x-over-ServerEngine ratio; the
     // compact switch target still stays smaller than the handshake engine it
     // replaces.

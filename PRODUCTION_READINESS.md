@@ -206,7 +206,7 @@ The row is reported on its own.
   is an algorithm policy, not a validation. These operations run outside the
   linked module in every build: ECDSA and Ed25519 signing and signature
   verification for certificate chains and CertificateVerify (#183, #237), the
-  TLS key schedule (`hmac.zig`, `hkdf.zig`), stateless ticket sealing in
+  TLS key schedule (`crypto.hmac`, `hkdf.zig`), stateless ticket sealing in
   `ticket.zig` (`std.crypto` AES-256-GCM, #244), and ephemeral key generation
   and ECDSA nonce entropy from the crypto package's `entropy.zig` (Linux
   `getrandom` or libc `arc4random_buf`). Hello randoms are supplied by the

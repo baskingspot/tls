@@ -277,12 +277,12 @@ The state machine still performs no allocation or I/O. Callers provide all
 storage and decide how bytes move.
 
 At handshake completion a server can hand the connection's remaining life to a
-compact `EstablishedSession` via `ServerHandshake.extractEstablished()` (#115):
-736 bytes on the OpenSSL lane against the handshake engine's 19,408 (1,872 /
-21,120 on AWS-LC and 1,856 / 21,088 on BoringSSL, whose AEAD contexts are
-inline; Zig 0.15.2 aarch64-linux), carrying only the traffic
-record layers, application traffic secrets, KeyUpdate fragment/counter, peer
-alert, response obligation, and TX latch. The connected record paths are shared
+compact `EstablishedSession` via `ServerHandshake.extractEstablished()` (#115,
+#275): 176 bytes on the OpenSSL lane against the handshake engine's 4,760
+(1,328 / 6,488 on AWS-LC, 1,312 / 6,456 on BoringSSL, and 1,104 / 6,208 on
+native; Zig 0.17.1 aarch64-linux, crypto a6b830f), carrying only the
+directional traffic record layers, the two application traffic secrets,
+KeyUpdate fragment/counter, peer alert, response obligation, and TX latch. The connected record paths are shared
 code (handshake.zig), not a second engine. Extraction is a move: the handshake
 engine is consumed (`.extracted`), its `deinit` stays safe, and pool reuse
 re-inits it for the next connection. Tickets are issued before extraction; the
@@ -310,9 +310,9 @@ A libcrypto handshake key schedule uses libcrypto SHA-2 (#138). Stdlib SHA-2
 selects its code at compile time from the target CPU, so a portable build loses
 the SHA extensions. `src/crypto/sha2.zig` runs SHA-256/SHA-384 on libcrypto's
 runtime-dispatched code instead. The default native backend uses stdlib SHA-2.
-HMAC (`src/hmac.zig`) and HKDF (`src/hkdf.zig`) are ztls code over the selected
-types,
-so one keying of a secret serves every label derived from it.
+The TLS key schedule composes HMAC (`crypto.hmac`) and HKDF (`src/hkdf.zig`)
+over the selected SHA-2 types, so one keying of a secret serves every label
+derived from it.
 
 This changes the memory contract. ztls-owned code still does not allocate, does
 not import `std.heap`, does not own TLS buffers, and does no I/O. A production

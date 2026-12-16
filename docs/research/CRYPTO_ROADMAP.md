@@ -145,7 +145,8 @@ performance, not FIPS: stdlib SHA-2 selects its code at compile time, so a
 The libcrypto family selects at run time. The existing RFC 8448
 Finished/HKDF vectors run through the backend types.
 
-HMAC (`src/hmac.zig`) and HKDF (`src/hkdf.zig`) are ztls code. A keyed HMAC
+HMAC (`crypto.hmac` in the crypto package) and HKDF (`src/hkdf.zig`) are
+in-tree code over the backend SHA-2 types. A keyed HMAC
 state holds the inner and outer pad states, so each expand under an already
 keyed secret costs two compressions instead of four. The handshakes key each
 secret once for the labels derived from it. The keyed state is a secret: it

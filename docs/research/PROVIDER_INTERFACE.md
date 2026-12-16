@@ -107,9 +107,9 @@ Lifecycle and rekey rules:
 ### 2. HKDF / hash policy
 
 The TLS 1.3 key schedule (RFC 8446 §7.1) needs HKDF-Extract and HKDF-Expand as
-*distinct* steps. Policy: **HKDF and HMAC are ztls code (`src/hkdf.zig`,
-`src/hmac.zig`) over the backend SHA-256/SHA-384 types in
-`src/crypto/sha2.zig`** (#138, CRYPTO_ROADMAP §4). Transcript hashing uses the
+*distinct* steps. Policy: **HKDF is `tls` code (`src/hkdf.zig`) over
+`crypto.hmac` and the backend SHA-256/SHA-384 types in `src/crypto/sha2.zig`**
+(#138, CRYPTO_ROADMAP §4). Transcript hashing uses the
 same types. Moving HKDF and HMAC themselves behind the backend only makes
 sense for FIPS posture.
 

@@ -66,9 +66,9 @@ pub fn main(init: std.process.Init) !void {
 
     // Wire up RecordLayers with derived keys.
     const server_aead: tls.aead.Aead = .{ .aes_128_gcm_sha256 = server_write_key };
-    var server_tx: RecordLayer = try .init(server_aead, server_write_iv);
+    var server_tx: RecordLayer = try .init(&server_aead, server_write_iv);
     defer server_tx.deinit();
-    var client_rx: RecordLayer = try .init(server_aead, server_write_iv);
+    var client_rx: RecordLayer = try .init(&server_aead, server_write_iv);
     defer client_rx.deinit();
 
     // Server encrypts a handshake record, client decrypts it.

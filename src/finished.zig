@@ -6,10 +6,11 @@ const std = @import("std");
 const crypto = std.crypto;
 const testing = std.testing;
 
-const Sha256 = @import("crypto").sha2.Sha256;
+const backend = @import("crypto");
+const hmac = backend.hmac;
+const Sha256 = backend.sha2.Sha256;
 
 const handshake = @import("handshake.zig");
-const hmac = @import("hmac.zig");
 const wire = @import("wire.zig");
 
 pub const VerifyError = error{

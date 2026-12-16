@@ -159,7 +159,7 @@ pub fn validateChangeCipherSpec(fragment: []const u8) error{UnexpectedRecord}!vo
 }
 
 pub fn decryptProtected(
-    rx: *RecordLayer,
+    rx: *RecordLayer.Rx,
     record: []u8,
 ) (RecordLayer.DecryptError || error{UnexpectedMessage})!RecordLayer.DecryptedRecord {
     return rx.decrypt(record) catch |err| switch (err) {
@@ -235,8 +235,8 @@ pub fn ratchetKtlsTx(
     else
         &self.suite;
     var next_tx = switch (sender) {
-        .client => try suite.ratchetClientKey(),
-        .server => try suite.ratchetServerKey(),
+        .client => try suite.ratchetClientTx(),
+        .server => try suite.ratchetServerTx(),
     };
     // RFC 8449 §4 fixes the negotiated limit for every later traffic epoch.
     next_tx.inner_limit = self.tx.inner_limit;
@@ -300,7 +300,7 @@ fn reassembleServerKeyUpdate(self: anytype, content: []u8) ReceiveError!?KeyUpda
             &self.suite_state
         else
             &self.suite;
-        var next_rx = suite.ratchetClientKey() catch |err| {
+        var next_rx = suite.ratchetClientRx() catch |err| {
             self.ku_frag.clear();
             return err;
         };

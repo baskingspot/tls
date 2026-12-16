@@ -14,6 +14,31 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `EstablishedSession` now carries only the two application
+  traffic secrets (`suite_state.AppSecrets`) and directional record layers
+  (`RecordLayer.Rx` and `RecordLayer.Tx`) instead of the full handshake
+  `Suite` and a bidirectional `RecordLayer`; `EstablishedSession.suite` no
+  longer exposes handshake transcript or resumption state. On aarch64-linux
+  the session drops from 808 to 176 bytes on OpenSSL, 1,944 to 1,328 on
+  AWS-LC, and 2,272 to 1,104 on native (#275).
+- **Breaking:** `RecordLayer` is split into directional `RecordLayer.Tx`
+  (encrypt context) and `RecordLayer.Rx` (decrypt context); the standalone
+  bidirectional `RecordLayer` drops `key_limit` and `aead.Context.suite`, and
+  the `RecordLayer` constructors, `ktlsInfoFromKey()`, `Aead.suite()`, and
+  `Aead.Context.init()` take `*const Aead` instead of copying traffic keys by
+  value. `RecordLayer.ktlsInfoFromKey()` exports a kTLS snapshot from a
+  supplied key, IV, and sequence. `ServerHandshake` and `ClientHandshake`
+  kTLS exports re-derive the traffic key from the live application secret
+  (#275).
+- **Breaking:** `RecordBuffer` stores cursors as 32-bit offsets (32 to 24
+  bytes), and `tls_nonblocking.Server` stores pending plaintext as an offset
+  and length and flattens its engine state, shrinking from 976 to 312 bytes on
+  OpenSSL (2,464 to 1,248 on native, 2,112 to 1,464 on AWS-LC) (#275).
+- The TLS key schedule uses `baskingspot/crypto`'s `crypto.hmac` and moves to
+  crypto revision `a6b830f`, which also shrinks native `KemKey` from 22,690 to
+  65 bytes and native `AeadContext` from 736 to 464 bytes. Native
+  `ClientHandshake` drops from 75,328 to 6,528 bytes and `tls_std.Client` from
+  223,776 to 154,976 bytes (#275).
 - **Breaking:** `ServerHandshake` reuses `Config.reassembly` for the fragmented
   client flight and embeds only a 64-byte Finished fallback, so a server that
   reassembles a client Certificate flight now needs reassembly storage.

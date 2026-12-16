@@ -252,9 +252,9 @@ random: Random,
 supported_suites: []const CipherSuite,
 server_credentials: ConfiguredCredentials,
 lifecycle: Lifecycle,
-rx: RecordLayer,
-tx: RecordLayer,
-early_rx: ?RecordLayer,
+rx: RecordLayer.Rx,
+tx: RecordLayer.Tx,
+early_rx: ?RecordLayer.Rx,
 pending_write: PendingWrite,
 ticket_nonce_state: TicketNonceState,
 tx_owner: TxOwner,
@@ -436,6 +436,7 @@ pub fn selectedAlpnProtocol(self: *const ServerHandshake) ?[]const u8 {
 
 pub fn cipherSuite(self: *const ServerHandshake) CipherSuite {
     assert(self.state() != .wait_ch);
+    assert(self.state() != .extracted);
     return self.core.selectedSuite().?;
 }
 
@@ -477,15 +478,18 @@ pub fn extractEstablished(self: *ServerHandshake) EstablishedSession {
     assert(self.tx_owner == .userspace);
     assert(self.early_rx == null);
     assert(!self.hasPendingTicket());
+    const group = self.negotiatedGroup().?;
+    var app_secrets = self.core.suite.appSecrets();
+    defer app_secrets.secureZero();
     var established = EstablishedSession.init(
         self.rx,
         self.tx,
-        self.core.suite,
-        self.negotiatedGroup().?,
+        app_secrets,
+        group,
     );
-    // EstablishedSession cannot issue NewSessionTickets, so the resumption
-    // master secret has no remaining consumer after extraction.
-    established.suite.forgetResumptionMaster();
+    // EstablishedSession cannot issue NewSessionTickets and does not keep the
+    // handshake transcript or resumption master secret.
+    self.core.suite.secureZero();
     established.ku_frag = self.ku_frag;
     established.post_handshake_count = self.post_handshake_count;
     established.last_peer_alert = self.last_peer_alert;
@@ -613,36 +617,61 @@ pub const HandleError = AcceptError || FlightError || ClientFinishedError ||
     ReceiveError || SendError || alert.ParseError || error{PendingWrite};
 pub const KtlsTxTransferError = error{ PendingWrite, PendingKeyUpdateResponse, PendingTicket };
 
-fn makeRecordLayer(suite: CipherSuite, bytes: []const u8) aead.Error!RecordLayer {
+fn makeRxRecordLayerLimited(
+    suite: CipherSuite,
+    bytes: []const u8,
+    inner_limit: u16,
+) aead.Error!RecordLayer.Rx {
+    assert(inner_limit >= 64);
+    assert(inner_limit <= frame.max_plaintext_len + 1);
     switch (suite) {
         .aes_128_gcm_sha256, .chacha20_poly1305_sha256 => {
             const H = hkdf.HkdfSha256;
             var secret: H.TrafficSecret = .init(bytes[0..H.prk_len].*);
             defer secret.secureZero();
-            return H.makeRecordLayer(suite, secret);
+            var layer = try H.makeRxRecordLayer(suite, secret);
+            layer.inner_limit = inner_limit;
+            return layer;
         },
         .aes_256_gcm_sha384 => {
             const H = hkdf.HkdfSha384;
             var secret: H.TrafficSecret = .init(bytes[0..H.prk_len].*);
             defer secret.secureZero();
-            return H.makeRecordLayer(suite, secret);
+            var layer = try H.makeRxRecordLayer(suite, secret);
+            layer.inner_limit = inner_limit;
+            return layer;
         },
     }
 }
 
-const RecordLayers = struct { rx: RecordLayer, tx: RecordLayer };
-
-fn makeRecordLayerLimited(
+fn makeTxRecordLayerLimited(
     suite: CipherSuite,
     bytes: []const u8,
     inner_limit: u16,
-) aead.Error!RecordLayer {
+) aead.Error!RecordLayer.Tx {
     assert(inner_limit >= 64);
     assert(inner_limit <= frame.max_plaintext_len + 1);
-    var layer = try makeRecordLayer(suite, bytes);
-    layer.inner_limit = inner_limit;
-    return layer;
+    switch (suite) {
+        .aes_128_gcm_sha256, .chacha20_poly1305_sha256 => {
+            const H = hkdf.HkdfSha256;
+            var secret: H.TrafficSecret = .init(bytes[0..H.prk_len].*);
+            defer secret.secureZero();
+            var layer = try H.makeTxRecordLayer(suite, secret);
+            layer.inner_limit = inner_limit;
+            return layer;
+        },
+        .aes_256_gcm_sha384 => {
+            const H = hkdf.HkdfSha384;
+            var secret: H.TrafficSecret = .init(bytes[0..H.prk_len].*);
+            defer secret.secureZero();
+            var layer = try H.makeTxRecordLayer(suite, secret);
+            layer.inner_limit = inner_limit;
+            return layer;
+        },
+    }
 }
+
+const RecordLayers = struct { rx: RecordLayer.Rx, tx: RecordLayer.Tx };
 
 fn makeHandshakeLayersForSuite(
     suite: CipherSuite,
@@ -650,9 +679,9 @@ fn makeHandshakeLayersForSuite(
     rx_limit: u16,
     tx_limit: u16,
 ) aead.Error!RecordLayers {
-    var rx = try makeRecordLayerLimited(suite, secrets.client[0..secrets.len], rx_limit);
+    var rx = try makeRxRecordLayerLimited(suite, secrets.client[0..secrets.len], rx_limit);
     errdefer rx.deinit();
-    const tx = try makeRecordLayerLimited(suite, secrets.server[0..secrets.len], tx_limit);
+    const tx = try makeTxRecordLayerLimited(suite, secrets.server[0..secrets.len], tx_limit);
     return .{ .rx = rx, .tx = tx };
 }
 
@@ -791,7 +820,7 @@ fn encodeServerHello(
     const tx_limit = @min(client_limit orelse default_limit, default_limit);
     if (self.early_rx == null) {
         if (self.core.earlySecret()) |secret| {
-            self.early_rx = try makeRecordLayerLimited(
+            self.early_rx = try makeRxRecordLayerLimited(
                 self.core.selectedSuite().?,
                 secret,
                 // RFC 8449 §4 keeps early data in the resumption handshake's
@@ -906,7 +935,7 @@ pub fn sendServerFlight(self: *ServerHandshake, out: []u8) FlightError!?[]const 
     try staged.core.sendFlight(credentials, null, out[frame.header_len..]);
     const flight_len = staged.drainCoreMessageBytes();
     const secrets = staged.core.applicationSecrets().?;
-    var next_tx = try makeRecordLayerLimited(
+    var next_tx = try makeTxRecordLayerLimited(
         staged.core.selectedSuite().?,
         secrets.server[0..secrets.len],
         staged.tx.inner_limit,
@@ -973,9 +1002,9 @@ pub fn sendServerFlightBuffered(
 }
 
 const RetiredLayers = struct {
-    rx: ?RecordLayer = null,
-    tx: ?RecordLayer = null,
-    early: ?RecordLayer = null,
+    rx: ?RecordLayer.Rx = null,
+    tx: ?RecordLayer.Tx = null,
+    early: ?RecordLayer.Rx = null,
 
     fn deinit(self: *RetiredLayers) void {
         if (self.rx) |*layer| layer.deinit();
@@ -1343,7 +1372,7 @@ fn provideClientFlight(
 
 fn installApplicationReadLayer(self: *ServerHandshake, retired: *RetiredLayers) !void {
     const secrets = self.core.applicationSecrets().?;
-    const next_rx = try makeRecordLayerLimited(
+    const next_rx = try makeRxRecordLayerLimited(
         self.core.selectedSuite().?,
         secrets.client[0..secrets.len],
         self.rx.inner_limit,
@@ -1484,7 +1513,9 @@ pub fn sendPreparedApplicationData(
 
 pub fn txKtlsInfo(self: *const ServerHandshake) RecordLayer.KtlsInfo {
     assert(self.isConnected());
-    return self.tx.ktlsInfo();
+    var key = self.core.suite.serverAppKey();
+    defer key.secureZero();
+    return RecordLayer.ktlsInfoFromKey(&key, self.tx.iv, self.tx.seq);
 }
 
 pub fn markKtlsTxInstalled(self: *ServerHandshake) KtlsTxTransferError!void {
@@ -1497,7 +1528,9 @@ pub fn markKtlsTxInstalled(self: *ServerHandshake) KtlsTxTransferError!void {
 
 pub fn rxKtlsInfo(self: *const ServerHandshake) RecordLayer.KtlsInfo {
     assert(self.isConnected());
-    return self.rx.ktlsInfo();
+    var key = self.core.suite.clientAppKey();
+    defer key.secureZero();
+    return RecordLayer.ktlsInfoFromKey(&key, self.rx.iv, self.rx.seq);
 }
 
 pub fn receiveApplicationData(self: *ServerHandshake, record: []u8) ReceiveError![]const u8 {

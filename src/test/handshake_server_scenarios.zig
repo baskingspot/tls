@@ -74,6 +74,7 @@ const traffic_secrets = @import("../traffic_secrets.zig");
 const transcript_util = @import("../transcript.zig");
 const wiremod = @import("../wire.zig");
 const x25519 = @import("../x25519.zig");
+const peer_layer = @import("peer_layer.zig");
 
 const compatibility_ccs_len = frame.header_len + 1;
 const handshake_header_len = 4;
@@ -774,7 +775,7 @@ test "sendAlert: plaintext fatal alert before ClientHello" {
 test "sendAlert: encrypted close_notify after handshake" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var peer = try server.tx.clone();
+    var peer = try peer_layer.fromServerTx(&server);
     defer peer.deinit();
     var out: [64]u8 = undefined;
     const rec = try server.sendAlert(.close_notify, &out);
@@ -2889,7 +2890,7 @@ test "handleRecord: bad client Finished rolls back the whole record" {
     try client.processServerHello(server_hello_record[frame.header_len..]);
     const flight = (try server.sendServerFlight(&server_out)).?;
     server.completeWrite();
-    var client_hs_tx = try client.tx.clone();
+    var client_hs_tx = try peer_layer.fromClientTx(&client);
     defer client_hs_tx.deinit();
     var finished_wire: [256]u8 = undefined;
     const event = try client.handleRecord(server_out[0..flight.len], &finished_wire);
@@ -3109,7 +3110,7 @@ fn connectedTestServerConfigure(recognized_suite: ?CipherSuite) !ServerHandshake
         },
         else => unreachable,
     };
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var fin_wire: [128]u8 = undefined;
     const fin_record = try client_tx.encrypt(.handshake, fin, &fin_wire);
@@ -3165,7 +3166,7 @@ test "traffic secrets: server retains handshake and application secrets on reque
         },
         else => unreachable,
     };
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var fin_wire: [128]u8 = undefined;
     const fin_record = try client_tx.encrypt(.handshake, fin, &fin_wire);
@@ -3230,7 +3231,7 @@ test "processClientFinishedMessage: the bare entry reaches the same state" {
         },
         else => unreachable,
     };
-    var client_tx = try by_record.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&by_record);
     defer client_tx.deinit();
     var fin_wire: [128]u8 = undefined;
     const fin_record = try client_tx.encrypt(.handshake, fin, &fin_wire);
@@ -3478,7 +3479,7 @@ fn expectFlightRecordSizeLimit(
     client_limit: ?u16,
     server_limit: ?u16,
 ) !void {
-    var peer = try client.rx.clone();
+    var peer = try peer_layer.fromClientRx(client);
     defer peer.deinit();
     var wire: [4096]u8 = undefined;
     @memcpy(wire[0..flight.len], flight);
@@ -3548,7 +3549,7 @@ test "record_size_limit: negotiated inbound enforcement survives extraction" {
         try testing.expectEqual(@as(usize, 8164), event.application_data.len);
         try testing.expectEqual(@as(usize, 8164), pair.server.maxInboundPlaintext());
 
-        var client_tx = try pair.client.tx.clone();
+        var client_tx = try peer_layer.fromClientTx(&pair.client);
         defer client_tx.deinit();
         client_tx.inner_limit = frame.max_plaintext_len + 1;
         const oversized = try client_tx.encrypt(.application_data, &plaintext, &client_out);
@@ -3625,7 +3626,7 @@ test "record_size_limit: KeyUpdate preserves both direction limits" {
         KeyUpdateRequest.update_not_requested,
         (try session.receive(@constCast(update))).key_update,
     );
-    var client_tx = try pair.client.tx.clone();
+    var client_tx = try peer_layer.fromClientTx(&pair.client);
     defer client_tx.deinit();
     client_tx.inner_limit = frame.max_plaintext_len + 1;
     const oversized = try client_tx.encrypt(.application_data, &plaintext, &out);
@@ -3728,7 +3729,7 @@ test "record_size_limit: client enforces both directions across KeyUpdate" {
         pair.client.sendApplicationData(&plaintext, &out),
     );
 
-    var server_tx = try pair.server.tx.clone();
+    var server_tx = try peer_layer.fromServerTx(&pair.server);
     defer server_tx.deinit();
     server_tx.inner_limit = frame.max_plaintext_len + 1;
     const oversized = try server_tx.encrypt(.application_data, &plaintext, &out);
@@ -4247,7 +4248,7 @@ test "processClientFinished: optional client auth accepts empty Certificate" {
         else => return error.UnexpectedEvent,
     };
 
-    var inspect_rx = try server.rx.clone();
+    var inspect_rx = try peer_layer.fromServerRx(&server);
     defer inspect_rx.deinit();
     var inspect_buf: [1024]u8 = undefined;
     @memcpy(inspect_buf[0..client_finished_record.len], client_finished_record);
@@ -4300,7 +4301,7 @@ test "processClientFinished: required client auth rejects empty Certificate" {
 
     var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
-    var handshake_tx = try server.tx.clone();
+    var handshake_tx = try peer_layer.fromServerTx(&server);
     defer handshake_tx.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -4485,7 +4486,7 @@ test "processClientFinished: required client auth verifies real client Certifica
 
     // Inspect the client flight: Certificate (non-empty) + CertificateVerify +
     // Finished, in that order. RFC 8446 §4.4.2, §4.4.3, §4.4.4.
-    var inspect_rx = try server.rx.clone();
+    var inspect_rx = try peer_layer.fromServerRx(&server);
     defer inspect_rx.deinit();
     var inspect_buf: [4096]u8 = undefined;
     @memcpy(inspect_buf[0..client_finished_record.len], client_finished_record);
@@ -4603,14 +4604,14 @@ test "processClientFinished: bad client Finished does not retain identity" {
         else => return error.UnexpectedEvent,
     };
 
-    var inspect_rx = try server.rx.clone();
+    var inspect_rx = try peer_layer.fromServerRx(&server);
     defer inspect_rx.deinit();
     var inspect_buf: [4096]u8 = undefined;
     @memcpy(inspect_buf[0..client_finished_record.len], client_finished_record);
     const dec = try inspect_rx.decrypt(inspect_buf[0..client_finished_record.len]);
     dec.content[dec.content.len - 1] ^= 0xff;
 
-    var tampered_tx = try server.rx.clone();
+    var tampered_tx = try peer_layer.fromServerRx(&server);
     defer tampered_tx.deinit();
     var tampered_wire: [4096]u8 = undefined;
     const tampered_record = try tampered_tx.encrypt(.handshake, dec.content, &tampered_wire);
@@ -4765,7 +4766,7 @@ test "sendServerFlight: excluded signature_algorithms_cert gets handshake_failur
         &sh_out,
     );
 
-    var flight_rx = try server.tx.clone();
+    var flight_rx = try peer_layer.fromServerTx(&server);
     defer flight_rx.deinit();
     var flight_out: [4096]u8 = undefined;
     const failure: FlightError = if (server.sendServerFlight(&flight_out)) |record| {
@@ -4786,7 +4787,7 @@ test "sendServerFlight: excluded signature_algorithms_cert gets handshake_failur
         alert.alertForError(failure).?,
     );
 
-    var alert_rx = try server.tx.clone();
+    var alert_rx = try peer_layer.fromServerTx(&server);
     defer alert_rx.deinit();
     var alert_out: [64]u8 = undefined;
     const alert_record = try server.sendAlert(.handshake_failure, &alert_out);
@@ -4820,7 +4821,7 @@ test "sendServerFlight: omitted signature_algorithms_cert falls back" {
         &sh_out,
     );
 
-    var flight_rx = try rejected.tx.clone();
+    var flight_rx = try peer_layer.fromServerTx(&rejected);
     defer flight_rx.deinit();
     var flight_out: [4096]u8 = undefined;
     const failure: FlightError = if (rejected.sendServerFlight(&flight_out)) |rec| {
@@ -4839,7 +4840,7 @@ test "sendServerFlight: omitted signature_algorithms_cert falls back" {
         alert.alertForError(failure).?,
     );
 
-    var alert_rx = try rejected.tx.clone();
+    var alert_rx = try peer_layer.fromServerTx(&rejected);
     defer alert_rx.deinit();
     var alert_out: [64]u8 = undefined;
     const alert_record = try rejected.sendAlert(.handshake_failure, &alert_out);
@@ -4995,7 +4996,7 @@ test "sendServerFlight: two-chain server selects the chain the client can verify
             ch_record[0 .. frame.header_len + ch.len],
             &sh_out,
         );
-        var flight_rx = try server.tx.clone();
+        var flight_rx = try peer_layer.fromServerTx(&server);
         defer flight_rx.deinit();
         var flight_out: [4096]u8 = undefined;
         const flight_record = (try server.sendServerFlight(&flight_out)).?;
@@ -5046,7 +5047,7 @@ test "sendServerFlight: two-chain server selects the chain the client can verify
             ch_record[0 .. frame.header_len + ch.len],
             &sh_out,
         );
-        var flight_rx = try server.tx.clone();
+        var flight_rx = try peer_layer.fromServerTx(&server);
         defer flight_rx.deinit();
         var flight_out: [4096]u8 = undefined;
         const flight_record = (try server.sendServerFlight(&flight_out)).?;
@@ -5111,7 +5112,7 @@ test "sendServerFlight: RSASSA-PSS signed certificate matches rsa_pss_rsae_sha25
             &.{.rsa_pss_rsae_sha256},
             &sh_out,
         );
-        var flight_rx = try server.tx.clone();
+        var flight_rx = try peer_layer.fromServerTx(&server);
         defer flight_rx.deinit();
         var flight_out: [4096]u8 = undefined;
         const flight_record = (try server.sendServerFlight(&flight_out)).?;
@@ -5393,7 +5394,7 @@ fn expectServerNameCredentialForTest(
         try testing.expectEqualStrings(name, server.clientServerName().?);
     if (imperative) |credentials|
         try server.setServerCredentials(.{ .single = credentials });
-    var flight_rx = try server.tx.clone();
+    var flight_rx = try peer_layer.fromServerTx(&server);
     defer flight_rx.deinit();
     var flight_out: [4096]u8 = undefined;
     const flight = (try server.sendServerFlight(&flight_out)).?;
@@ -5455,7 +5456,7 @@ test "sendServerFlight: RSA-only offer gets handshake_failure" {
     }
     _ = try accepted;
 
-    var flight_rx = try server.tx.clone();
+    var flight_rx = try peer_layer.fromServerTx(&server);
     defer flight_rx.deinit();
     var flight_out: [4096]u8 = undefined;
     const failure: FlightError = if (server.sendServerFlight(&flight_out)) |record| {
@@ -5473,7 +5474,7 @@ test "sendServerFlight: RSA-only offer gets handshake_failure" {
         alert.alertForError(failure).?,
     );
 
-    var alert_rx = try server.tx.clone();
+    var alert_rx = try peer_layer.fromServerTx(&server);
     defer alert_rx.deinit();
     var alert_out: [64]u8 = undefined;
     const alert_record = try server.sendAlert(.handshake_failure, &alert_out);
@@ -5499,7 +5500,7 @@ test "sendServerFlight: mixed signature offer selects the credential scheme" {
         &sh_out,
     );
 
-    var flight_rx = try server.tx.clone();
+    var flight_rx = try peer_layer.fromServerTx(&server);
     defer flight_rx.deinit();
     var plaintext: [4096]u8 = undefined;
     var flight_out: [4096]u8 = undefined;
@@ -5534,7 +5535,7 @@ test "sendServerFlight: offered RSA-PSS-SHA512 matches its credential" {
         &sh_out,
     );
 
-    var flight_rx = try server.tx.clone();
+    var flight_rx = try peer_layer.fromServerTx(&server);
     defer flight_rx.deinit();
     var plaintext: [4096]u8 = undefined;
     var flight_out: [4096]u8 = undefined;
@@ -5635,7 +5636,7 @@ test "processClientFinished: verifies Finished and installs app keys" {
         },
         else => unreachable,
     };
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var fin_wire: [128]u8 = undefined;
     const fin_record = try client_tx.encrypt(.handshake, fin, &fin_wire);
@@ -5687,7 +5688,7 @@ test "public Finished paths reject trailing and non-Finished handshake messages"
             // A complete KeyUpdate is illegal in either position.
             const update = [_]u8{ @backingInt(HandshakeType.key_update), 0, 0, 1, 0 };
             @memcpy(plain[offset..][0..update.len], &update);
-            var client_tx = try server.rx.clone();
+            var client_tx = try peer_layer.fromServerRx(&server);
             defer client_tx.deinit();
             var wire_record: [128]u8 = undefined;
             const record = try client_tx.encrypt(
@@ -5711,7 +5712,7 @@ test "public Finished paths reject trailing and non-Finished handshake messages"
             } else |err| err;
             try testing.expectEqual(error.UnexpectedMessage, failure);
             try testing.expectEqual(.wait_client_finished, server.state());
-            var peer = try server.tx.clone();
+            var peer = try peer_layer.fromServerTx(&server);
             defer peer.deinit();
             const response = try server.sendAlert(alert.alertForError(failure).?, &out);
             const decoded = try peer.decrypt(out[0..response.len]);
@@ -5788,7 +5789,7 @@ test "processClientFinished: rejects bad verify_data" {
     @memcpy(tampered[0..fin.len], fin);
     tampered[5] ^= 0xff;
 
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var fin_wire: [128]u8 = undefined;
     const fin_record = try client_tx.encrypt(.handshake, tampered[0..fin.len], &fin_wire);
@@ -5824,7 +5825,7 @@ test "processClientFinished: rejects EndOfEarlyData when 0-RTT was not accepted"
 
     // Craft an EndOfEarlyData handshake message (type 0x05, 3-byte zero length).
     const eoed = [_]u8{ 0x05, 0x00, 0x00, 0x00 };
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var eoed_wire: [128]u8 = undefined;
     const eoed_record = try client_tx.encrypt(.handshake, &eoed, &eoed_wire);
@@ -5858,7 +5859,7 @@ test "handleRecord: rejects second plaintext ClientHello before Finished" {
         server.handleRecord(ch_record[0 .. frame.header_len + ch.len], &sh_out),
     );
 
-    var peer = try server.tx.clone();
+    var peer = try peer_layer.fromServerTx(&server);
     defer peer.deinit();
     const rec = try server.sendAlert(.unexpected_message, &sh_out);
     var rec_buf: [64]u8 = undefined;
@@ -5874,7 +5875,7 @@ test "handleRecord: rejects second plaintext ClientHello before Finished" {
 test "handleRecord: rejects protected ClientHello after connected" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     const client_hello_type = @backingInt(HandshakeType.client_hello);
@@ -5889,7 +5890,7 @@ test "handleRecord: rejects protected ClientHello after connected" {
         server.handleRecord(rx_buf[0..wire_rec.len], &out),
     );
 
-    var peer = try server.tx.clone();
+    var peer = try peer_layer.fromServerTx(&server);
     defer peer.deinit();
     const rec = try server.sendAlert(.unexpected_message, &out);
     var rec_buf: [64]u8 = undefined;
@@ -5917,7 +5918,7 @@ test "handleRecord: rejects client KeyUpdate before Finished" {
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
 
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     const ku = [_]u8{
         @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
@@ -5941,7 +5942,7 @@ test "receiveRecord: RX progresses while a server TX record is pending" {
     var server = try connectedTestServer();
     defer server.deinit();
 
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     var server_out: [64]u8 = undefined;
@@ -6045,9 +6046,9 @@ test "handleRecord: client KeyUpdate(update_requested) ratchets rx and responds"
     defer server.deinit();
     const rx_ktls_0 = server.rxKtlsInfo();
     const tx_ktls_0 = server.txKtlsInfo();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
-    var server_tx_old = try server.tx.clone();
+    var server_tx_old = try peer_layer.fromServerTx(&server);
     defer server_tx_old.deinit();
 
     const ku = [_]u8{
@@ -6089,7 +6090,7 @@ test "handleRecord: client KeyUpdate(update_requested) ratchets rx and responds"
     try testing.expectEqualSlices(u8, &(@as([8]u8, @splat(0))), &rx_ktls_1.rec_seq);
     try testing.expectEqualSlices(u8, &(@as([8]u8, @splat(0))), &tx_ktls_1.rec_seq);
 
-    var client_tx_1 = try server.rx.clone();
+    var client_tx_1 = try peer_layer.fromServerRx(&server);
     defer client_tx_1.deinit();
     var app_buf: [64]u8 = undefined;
     const app_wire = try client_tx_1.encrypt(.application_data, "after", &app_buf);
@@ -6106,7 +6107,7 @@ test "handleRecord: client KeyUpdate(update_not_requested) ratchets rx only" {
     defer server.deinit();
     const rx_ktls_0 = server.rxKtlsInfo();
     const tx_ktls_0 = server.txKtlsInfo();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     const ku = [_]u8{
@@ -6139,7 +6140,7 @@ test "handleRecord: client KeyUpdate(update_not_requested) ratchets rx only" {
     );
     try testing.expectEqualSlices(u8, &(@as([8]u8, @splat(0))), &rx_ktls_1.rec_seq);
 
-    var client_tx_1 = try server.rx.clone();
+    var client_tx_1 = try peer_layer.fromServerRx(&server);
     defer client_tx_1.deinit();
     var app_buf: [64]u8 = undefined;
     const app_wire = try client_tx_1.encrypt(.application_data, "after", &app_buf);
@@ -6154,7 +6155,7 @@ test "sendKeyUpdate: server-initiated KeyUpdate encrypts under old key then ratc
     var server = try connectedTestServer();
     defer server.deinit();
     const tx_ktls_0 = server.txKtlsInfo();
-    var peer_rx_old = try server.tx.clone();
+    var peer_rx_old = try peer_layer.fromServerTx(&server);
     defer peer_rx_old.deinit();
     var out: [64]u8 = undefined;
     const rec = try server.sendKeyUpdate(&out, .update_requested);
@@ -6199,7 +6200,7 @@ test "handleRecord: self-initiated sendKeyUpdate response surfaces rx only" {
     // Peer responds with KeyUpdate(update_not_requested) under the peer's
     // next TX key (which mirrors our next RX key). Build a mirror of our
     // pre-ratchet RX, then ratchet it to produce the peer's response.
-    var peer_tx = try server.rx.clone();
+    var peer_tx = try peer_layer.fromServerRx(&server);
     defer peer_tx.deinit();
     const ku_nr = [_]u8{
         @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
@@ -6225,7 +6226,7 @@ test "handleRecord: self-initiated sendKeyUpdate response surfaces rx only" {
 test "handleRecord: KeyUpdate not at record boundary is rejected" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     const ku_t = @backingInt(HandshakeType.key_update);
     const ku_nr = @backingInt(KeyUpdateRequest.update_not_requested);
@@ -6248,7 +6249,7 @@ test "handleRecord: KeyUpdate not at record boundary is rejected" {
 test "handleRecord: invalid client KeyUpdate request is rejected" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     const invalid_ku = [_]u8{ @backingInt(HandshakeType.key_update), 0x00, 0x00, 0x01, 0x02 };
@@ -6267,7 +6268,7 @@ test "handleRecord: invalid client KeyUpdate request is rejected" {
 test "handleRecord: zero-length encrypted handshake is rejected" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     var wire_buf: [64]u8 = undefined;
@@ -6286,7 +6287,7 @@ test "handleRecord: zero-length encrypted handshake is rejected" {
 test "handleRecord: all-zero inner plaintext maps to unexpected_message" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     var wire_buf: [64]u8 = undefined;
@@ -6299,7 +6300,7 @@ test "handleRecord: all-zero inner plaintext maps to unexpected_message" {
         server.handleRecord(rx_buf[0..wire_rec.len], &out),
     );
 
-    var peer = try server.tx.clone();
+    var peer = try peer_layer.fromServerTx(&server);
     defer peer.deinit();
     const alert_record = try server.sendAlert(.unexpected_message, &out);
     var alert_buf: [64]u8 = undefined;
@@ -6315,7 +6316,7 @@ test "handleRecord: all-zero inner plaintext maps to unexpected_message" {
 test "handleRecord: illegal post-handshake inner content type is rejected" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     var wire_buf: [64]u8 = undefined;
@@ -6337,7 +6338,7 @@ test "handleRecord: empty application data does not reset post-handshake flood c
     defer server.deinit();
     server.post_handshake_count = 7;
 
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var rec_buf: [64]u8 = undefined;
     const app_record = try client_tx.encrypt(.application_data, "", &rec_buf);
@@ -6389,7 +6390,7 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
     defer server.deinit();
     var out: [64]u8 = undefined;
 
-    var peer_tx = try server.rx.clone();
+    var peer_tx = try peer_layer.fromServerRx(&server);
     defer peer_tx.deinit();
 
     var i: usize = 0;
@@ -6405,7 +6406,7 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
 
         _ = server.handleRecord(rx_buf[0..ku_wire.len], &out) catch |e| break e;
 
-        const next_peer_tx: RecordLayer = try server.rx.clone();
+        const next_peer_tx: RecordLayer = try peer_layer.fromServerRx(&server);
         peer_tx.deinit();
         peer_tx = next_peer_tx;
         var app_buf: [32]u8 = undefined;
@@ -6424,20 +6425,18 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
 // EstablishedSession extraction (#115)
 // ---------------------------------------------------------------------------
 
-// #115 — the established session must stay compact: pool users keep one
+// #115, #275 — the established session must stay compact: pool users keep one
 // ServerHandshake per worker and one EstablishedSession per live connection.
-// #270 removed ServerHandshake's 16 KiB inline client-flight fragment buffer,
-// so the 10x ratio no longer holds; the session still costs less than the
-// handshake engine on every backend until #275 shrinks it further.
+// #275 shrank the session to the two directional layers plus application
+// secrets: 176 B on OpenSSL (was 808 B), 1,328 B on AWS-LC, 1,312 B on
+// BoringSSL, and 1,104 B on native. Keep the strong ratio on every backend.
 test "EstablishedSession: struct stays compact against the handshake engine" {
-    // The libcrypto record layers hold compact provider contexts; native holds
-    // 736-byte cached AES-GCM key tables per direction.
-    const established_ceiling = if (comptime backend.active == .native)
-        3 * 1024
-    else
-        2 * 1024;
-    try testing.expect(@sizeOf(EstablishedSession) < established_ceiling);
-    try testing.expect(@sizeOf(EstablishedSession) < @sizeOf(ServerHandshake));
+    const ratio = switch (backend.active) {
+        .openssl, .@"openssl-approved" => 20,
+        .@"aws-lc", .@"aws-lc-approved", .boringssl => 4,
+        .native => 5,
+    };
+    try testing.expect(@sizeOf(EstablishedSession) * ratio < @sizeOf(ServerHandshake));
 }
 
 fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
@@ -6459,7 +6458,7 @@ fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
     }
 }
 
-// #138 — per-connection memory is a published consumer number (handoff
+// #138, #275 — per-connection memory is a published consumer number (handoff
 // holds one EstablishedSession per live connection), so these structs must
 // not grow by accident. The HMAC pad states for the key schedule are
 // stack-local to one derivation and never land in them. Ceilings are the
@@ -6473,19 +6472,53 @@ fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
 // server's retained peer key). #258 added the standalone KEM policy slice and
 // two retained peer-share slots (+40 bytes with this layout). #270 removed the
 // inline 16,386-byte client-flight fragment buffer in favor of a 64-byte
-// no-reassembly fallback (-16,320 bytes with this layout).
+// no-reassembly fallback (-16,320 bytes with this layout). #275 replaced the
+// bidirectional RecordLayer with directional 32-byte OpenSSL contexts and the
+// full Suite with 98-byte AppSecrets (server -168 B, established -632 B on
+// OpenSSL; native sizes follow the crypto package's 464-byte AeadContext).
 test "per-connection structs stay within their measured sizes" {
-    const Ceiling = struct { server: usize, established: usize, suite: usize };
+    const Ceiling = struct {
+        server: usize,
+        established: usize,
+        suite: usize,
+        record_tx: usize,
+        record_rx: usize,
+    };
     const ceiling: Ceiling = switch (backend.active) {
-        .openssl, .@"openssl-approved" => .{ .server = 4928, .established = 808, .suite = 616 },
-        .@"aws-lc", .@"aws-lc-approved" => .{ .server = 6648, .established = 1944, .suite = 616 },
-        .boringssl => .{ .server = 6608, .established = 1920, .suite = 608 },
-        // No measured native layout belongs to this libcrypto table yet.
-        .native => return error.SkipZigTest,
+        .openssl, .@"openssl-approved" => .{
+            .server = 4760,
+            .established = 176,
+            .suite = 616,
+            .record_tx = 32,
+            .record_rx = 32,
+        },
+        .@"aws-lc", .@"aws-lc-approved" => .{
+            .server = 6488,
+            .established = 1328,
+            .suite = 616,
+            .record_tx = 608,
+            .record_rx = 608,
+        },
+        .boringssl => .{
+            .server = 6456,
+            .established = 1312,
+            .suite = 608,
+            .record_tx = 600,
+            .record_rx = 600,
+        },
+        .native => .{
+            .server = 6208,
+            .established = 1104,
+            .suite = 656,
+            .record_tx = 496,
+            .record_rx = 496,
+        },
     };
     try testing.expect(@sizeOf(ServerHandshake) <= ceiling.server);
     try testing.expect(@sizeOf(EstablishedSession) <= ceiling.established);
     try testing.expect(@sizeOf(Suite) <= ceiling.suite);
+    try testing.expect(@sizeOf(RecordLayer.Tx) <= ceiling.record_tx);
+    try testing.expect(@sizeOf(RecordLayer.Rx) <= ceiling.record_rx);
 }
 
 // RFC 8446 §4.6.3, §5.1, §6.1 — the extracted session runs the same connected
@@ -6498,7 +6531,7 @@ test "extractEstablished: connected events match the handshake engine" {
     var control = try connectedTestServer();
     defer control.deinit();
     var source = try connectedTestServer();
-    var client_tx = try source.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&source);
     defer client_tx.deinit();
     var session = source.extractEstablished();
     defer session.deinit();
@@ -6534,7 +6567,7 @@ test "extractEstablished: connected events match the handshake engine" {
 
     // The ratcheted epochs stay aligned: the peer's next record decrypts on
     // both engines.
-    var client_tx_next = try control.rx.clone();
+    var client_tx_next = try peer_layer.fromServerRx(&control);
     defer client_tx_next.deinit();
     const after_wire = try client_tx_next.encrypt(.application_data, "after", &wire_buf);
     @memcpy(rx_buf[0..after_wire.len], after_wire);
@@ -6564,7 +6597,7 @@ test "extractEstablished: engine is consumed and immediate deinit is safe" {
     try testing.expect(!server.isConnected());
     server.deinit();
 
-    var client_tx = try session.rx.clone();
+    var client_tx = try peer_layer.fromSessionRx(&session);
     defer client_tx.deinit();
     var wire_buf: [64]u8 = undefined;
     var rx_buf: [64]u8 = undefined;
@@ -6589,7 +6622,7 @@ test "extractEstablished: engine is consumed and immediate deinit is safe" {
 // is a no-op — see the ReleaseFast mutation record in PRODUCTION_READINESS.
 test "extractEstablished: moved-from rx/tx are wiped, the session's copies stay live" {
     var server = try connectedTestServer();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     try testing.expect(!mem.allEqual(u8, mem.asBytes(&server.rx), 0));
     try testing.expect(!mem.allEqual(u8, mem.asBytes(&server.tx), 0));
@@ -6620,7 +6653,7 @@ test "extractEstablished: moved-from rx/tx are wiped, the session's copies stay 
 // caller serializes its own response.
 test "extractEstablished: deferred KeyUpdate obligation blocks application writes" {
     var server = try connectedTestServer();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     // The client's update_requested KeyUpdate is received by the handshake
@@ -6663,7 +6696,7 @@ test "extractEstablished: KeyUpdate flood cap survives extraction and resets on 
     defer session.deinit();
     server.deinit();
 
-    var peer_tx = try session.rx.clone();
+    var peer_tx = try peer_layer.fromSessionRx(&session);
     defer peer_tx.deinit();
     var wire_buf: [64]u8 = undefined;
     var rx_buf: [64]u8 = undefined;
@@ -6677,7 +6710,7 @@ test "extractEstablished: KeyUpdate flood cap survives extraction and resets on 
         const ku_wire = try peer_tx.encrypt(.handshake, &ku, &wire_buf);
         @memcpy(rx_buf[0..ku_wire.len], ku_wire);
         _ = session.receive(rx_buf[0..ku_wire.len]) catch |e| break e;
-        const next = try session.rx.clone();
+        const next = try peer_layer.fromSessionRx(&session);
         peer_tx.deinit();
         peer_tx = next;
     } else error.NoError;
@@ -6702,7 +6735,7 @@ test "extractEstablished: KeyUpdate flood cap survives extraction and resets on 
 // completed message ratchets RX exactly as before extraction.
 test "extractEstablished: KeyUpdate fragment carries across extraction" {
     var server = try connectedTestServer();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var wire_buf: [64]u8 = undefined;
     var rx_buf: [64]u8 = undefined;
@@ -6732,7 +6765,7 @@ test "extractEstablished: KeyUpdate fragment carries across extraction" {
 // application data cannot interleave into a pending KeyUpdate fragment.
 test "extractEstablished: KeyUpdate record-boundary and fragment rules hold" {
     var server = try connectedTestServer();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var session = server.extractEstablished();
     defer session.deinit();
@@ -6768,7 +6801,7 @@ test "extractEstablished: KeyUpdate record-boundary and fragment rules hold" {
 // retained for diagnostics.
 test "extractEstablished: close_notify and fatal alerts keep server semantics" {
     var server = try connectedTestServer();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var session = server.extractEstablished();
     defer session.deinit();
@@ -6802,7 +6835,7 @@ test "extractEstablished: close_notify and fatal alerts keep server semantics" {
 // sent KeyUpdate.
 test "extractEstablished: sendAlert latches and ratchetTx advances the TX epoch" {
     var server = try connectedTestServer();
-    var client_rx = try server.tx.clone();
+    var client_rx = try peer_layer.fromServerTx(&server);
     defer client_rx.deinit();
     var session = server.extractEstablished();
     defer session.deinit();
@@ -6824,7 +6857,7 @@ test "extractEstablished: sendAlert latches and ratchetTx advances the TX epoch"
     // the new epoch — undecryptable by the old peer key, decryptable by a
     // fresh clone taken before the send (§4.6.3, §5.3).
     try session.ratchetTx(.update_requested);
-    var client_rx_next = try session.tx.clone();
+    var client_rx_next = try peer_layer.fromSessionTx(&session);
     defer client_rx_next.deinit();
     const app_record = try session.sendApplicationData("next epoch", &out);
     session.completeWrite();
@@ -6843,12 +6876,12 @@ test "extractEstablished: sendAlert latches and ratchetTx advances the TX epoch"
 test "extractEstablished: SHA-384 suite ratchets and exchanges app data" {
     var server = try connectedTestServerSha384();
     try testing.expect(server.core.suite == .sha384);
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var session = server.extractEstablished();
     defer session.deinit();
     server.deinit();
-    try testing.expect(session.suite == .sha384);
+    try testing.expectEqual(CipherSuite.aes_256_gcm_sha384, session.suite.suite());
 
     const ku = [_]u8{
         @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
@@ -6863,7 +6896,7 @@ test "extractEstablished: SHA-384 suite ratchets and exchanges app data" {
     try testing.expect(session.hasPendingKeyUpdateResponse());
 
     // The ratcheted SHA-384 RX epoch accepts the peer's next record.
-    var client_tx_next = try session.rx.clone();
+    var client_tx_next = try peer_layer.fromSessionRx(&session);
     defer client_tx_next.deinit();
     const app_wire = try client_tx_next.encrypt(.application_data, "sha384", &wire_buf);
     @memcpy(rx_buf[0..app_wire.len], app_wire);
@@ -7038,12 +7071,12 @@ test "fuzz: connected ServerHandshake.handleRecord rejects arbitrary input" {
     var server = try connectedTestServer();
     defer server.deinit();
 
-    var app_tx = try server.rx.clone();
+    var app_tx = try peer_layer.fromServerRx(&server);
     defer app_tx.deinit();
     var app_buf: [64]u8 = undefined;
     const app = try app_tx.encrypt(.application_data, "fuzz", &app_buf);
 
-    var ku_tx = try server.rx.clone();
+    var ku_tx = try peer_layer.fromServerRx(&server);
     defer ku_tx.deinit();
     var ku_buf: [64]u8 = undefined;
     const ku_msg = [_]u8{
@@ -7067,14 +7100,14 @@ test "application data: server sends and receives" {
     try testing.expect(server.isConnected());
 
     var server_wire: [128]u8 = undefined;
-    var server_rx = try server.tx.clone();
+    var server_rx = try peer_layer.fromServerTx(&server);
     defer server_rx.deinit();
     const sent = try server.sendApplicationData("hello", &server_wire);
     const dec_sent = try server_rx.decrypt(server_wire[0..sent.len]);
     try testing.expectEqual(.application_data, dec_sent.content_type);
     try testing.expectEqualStrings("hello", dec_sent.content);
 
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var client_wire: [128]u8 = undefined;
     const incoming = try client_tx.encrypt(.application_data, "world", &client_wire);
@@ -7339,7 +7372,7 @@ test "external PSK handshake needs no server credentials" {
     try testing.expect(server.core.selectedPsk() != null);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var flight_rx = try server.tx.clone();
+    var flight_rx = try peer_layer.fromServerTx(&server);
     defer flight_rx.deinit();
     const flight = (try server.sendServerFlight(&server_out)).?;
     try expectExternalPskFlight(&flight_rx, flight);
@@ -7409,7 +7442,7 @@ test "external PSK with a SHA-384 key completes on a SHA-384 server" {
     try testing.expect(server.core.selectedPsk() != null);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var flight_rx = try server.tx.clone();
+    var flight_rx = try peer_layer.fromServerTx(&server);
     defer flight_rx.deinit();
     const flight = (try server.sendServerFlight(&server_out)).?;
     try expectExternalPskFlight(&flight_rx, flight);
@@ -7594,7 +7627,7 @@ fn expectExternalPskHrr(case: ExternalHrrBinderCase) !void {
     server.completeWrite();
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var flight_rx = try server.tx.clone();
+    var flight_rx = try peer_layer.fromServerTx(&server);
     defer flight_rx.deinit();
     const flight = (try server.sendServerFlight(&server_out)).?;
     try expectExternalPskFlight(&flight_rx, flight);
@@ -9807,7 +9840,7 @@ test "0-RTT: corrupted record after the skip window aborts" {
     // The client processes the ServerHello; snapshot its handshake traffic
     // key so the test can craft second-flight records record-by-record.
     _ = try client.handleRecord(server_out[0..sh_record.len], &client_out);
-    var client_hs_tx = try client.tx.clone();
+    var client_hs_tx = try peer_layer.fromClientTx(&client);
     defer client_hs_tx.deinit();
 
     // First flight record: a partial Certificate handshake message (4-byte
@@ -12023,7 +12056,7 @@ test "handleRecord: reassembles fragmented client Finished across encrypted reco
     // Record 2: verify_data body.
     const split_at: usize = handshake_header_len;
 
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var wire1: [128]u8 = undefined;
     const rec1 = try client_tx.encrypt(.handshake, fin[0..split_at], &wire1);
@@ -12075,7 +12108,7 @@ fn captureClientAuthFlight(
     };
     client.completeWrite();
 
-    var inspect_rx = try server.rx.clone();
+    var inspect_rx = try peer_layer.fromServerRx(server);
     defer inspect_rx.deinit();
     var inspect_buf: [4096]u8 = undefined;
     @memcpy(inspect_buf[0..client_flight_record.len], client_flight_record);
@@ -12136,7 +12169,7 @@ fn expectFragmentedClientAuthFlight(scenario: FragmentedClientAuthFlight) !void 
     if (scenario == .bad_finished) flight[flight_len - 1] ^= 0xff;
     const split_at: usize = 20;
 
-    var peer_tx = try server.rx.clone();
+    var peer_tx = try peer_layer.fromServerRx(&server);
     defer peer_tx.deinit();
     var wire_one: [4096]u8 = undefined;
     var wire_two: [4096]u8 = undefined;
@@ -12230,7 +12263,7 @@ test "handleRecord: unfragmented mTLS client flight needs no reassembly" {
     );
     try testing.expect(flight_len > 64);
 
-    var peer_tx = try server.rx.clone();
+    var peer_tx = try peer_layer.fromServerRx(&server);
     defer peer_tx.deinit();
     var wire: [4096]u8 = undefined;
     const record = try peer_tx.encrypt(.handshake, flight[0..flight_len], &wire);
@@ -12291,7 +12324,7 @@ test "handleRecord: fragmented mTLS client flight without reassembly is rejected
     try testing.expect(flight_len > 64);
     const split_at: usize = 20;
 
-    var peer_tx = try server.rx.clone();
+    var peer_tx = try peer_layer.fromServerRx(&server);
     defer peer_tx.deinit();
     var wire_one: [4096]u8 = undefined;
     var wire_two: [4096]u8 = undefined;
@@ -12346,7 +12379,7 @@ test "handleRecord: rejects interleaved alert during Finished fragment reassembl
     };
 
     // First fragment: 4-byte handshake header only.
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var wire1: [128]u8 = undefined;
     const rec1 = try client_tx.encrypt(.handshake, fin[0..handshake_header_len], &wire1);
@@ -12402,7 +12435,7 @@ test "handleRecord: rejects plaintext alert during Finished fragment reassembly"
         else => unreachable,
     };
 
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var wire1: [128]u8 = undefined;
     const rec1 = try client_tx.encrypt(.handshake, fin[0..handshake_header_len], &wire1);
@@ -12432,7 +12465,7 @@ test "handleRecord: encrypted fatal alert while waiting for Finished records det
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
 
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var wire: [64]u8 = undefined;
     const fatal = [_]u8{ 0x02, 0x28 }; // fatal, handshake_failure
@@ -12491,7 +12524,7 @@ test "handleRecord: rejects zero-length encrypted handshake while waiting for Fi
     var flight_out: [1024]u8 = undefined;
     _ = try sendTestFlight(&server, &flight_out);
 
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var wire: [64]u8 = undefined;
     const rec = try client_tx.encrypt(.handshake, "", &wire);
@@ -12547,9 +12580,9 @@ test "handleRecord: reassembles ClientHello when handshake header is split after
 test "handleRecord: server reassembles 1-byte fragmented KeyUpdate(update_requested)" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
-    var server_tx_old = try server.tx.clone();
+    var server_tx_old = try peer_layer.fromServerTx(&server);
     defer server_tx_old.deinit();
 
     const ku_type = @backingInt(HandshakeType.key_update);
@@ -12598,7 +12631,7 @@ test "handleRecord: server reassembles 1-byte fragmented KeyUpdate(update_reques
     }
 
     // Server rx keys ratcheted; app data under new client key must decrypt.
-    var client_tx_1 = try server.rx.clone();
+    var client_tx_1 = try peer_layer.fromServerRx(&server);
     defer client_tx_1.deinit();
     var app_buf: [64]u8 = undefined;
     const app_wire = try client_tx_1.encrypt(.application_data, "after", &app_buf);
@@ -12613,7 +12646,7 @@ test "handleRecord: server reassembles 1-byte fragmented KeyUpdate(update_reques
 test "handleRecord: fragmented KeyUpdate(update_not_requested) works" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     const ku_type = @backingInt(HandshakeType.key_update);
@@ -12647,7 +12680,7 @@ test "handleRecord: fragmented KeyUpdate(update_not_requested) works" {
     }
 
     // Server rx ratcheted; app data under new key works.
-    var client_tx_1 = try server.rx.clone();
+    var client_tx_1 = try peer_layer.fromServerRx(&server);
     defer client_tx_1.deinit();
     var app_buf: [64]u8 = undefined;
     const app_wire = try client_tx_1.encrypt(.application_data, "data", &app_buf);
@@ -12661,7 +12694,7 @@ test "handleRecord: fragmented KeyUpdate(update_not_requested) works" {
 test "handleRecord: non-KeyUpdate fragment starts are rejected" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     const bad_type: u8 = @backingInt(HandshakeType.finished);
@@ -12679,7 +12712,7 @@ test "handleRecord: non-KeyUpdate fragment starts are rejected" {
 test "handleRecord: KeyUpdate with trailing record bytes is rejected before ratchet" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     const ku_type = @backingInt(HandshakeType.key_update);
@@ -12708,7 +12741,7 @@ test "handleRecord: KeyUpdate with trailing record bytes is rejected before ratc
 test "handleRecord: app-data interleaving during KeyUpdate reassembly is rejected" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     const ku_type = @backingInt(HandshakeType.key_update);
@@ -12734,7 +12767,7 @@ test "handleRecord: app-data interleaving during KeyUpdate reassembly is rejecte
 test "receiveApplicationData: app-data interleaving during KeyUpdate reassembly is rejected" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     const ku_type = @backingInt(HandshakeType.key_update);
@@ -12754,7 +12787,7 @@ test "receiveApplicationData: app-data interleaving during KeyUpdate reassembly 
 test "handleRecord: alert interleaving during KeyUpdate reassembly is rejected" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     const ku_type = @backingInt(HandshakeType.key_update);
@@ -12783,7 +12816,7 @@ test "handleRecord: alert interleaving during KeyUpdate reassembly is rejected" 
 test "handleRecord: connected close_notify is clean, fatal alert records detail" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var out: [64]u8 = undefined;
     var rx_buf: [64]u8 = undefined;
@@ -12814,7 +12847,7 @@ test "handleRecord: connected close_notify is clean, fatal alert records detail"
 test "handleRecord: zero-length handshake during KeyUpdate reassembly is rejected" {
     var server = try connectedTestServer();
     defer server.deinit();
-    var client_tx = try server.rx.clone();
+    var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
 
     const ku_type = @backingInt(HandshakeType.key_update);
@@ -12891,8 +12924,8 @@ test "deinit leaves caller-owned buffers to the caller" {
 // RFC 8446 §4.1.2, §4.2.11 — non-HRR ClientHello acceptance invokes PskLookup
 // once per matching identity (not twice via retry capture) and wipes the
 // transient PSK bytes after ServerHello derivation; extractEstablished zeroes
-// the now-unusable resumption_master_secret.
-test "acceptClientHello: single PSK lookup and extractEstablished wipes resumption_master" {
+// the full handshake suite, including its now-unusable resumption_master.
+test "acceptClientHello: single PSK lookup and extractEstablished wipes handshake suite" {
     const psk: [32]u8 = @splat(0x42);
     const identity = "single-lookup-ticket";
     var ticket: ClientHandshake.SessionTicket = .init(0x1000, 3600, .aes_128_gcm_sha256, null);
@@ -12967,11 +13000,13 @@ test "acceptClientHello: single PSK lookup and extractEstablished wipes resumpti
 
     var established = server.extractEstablished();
     defer established.deinit();
-    switch (established.suite) {
+    try testing.expectEqual(CipherSuite.aes_128_gcm_sha256, established.suite.suite());
+    try testing.expect(!mem.allEqual(u8, established.suite.clientSecretBytes(), 0));
+    try testing.expect(!mem.allEqual(u8, established.suite.serverSecretBytes(), 0));
+    switch (server.core.suite) {
         .buffering => unreachable,
         inline .sha256, .sha384 => |*arm| {
-            try testing.expect(!arm.resumption_master_valid);
-            try testing.expect(mem.allEqual(u8, &arm.resumption_master.data, 0));
+            try testing.expect(mem.allEqual(u8, mem.asBytes(arm), 0));
         },
     }
 }

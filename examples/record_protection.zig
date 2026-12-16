@@ -15,11 +15,11 @@ pub fn main(init: std.process.Init) !void {
     defer stdout.flush() catch {};
     // In a real TLS connection, key and IV are derived from the handshake
     // key schedule. Here we just pick fixed values for demonstration.
-    var sender: tls.RecordLayer =
-        try .init(.{ .aes_128_gcm_sha256 = .init(@splat(0xab)) }, .init(@splat(0xcd)));
+    const aead: tls.aead.Aead = .{ .aes_128_gcm_sha256 = .init(@splat(0xab)) };
+    const iv: tls.aead.Iv = .init(@splat(0xcd));
+    var sender: tls.RecordLayer = try .init(&aead, iv);
     defer sender.deinit();
-    var receiver: tls.RecordLayer =
-        try .init(.{ .aes_128_gcm_sha256 = .init(@splat(0xab)) }, .init(@splat(0xcd)));
+    var receiver: tls.RecordLayer = try .init(&aead, iv);
     defer receiver.deinit();
 
     const messages = [_][]const u8{

@@ -4,9 +4,9 @@ const std = @import("std");
 const testing = std.testing;
 
 const backend = @import("crypto");
+const hmac = backend.hmac;
 
 const Hkdf = @import("../hkdf.zig").Hkdf;
-const hmac = @import("../hmac.zig");
 
 fn sha2Input(buf: []u8, seed: u64) []u8 {
     var prng: std.Random.DefaultPrng = .init(seed);
@@ -16,7 +16,7 @@ fn sha2Input(buf: []u8, seed: u64) []u8 {
 
 // FIPS 180-4 §6.2/§6.5, RFC 2104 §2, RFC 5869 §2, and RFC 8446 §7.1 —
 // product HMAC and the TLS key schedule agree across native and libcrypto
-// hashes. This compares the product types in hmac.zig and hkdf.zig, not a
+// hashes. This compares the product types in crypto.hmac and hkdf.zig, not a
 // libcrypto HMAC or HKDF entry point.
 test "backend.native differential: product HMAC and HKDF match across backends" {
     if (comptime backend.active != .native) return error.SkipZigTest;

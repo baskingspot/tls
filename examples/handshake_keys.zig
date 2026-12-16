@@ -114,9 +114,10 @@ pub fn main(init: std.process.Init) !void {
 
     // ── RecordLayer round-trip ─────────────────────
 
-    var server_tx: tls.RecordLayer = try .init(.{ .aes_128_gcm_sha256 = server_key }, server_iv);
+    const server_aead: tls.aead.Aead = .{ .aes_128_gcm_sha256 = server_key };
+    var server_tx: tls.RecordLayer = try .init(&server_aead, server_iv);
     defer server_tx.deinit();
-    var client_rx: tls.RecordLayer = try .init(.{ .aes_128_gcm_sha256 = server_key }, server_iv);
+    var client_rx: tls.RecordLayer = try .init(&server_aead, server_iv);
     defer client_rx.deinit();
 
     const plaintext = "EncryptedExtensions";

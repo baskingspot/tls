@@ -277,6 +277,12 @@ const suites = [_]tls.CipherSuite{
 // pooled independently by concurrent handshakes rather than by live slots.
 test "server storage: established slots exclude handshake scratch" {
     try testing.expect(@sizeOf(Server) < 4 * 1024);
+    // #275 flattened Engine/Established/state into inline fields, encoded
+    // pending plaintext as an offset and length, and folded resumed into the
+    // flag set: OpenSSL 312 B, BoringSSL 1,448 B, AWS-LC 1,464 B, and native
+    // 1,248 B, at most 144 B over the embedded EstablishedSession.
+    try testing.expect(@sizeOf(Server) <= @sizeOf(tls.EstablishedSession) + 144);
+    try testing.expectEqual(@as(usize, 24), @sizeOf(tls.RecordBuffer));
     // #270 shrank ServerHandshake below its old 4x headroom; the live slot is
     // still less than half the handshake engine on every backend.
     try testing.expect(@sizeOf(Server) * 2 < @sizeOf(tls.ServerHandshake));
@@ -346,7 +352,7 @@ test "fixed slots: concurrent handshakes use independent scratches" {
 
 fn retireServerGeneration(pair: *Pair) void {
     assert(pair.server.isConnected());
-    assert(pair.server.engine == .established);
+    assert(pair.server.scratch == null);
     pair.key.?.deinit();
     pair.key = null;
     std.crypto.secureZero(u8, &pair.certificate);
@@ -728,6 +734,27 @@ test "write: 8 KiB permanent and transient scratch carry 64 KiB" {
     var scratch: [8192]u8 = undefined;
     try exerciseSmallWrites(&transient, .transient, &scratch);
     try testing.expectError(error.BufferTooShort, transient.server.write("no permanent buffer"));
+}
+
+// RFC 8446 §4, §5.1 — a closed server has released its session; canDetachBuffers
+// must report false after deinit in both lifecycle phases, never detaching a
+// tombstoned slot's storage.
+test "buffers: canDetachBuffers is false after deinit mid-handshake and established" {
+    var mid: Pair = undefined;
+    try mid.init(&suites);
+    defer mid.deinit();
+    try testing.expectEqual(.need_input, try mid.server.next());
+    mid.server.deinit();
+    try testing.expect(!mid.server.canDetachBuffers());
+
+    var established: Pair = undefined;
+    try established.init(&suites);
+    defer established.deinit();
+    try established.handshake(7, null);
+    try testing.expectEqual(.need_input, try established.server.next());
+    try testing.expect(established.server.canDetachBuffers());
+    established.server.deinit();
+    try testing.expect(!established.server.canDetachBuffers());
 }
 
 // RFC 8446 §4.6.3, §5.1 — idle slots release all caller storage and later

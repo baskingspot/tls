@@ -78,7 +78,7 @@ test "Wycheproof: AES-128-GCM AAD/tag handling tcId 2" {
     const expected_tag: tls.aead.Tag = .init(hex(16, "1e348ba07cca2cf04c618cb4d43a5b92"));
 
     const aead: tls.aead.Aead = .{ .aes_128_gcm_sha256 = key };
-    var ctx = try tls.aead.Context.init(aead);
+    var ctx = try tls.aead.Context.init(&aead);
     defer ctx.deinit();
 
     var ct: [msg.len]u8 = undefined;
@@ -110,7 +110,7 @@ test "Wycheproof boundary: AES-256-GCM AAD/tag handling" {
     const expected_tag: tls.aead.Tag = .init(hex(16, "01af015e2daf8b415dc2027e8d51aa80"));
 
     const aead: tls.aead.Aead = .{ .aes_256_gcm_sha384 = key };
-    var ctx = try tls.aead.Context.init(aead);
+    var ctx = try tls.aead.Context.init(&aead);
     defer ctx.deinit();
 
     var ct: [msg.len]u8 = undefined;
@@ -141,7 +141,7 @@ test "Wycheproof: ChaCha20-Poly1305 one-byte message tcId 4" {
     const expected_tag: tls.aead.Tag = .init(hex(16, "cac27dec0968801e9f6eded69d807522"));
 
     const aead: tls.aead.Aead = .{ .chacha20_poly1305_sha256 = key };
-    var ctx = try tls.aead.Context.init(aead);
+    var ctx = try tls.aead.Context.init(&aead);
     defer ctx.deinit();
 
     var ct: [msg.len]u8 = undefined;
@@ -173,7 +173,7 @@ test "Wycheproof boundary: ChaCha20-Poly1305 AAD handling" {
     const expected_tag: tls.aead.Tag = .init(hex(16, "d7d9204f3da54c5438a2454128a7438e"));
 
     const aead: tls.aead.Aead = .{ .chacha20_poly1305_sha256 = key };
-    var ctx = try tls.aead.Context.init(aead);
+    var ctx = try tls.aead.Context.init(&aead);
     defer ctx.deinit();
 
     var ct: [msg.len]u8 = undefined;

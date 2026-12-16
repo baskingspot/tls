@@ -123,95 +123,6 @@ pub const OverflowPool = struct {
     }
 };
 
-pub const Established = struct {
-    session: tls.EstablishedSession,
-    /// EstablishedSession has no metadata storage, so capture ALPN and
-    /// resumption status before extraction.
-    alpn: ?[]const u8,
-    resumed: bool,
-};
-
-/// Only the active arm owns backend state. The handshaking arm is a borrowed
-/// scratch pointer; the established arm contains the complete compact session.
-pub const Engine = union(enum) {
-    handshaking: *HandshakeScratch,
-    established: Established,
-
-    fn handshake(self: *Engine) *Handshake {
-        assert(self.* == .handshaking);
-        return &self.handshaking.hs;
-    }
-
-    fn completeWrite(self: *Engine) void {
-        switch (self.*) {
-            .handshaking => |scratch| scratch.hs.completeWrite(),
-            .established => |*established| established.session.completeWrite(),
-        }
-    }
-
-    fn hasPendingKeyUpdateResponse(self: *const Engine) bool {
-        return switch (self.*) {
-            .handshaking => |scratch| scratch.hs.hasPendingKeyUpdateResponse(),
-            .established => |established| established.session.hasPendingKeyUpdateResponse(),
-        };
-    }
-
-    fn sendKeyUpdate(
-        self: *Engine,
-        out: []u8,
-        request: Handshake.KeyUpdateRequest,
-    ) Handshake.SendError![]const u8 {
-        return switch (self.*) {
-            .handshaking => |scratch| scratch.hs.sendKeyUpdate(out, request),
-            .established => |*established| established.session.sendKeyUpdate(out, request),
-        };
-    }
-
-    fn maxOutboundPlaintext(self: *const Engine) usize {
-        return switch (self.*) {
-            .handshaking => |scratch| scratch.hs.maxOutboundPlaintext(),
-            .established => |established| established.session.maxOutboundPlaintext(),
-        };
-    }
-
-    fn sendApplicationData(
-        self: *Engine,
-        plaintext: []const u8,
-        out: []u8,
-    ) Handshake.SendError![]u8 {
-        return switch (self.*) {
-            .handshaking => |scratch| scratch.hs.sendApplicationData(plaintext, out),
-            .established => |*established| established.session.sendApplicationData(plaintext, out),
-        };
-    }
-
-    fn sendAlert(
-        self: *Engine,
-        description: alert.Description,
-        out: []u8,
-    ) Handshake.AlertError![]const u8 {
-        return switch (self.*) {
-            .handshaking => |scratch| scratch.hs.sendAlert(description, out),
-            .established => |*established| established.session.sendAlert(description, out),
-        };
-    }
-
-    fn lastPeerAlert(self: *const Engine) ?alert.Alert {
-        return switch (self.*) {
-            .handshaking => |scratch| scratch.hs.lastPeerAlert(),
-            .established => |established| established.session.lastPeerAlert(),
-        };
-    }
-
-    fn deinit(self: *Engine) void {
-        switch (self.*) {
-            .handshaking => |scratch| scratch.hs.deinit(),
-            .established => |*established| established.session.deinit(),
-        }
-        self.* = undefined;
-    }
-};
-
 /// All working buffers must be disjoint, including handshake reassembly storage.
 pub const Buffers = struct {
     /// At least RecordBuffer.min_limited_storage. Records larger than this
@@ -278,18 +189,24 @@ pub const Event = union(enum) {
     closed,
 };
 
-const Flag = enum { input_ended, rx_closed, tx_closed };
+const Flag = enum { input_ended, rx_closed, tx_closed, resumed };
 const ApplicationKind = enum { regular, early };
 const control_record_storage = frame.header_len + 5 + 1 + 16;
 
-engine: Engine,
+/// Non-null while the handshaking arm owns `scratch.hs`; null once the
+/// compact session has replaced it.
+scratch: ?*HandshakeScratch,
+session: tls.EstablishedSession,
+alpn: ?[]const u8,
 records: RecordBuffer,
 out: []u8,
 control_out: [control_record_storage]u8,
 overflow_pool: ?*OverflowPool,
 overflow: ?*OverflowSlot,
 pending_send: []const u8,
-pending_application: []const u8,
+/// Offset and length of pending plaintext inside the active input storage.
+pending_app_start: u32,
+pending_app_len: u16,
 application_kind: ApplicationKind,
 state: State,
 flags: EnumSet(Flag),
@@ -319,14 +236,17 @@ pub fn init(
     scratch.tickets_remaining = options.issue_tickets;
     scratch.pending_ticket = null;
     self.* = .{
-        .engine = .{ .handshaking = scratch },
+        .scratch = scratch,
+        .session = undefined,
+        .alpn = null,
         .records = .initLimited(buffers.record),
         .out = buffers.out,
         .control_out = undefined,
         .overflow_pool = options.overflow_pool,
         .overflow = null,
         .pending_send = &.{},
-        .pending_application = &.{},
+        .pending_app_start = 0,
+        .pending_app_len = 0,
         .application_kind = .regular,
         .state = .handshaking,
         .flags = .empty,
@@ -335,15 +255,63 @@ pub fn init(
     };
 }
 
+fn completeEngineWrite(self: *Server) void {
+    if (self.scratch) |scratch| return scratch.hs.completeWrite();
+    self.session.completeWrite();
+}
+
+fn hasPendingKeyUpdateResponse(self: *const Server) bool {
+    if (self.scratch) |scratch| return scratch.hs.hasPendingKeyUpdateResponse();
+    return self.session.hasPendingKeyUpdateResponse();
+}
+
+fn engineSendKeyUpdate(
+    self: *Server,
+    out: []u8,
+    request: Handshake.KeyUpdateRequest,
+) Handshake.SendError![]const u8 {
+    if (self.scratch) |scratch| return scratch.hs.sendKeyUpdate(out, request);
+    return self.session.sendKeyUpdate(out, request);
+}
+
+fn maxOutboundPlaintext(self: *const Server) usize {
+    if (self.scratch) |scratch| return scratch.hs.maxOutboundPlaintext();
+    return self.session.maxOutboundPlaintext();
+}
+
+fn engineSendApplicationData(
+    self: *Server,
+    plaintext: []const u8,
+    out: []u8,
+) Handshake.SendError![]u8 {
+    if (self.scratch) |scratch| return scratch.hs.sendApplicationData(plaintext, out);
+    return self.session.sendApplicationData(plaintext, out);
+}
+
+fn engineSendAlert(
+    self: *Server,
+    description: alert.Description,
+    out: []u8,
+) Handshake.AlertError![]const u8 {
+    if (self.scratch) |scratch| return scratch.hs.sendAlert(description, out);
+    return self.session.sendAlert(description, out);
+}
+
 /// Release backend state and inline secrets. Does not erase borrowed buffers.
 /// No operation can overlap this call. Repeated deinit calls are harmless.
 // ziglint-ignore: Z030 -- closed is an initialized tombstone for idempotent teardown.
 pub fn deinit(self: *Server) void {
     if (self.state == .closed) return;
     self.clearPendingTicket();
-    self.engine.deinit();
+    if (self.scratch) |scratch| {
+        scratch.hs.deinit();
+        self.scratch = null;
+    } else {
+        self.session.deinit();
+    }
     self.pending_send = &.{};
-    self.pending_application = &.{};
+    self.pending_app_start = 0;
+    self.pending_app_len = 0;
     self.releaseOverflow();
     self.fatal_alert = null;
     self.state = .closed;
@@ -354,7 +322,7 @@ pub fn deinit(self: *Server) void {
 pub fn receiveBuffer(self: *Server) []u8 {
     if (self.state == .failed or self.state == .closed) return &.{};
     if (self.flags.contains(.input_ended) or self.flags.contains(.rx_closed)) return &.{};
-    if (self.pending_application.len != 0) return &.{};
+    if (self.pending_app_len != 0) return &.{};
     const records = self.inputRecords();
     const destination = records.writable();
     if (self.overflow == null) return destination;
@@ -371,7 +339,7 @@ pub fn received(self: *Server, n: usize) void {
     assert(self.state == .handshaking or self.state == .connected);
     assert(!self.flags.contains(.input_ended));
     assert(!self.flags.contains(.rx_closed));
-    assert(self.pending_application.len == 0);
+    assert(self.pending_app_len == 0);
     self.inputRecords().advance(n);
 }
 
@@ -393,23 +361,28 @@ pub fn sent(self: *Server, n: usize) void {
     assert(n <= self.pending_send.len);
     if (n == 0) return;
     self.pending_send = self.pending_send[n..];
-    if (self.pending_send.len == 0) self.engine.completeWrite();
+    if (self.pending_send.len == 0) self.completeEngineWrite();
 }
 
 /// Release plaintext from the most recent application_data or early_data event.
 /// Partial consumption pins the remainder for a later application event.
 pub fn consumeApplication(self: *Server, n: usize) void {
-    assert(n <= self.pending_application.len);
-    self.pending_application = self.pending_application[n..];
-    if (self.pending_application.len == 0) self.releaseOverflow();
+    assert(n <= self.pending_app_len);
+    self.pending_app_start += @intCast(n);
+    self.pending_app_len -= @intCast(n);
+    if (self.pending_app_len == 0) {
+        self.pending_app_start = 0;
+        self.releaseOverflow();
+    }
 }
 
 /// An established, fully drained connection can return both transport buffers
 /// to its caller. The compact session and small inline control buffer remain.
 pub fn canDetachBuffers(self: *const Server) bool {
-    return self.engine == .established and
+    return self.state != .closed and
+        self.scratch == null and
         self.pending_send.len == 0 and
-        self.pending_application.len == 0 and
+        self.pending_app_len == 0 and
         self.records.isEmpty() and
         self.overflow == null;
 }
@@ -443,10 +416,8 @@ pub fn isConnected(self: *const Server) bool {
 /// (false for full handshakes, external PSKs, or unauthenticated sessions).
 pub fn isResumed(self: *const Server) bool {
     if (self.state == .closed or self.state == .failed) return false;
-    return switch (self.engine) {
-        .handshaking => |scratch| scratch.hs.isConnected() and scratch.hs.isResumed(),
-        .established => |established| established.resumed,
-    };
+    if (self.scratch) |scratch| return scratch.hs.isConnected() and scratch.hs.isResumed();
+    return self.flags.contains(.resumed);
 }
 
 /// Queue a sealed NewSessionTicket for the active `Event.issue_ticket`.
@@ -457,8 +428,7 @@ pub fn sendSessionTicket(
     params: Handshake.TicketParams,
 ) TicketError!TicketResult {
     if (self.state == .closed or self.state == .failed) return error.Closed;
-    if (self.engine != .handshaking) return error.NoPendingTicket;
-    const scratch = self.engine.handshaking;
+    const scratch = self.scratch orelse return error.NoPendingTicket;
     if (scratch.pending_ticket == null) return error.NoPendingTicket;
     assert(self.pending_send.len == 0);
     assert(scratch.hs.ch_buf.len == 0);
@@ -485,8 +455,7 @@ pub fn sendSessionTicket(
 /// Decline the active `Event.issue_ticket` and wipe its prepared `TicketPsk`.
 pub fn skipSessionTicket(self: *Server) void {
     if (self.state == .closed or self.state == .failed) return;
-    if (self.engine != .handshaking) return;
-    const scratch = self.engine.handshaking;
+    const scratch = self.scratch orelse return;
     if (scratch.pending_ticket) |*prepared| {
         scratch.hs.discardTicketPsk(prepared) catch prepared.secureZero();
         scratch.pending_ticket = null;
@@ -496,12 +465,14 @@ pub fn skipSessionTicket(self: *Server) void {
 
 /// Null before the authenticated handshake_complete event, or without ALPN.
 pub fn selectedAlpn(self: *const Server) ?[]const u8 {
-    return if (self.isConnected()) self.engine.established.alpn else null;
+    return if (self.isConnected()) self.alpn else null;
 }
 
 /// Exact peer alert behind PeerAlert. No response alert is sent to that peer.
 pub fn lastPeerAlert(self: *const Server) ?alert.Alert {
-    return if (self.state == .closed) null else self.engine.lastPeerAlert();
+    if (self.state == .closed) return null;
+    if (self.scratch) |scratch| return scratch.hs.lastPeerAlert();
+    return self.session.lastPeerAlert();
 }
 
 /// Process at most one input record. No internal loop can monopolize a slot.
@@ -519,7 +490,7 @@ pub fn next(self: *Server) Error!Event {
     // An echo caller can retain RX until write() succeeds. Service owed TX first.
     if (self.state == .handshaking) {
         if (self.pending_send.len != 0) return .need_output;
-        const scratch = self.engine.handshaking;
+        const scratch = self.scratch.?;
         // Calling next() without answering issue_ticket explicitly discards and
         // wipes the prepared TicketPsk so misuse cannot wedge or leak secrets.
         if (scratch.pending_ticket != null) self.skipSessionTicket();
@@ -534,8 +505,8 @@ pub fn next(self: *Server) Error!Event {
             return .need_output;
         }
     } else if (self.pending_send.len == 0 and !self.flags.contains(.tx_closed)) {
-        if (self.engine.hasPendingKeyUpdateResponse()) {
-            const response = self.engine.sendKeyUpdate(
+        if (self.hasPendingKeyUpdateResponse()) {
+            const response = self.engineSendKeyUpdate(
                 &self.control_out,
                 .update_not_requested,
             ) catch |err| return self.fail(err);
@@ -543,7 +514,7 @@ pub fn next(self: *Server) Error!Event {
             return .need_output;
         }
     }
-    if (self.pending_application.len != 0) return self.applicationEvent();
+    if (self.pending_app_len != 0) return self.applicationEvent();
     if (self.flags.contains(.rx_closed)) return .closed;
     const record = (self.inputRecords().next() catch |err| {
         if (err == error.RecordExceedsStorage) return self.startOverflow();
@@ -580,8 +551,8 @@ pub fn writeWithScratch(self: *Server, plaintext: []const u8, scratch: []u8) Err
     if (plaintext.len == 0) return 0;
     if (scratch.len < tls.RecordLayer.overhead + 1) return error.BufferTooShort;
     const capacity = scratch.len - tls.RecordLayer.overhead;
-    const n = @min(plaintext.len, @min(self.engine.maxOutboundPlaintext(), capacity));
-    self.pending_send = self.engine.sendApplicationData(plaintext[0..n], scratch) catch |err|
+    const n = @min(plaintext.len, @min(self.maxOutboundPlaintext(), capacity));
+    self.pending_send = self.engineSendApplicationData(plaintext[0..n], scratch) catch |err|
         return self.fail(err);
     return n;
 }
@@ -591,7 +562,7 @@ pub fn writeWithScratch(self: *Server, plaintext: []const u8, scratch: []u8) Err
 pub fn closeWrite(self: *Server) Error!void {
     if (self.flags.contains(.tx_closed)) return;
     try self.checkWrite();
-    self.pending_send = self.engine.sendAlert(.close_notify, &self.control_out) catch |err|
+    self.pending_send = self.engineSendAlert(.close_notify, &self.control_out) catch |err|
         return self.fail(err);
     self.flags.insert(.tx_closed);
 }
@@ -605,12 +576,12 @@ fn checkWrite(self: *const Server) Error!void {
     }
     if (self.flags.contains(.tx_closed)) return error.Closed;
     if (self.pending_send.len != 0) return error.WouldBlock;
-    if (self.engine.hasPendingKeyUpdateResponse()) return error.WouldBlock;
+    if (self.hasPendingKeyUpdateResponse()) return error.WouldBlock;
 }
 
 fn handshakeRecord(self: *Server, record: []u8) Error!Event {
     assert(self.pending_send.len == 0);
-    const scratch = self.engine.handshaking;
+    const scratch = self.scratch.?;
     const hs = &scratch.hs;
     // `clientHelloOut()` sits after the ClientHello reassembly region, so
     // ServerHello/HelloRetryRequest output cannot overwrite the message being
@@ -636,7 +607,7 @@ fn handshakeRecord(self: *Server, record: []u8) Error!Event {
 }
 
 fn finishHandshake(self: *Server) Event {
-    const scratch = self.engine.handshaking;
+    const scratch = self.scratch.?;
     const hs = &scratch.hs;
     assert(hs.isConnected());
     assert(scratch.pending_ticket == null);
@@ -657,7 +628,7 @@ fn finishHandshake(self: *Server) Event {
 }
 
 fn establish(self: *Server) void {
-    const scratch = self.engine.handshaking;
+    const scratch = self.scratch.?;
     const hs = &scratch.hs;
     assert(hs.isConnected());
     assert(scratch.pending_ticket == null);
@@ -666,16 +637,17 @@ fn establish(self: *Server) void {
     // The authenticated husk must not retain the caller's trust bundle or a
     // credential generation after the compact session has moved the keys out.
     hs.core.client_auth.verification.bundle = null;
-    const session = hs.extractEstablished();
+    self.session = hs.extractEstablished();
     hs.deinit();
     scratch.tickets_remaining = 0;
-    self.engine = .{ .established = .{ .session = session, .alpn = alpn, .resumed = resumed } };
+    self.scratch = null;
+    self.alpn = alpn;
+    if (resumed) self.flags.insert(.resumed);
     self.state = .connected;
 }
 
 fn clearPendingTicket(self: *Server) void {
-    if (self.engine != .handshaking) return;
-    const scratch = self.engine.handshaking;
+    const scratch = self.scratch orelse return;
     if (scratch.pending_ticket) |*prepared| {
         prepared.secureZero();
         scratch.pending_ticket = null;
@@ -684,8 +656,8 @@ fn clearPendingTicket(self: *Server) void {
 }
 
 fn connectedRecord(self: *Server, record: []u8) Error!Event {
-    assert(self.engine == .established);
-    const session = &self.engine.established.session;
+    assert(self.scratch == null);
+    const session = &self.session;
     const event = session.receive(record) catch |err| return self.fail(err);
     return switch (event) {
         .none => .progress,
@@ -701,15 +673,35 @@ fn connectedRecord(self: *Server, record: []u8) Error!Event {
 
 fn application(self: *Server, bytes: []const u8, kind: ApplicationKind) Event {
     if (bytes.len == 0) return .progress;
-    self.pending_application = bytes;
+    assert(bytes.len <= std.math.maxInt(u16));
+    const storage = self.inputStorage();
+    const base = @intFromPtr(storage.ptr);
+    const start = @intFromPtr(bytes.ptr);
+    assert(start >= base);
+    assert(start - base <= std.math.maxInt(u32));
+    assert(start + bytes.len <= base + storage.len);
+    self.pending_app_start = @intCast(start - base);
+    self.pending_app_len = @intCast(bytes.len);
     self.application_kind = kind;
     return self.applicationEvent();
 }
 
+fn pendingApplication(self: *const Server) []const u8 {
+    const storage = self.inputStorage();
+    assert(self.pending_app_start <= storage.len);
+    assert(@as(usize, self.pending_app_start) + self.pending_app_len <= storage.len);
+    return storage[self.pending_app_start..][0..self.pending_app_len];
+}
+
+fn inputStorage(self: *const Server) []const u8 {
+    if (self.overflow) |slot| return slot.storage[0..];
+    return self.records.storage;
+}
+
 fn applicationEvent(self: *const Server) Event {
     return switch (self.application_kind) {
-        .regular => .{ .application_data = self.pending_application },
-        .early => .{ .early_data = self.pending_application },
+        .regular => .{ .application_data = self.pendingApplication() },
+        .early => .{ .early_data = self.pendingApplication() },
     };
 }
 
@@ -735,7 +727,7 @@ fn startOverflow(self: *Server) Error!Event {
 }
 
 fn releaseOverflow(self: *Server) void {
-    if (self.pending_application.len != 0) return;
+    if (self.pending_app_len != 0) return;
     const slot = self.overflow orelse return;
     const pool = self.overflow_pool.?;
     self.overflow = null;
@@ -746,7 +738,8 @@ fn fail(self: *Server, err: Error) Error {
     self.clearPendingTicket();
     self.failure = err;
     self.state = .failed;
-    self.pending_application = &.{};
+    self.pending_app_start = 0;
+    self.pending_app_len = 0;
     self.releaseOverflow();
     if (err == error.PeerAlert) {
         // RFC 8446 §6.2: abort without any further output, even a pending tail.
@@ -764,5 +757,5 @@ fn prepareFatalAlert(self: *Server) void {
     self.fatal_alert = null;
     // A two-byte alert fits the inline control slot in every state, and the
     // slot is disjoint from shared handshake storage.
-    self.pending_send = self.engine.sendAlert(description, &self.control_out) catch return;
+    self.pending_send = self.engineSendAlert(description, &self.control_out) catch return;
 }

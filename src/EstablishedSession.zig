@@ -2,23 +2,23 @@
 //! connection needs for the rest of its life, and nothing else.
 //!
 //! Constructed only by `ServerHandshake.extractEstablished` at handshake
-//! completion; there is no other way to make one. 736 bytes against
-//! ServerHandshake's 19,408 (26x smaller, Zig 0.15.2 aarch64-linux, OpenSSL
+//! completion; there is no other way to make one. 176 bytes against
+//! ServerHandshake's 4,760 (27x smaller, Zig 0.17.1 aarch64-linux, OpenSSL
 //! lane), so a connection pool keeps one handshake engine per worker and one
 //! of these per live connection. The record layers embed backend AEAD
 //! contexts, so the absolute size is lane-dependent (larger with the inline
-//! EVP_AEAD_CTXs of AWS-LC and BoringSSL); see the compactness test.
+//! handles of AWS-LC, BoringSSL, and native); see the compactness test.
 //!
 //! The connected record paths are the same code the handshake engine runs
 //! (shared in handshake.zig): record classification, KeyUpdate reassembly and
 //! ratchet discipline, the KeyUpdate response obligation, the TX latch, and
 //! the consecutive-KeyUpdate flood cap. RFC 8446 §4.6.3, §5.1, §6.1, §6.2.
 //!
-//! The retained `suite` still carries the (now inert) handshake transcript
-//! state and the resumption master secret inside its arms — the KeyUpdate
-//! ratchet needs the same traffic-secret state. Ticket issuance is not
-//! available here: issue NewSessionTickets before extracting. kTLS callers
-//! keep using ServerHandshake.
+//! The retained `suite` holds only the two application traffic secrets and
+//! the cipher-suite tag: the KeyUpdate ratchet needs no transcript or
+//! handshake secret. Ticket issuance is not available here: issue
+//! NewSessionTickets before extracting. kTLS callers keep using
+//! ServerHandshake.
 
 const stdx = @import("stdx");
 const buffer = stdx.buffer;
@@ -29,7 +29,7 @@ const handshake = @import("handshake.zig");
 const NamedGroup = @import("kex.zig").NamedGroup;
 const PendingWrite = @import("pending_write.zig").PendingWrite;
 const RecordLayer = @import("RecordLayer.zig");
-const Suite = @import("suite_state.zig").Suite;
+const AppSecrets = @import("suite_state.zig").AppSecrets;
 
 // Private on purpose: a pub self-alias is a self-referential declaration, and
 // test.zig's refAllDeclsRecursive follows it as an unbounded runtime
@@ -50,13 +50,13 @@ pub const SendError = handshake.SendError;
 pub const AlertError = handshake.AlertError;
 pub const HandleError = ReceiveError || SendError;
 
-/// Receive record layer: traffic key, AEAD context, sequence number.
-rx: RecordLayer,
-/// Send record layer.
-tx: RecordLayer,
+/// Receive record layer: decrypt context, sequence number, base IV.
+rx: RecordLayer.Rx,
+/// Send record layer: encrypt context, sequence number, base IV.
+tx: RecordLayer.Tx,
 /// Application-traffic secrets — the KeyUpdate ratchet derives fresh
-/// RecordLayers from these (RFC 8446 §4.6.3, §7.2).
-suite: Suite,
+/// record layers from these (RFC 8446 §4.6.3, §7.2).
+suite: AppSecrets,
 /// The group the handshake selected. Survives extraction so a caller can
 /// report whether the connection was post-quantum.
 group: NamedGroup,
@@ -80,9 +80,9 @@ pending_write: PendingWrite,
 /// with no KeyUpdate in flight and nothing pending. `ServerHandshake` calls
 /// this only from `extractEstablished`; construct one that way, not directly.
 pub fn init(
-    rx: RecordLayer,
-    tx: RecordLayer,
-    suite: Suite,
+    rx: RecordLayer.Rx,
+    tx: RecordLayer.Tx,
+    suite: AppSecrets,
     group: NamedGroup,
 ) EstablishedSession {
     return .{

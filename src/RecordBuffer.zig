@@ -51,9 +51,9 @@ pub const empty: RecordBuffer = .{ .storage = &.{}, .pos = 0, .filled = 0 };
 
 storage: []u8,
 /// Start of unconsumed data (records before this are handed out and done).
-pos: usize,
+pos: u32,
 /// End of valid data in storage.
-filled: usize,
+filled: u32,
 
 /// `storage` is caller-owned, and so is clearing it. Records are decrypted in
 /// place, so this buffer holds application plaintext; nothing here zeroes it.
@@ -67,6 +67,7 @@ pub fn init(storage: []u8) RecordBuffer {
 /// record that cannot fit reports `RecordExceedsStorage` from its header.
 pub fn initLimited(storage: []u8) RecordBuffer {
     assert(storage.len >= min_limited_storage);
+    assert(storage.len <= std.math.maxInt(u32));
     return .{ .storage = storage, .pos = 0, .filled = 0 };
 }
 
@@ -80,8 +81,8 @@ pub fn writable(self: *RecordBuffer) []u8 {
 
 /// Report `n` bytes written into the slice from `writable()`.
 pub fn advance(self: *RecordBuffer, n: usize) void {
-    assert(self.filled + n <= self.storage.len);
-    self.filled += n;
+    assert(n <= self.storage.len - self.filled);
+    self.filled += @intCast(n);
 }
 
 pub const NextError = error{

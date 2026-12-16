@@ -1,6 +1,6 @@
 //! TLS 1.3 HKDF key derivation.
 //!
-//! HKDF (RFC 5869) over hmac.zig and the libcrypto-backed SHA-2 types in
+//! HKDF (RFC 5869) over `crypto.hmac` and the libcrypto-backed SHA-2 types in
 //! crypto/sha2.zig (#138), with TLS 1.3-specific label expansion per
 //! RFC 8446 §7.1 and §7.3.
 
@@ -10,6 +10,7 @@ const assert = std.debug.assert;
 const testing = std.testing;
 
 const backend = @import("crypto");
+const hmac = backend.hmac;
 const sha2 = backend.sha2;
 const stdx = @import("stdx");
 
@@ -17,9 +18,15 @@ const aead = @import("aead.zig");
 const Iv = @import("aead.zig").Iv;
 const capabilities = @import("capabilities.zig");
 const CipherSuite = @import("cipher_suite.zig").CipherSuite;
-const hmac = @import("hmac.zig");
+const frame = @import("frame.zig");
 const memx = @import("memx.zig");
 const RecordLayer = @import("RecordLayer.zig");
+
+// HMAC pad states are wiped in normal builds; the comptime key-schedule
+// constants in this file run the same code where a volatile store is illegal.
+inline fn wipe(bytes: []u8) void {
+    if (!@inComptime()) crypto.secureZero(u8, bytes);
+}
 
 /// The provision source that selects the binder label in RFC 8446 §7.1.
 pub const PskKind = enum { external, resumption };
@@ -131,7 +138,7 @@ pub fn Hkdf(comptime Hash: type, comptime ComptimeHash: type) type {
 
             // RFC 5869 §2.3 — T(i) = HMAC(PRK, T(i-1) || info || i).
             var partial: [prk_len]u8 = undefined;
-            defer hmac.wipe(&partial);
+            defer wipe(&partial);
             var done: usize = 0;
             // usize: the continue expression runs after the 255th block, which
             // RFC 5869 allows, and a u8 would overflow there.
@@ -333,6 +340,20 @@ pub fn Hkdf(comptime Hash: type, comptime ComptimeHash: type) type {
             return makeRecordLayerKeyed(key, &secret);
         }
 
+        /// Derive a directional send layer from a traffic secret.
+        pub fn makeTxRecordLayer(key: CipherSuite, prk: TrafficSecret) aead.Error!RecordLayer.Tx {
+            var secret: Keyed = .init(&prk.data);
+            defer secret.secureZero();
+            return makeTxRecordLayerKeyed(key, &secret);
+        }
+
+        /// Derive a directional receive layer from a traffic secret.
+        pub fn makeRxRecordLayer(key: CipherSuite, prk: TrafficSecret) aead.Error!RecordLayer.Rx {
+            var secret: Keyed = .init(&prk.data);
+            defer secret.secureZero();
+            return makeRxRecordLayerKeyed(key, &secret);
+        }
+
         /// makeRecordLayer plus the RFC 8446 §4.4.4 finished key, for a
         /// handshake traffic secret: three expands under one keying.
         pub fn makeRecordLayerAndFinishedKey(
@@ -346,18 +367,49 @@ pub fn Hkdf(comptime Hash: type, comptime ComptimeHash: type) type {
             return makeRecordLayerKeyed(key, &secret);
         }
 
+        fn deriveKeyAndIv(
+            key: CipherSuite,
+            secret: *const Keyed,
+            layer_aead: *aead.Aead,
+            iv: *Iv,
+        ) void {
+            switch (key) {
+                inline else => |k| {
+                    layer_aead.* = @unionInit(aead.Aead, @tagName(k), undefined);
+                    expandLabelKeyed(&@field(layer_aead.*, @tagName(k)).data, "key", "", secret);
+                },
+            }
+            expandLabelKeyed(&iv.data, "iv", "", secret);
+        }
+
         fn makeRecordLayerKeyed(key: CipherSuite, secret: *const Keyed) aead.Error!RecordLayer {
             var layer_aead: aead.Aead = undefined;
             defer layer_aead.secureZero();
-            switch (key) {
-                inline else => |k| {
-                    layer_aead = @unionInit(aead.Aead, @tagName(k), undefined);
-                    expandLabelKeyed(&@field(layer_aead, @tagName(k)).data, "key", "", secret);
-                },
-            }
             var iv: Iv = undefined;
-            expandLabelKeyed(&iv.data, "iv", "", secret);
-            return .init(layer_aead, iv);
+            deriveKeyAndIv(key, secret, &layer_aead, &iv);
+            return .init(&layer_aead, iv);
+        }
+
+        fn makeTxRecordLayerKeyed(
+            key: CipherSuite,
+            secret: *const Keyed,
+        ) aead.Error!RecordLayer.Tx {
+            var layer_aead: aead.Aead = undefined;
+            defer layer_aead.secureZero();
+            var iv: Iv = undefined;
+            deriveKeyAndIv(key, secret, &layer_aead, &iv);
+            return .init(&layer_aead, iv);
+        }
+
+        fn makeRxRecordLayerKeyed(
+            key: CipherSuite,
+            secret: *const Keyed,
+        ) aead.Error!RecordLayer.Rx {
+            var layer_aead: aead.Aead = undefined;
+            defer layer_aead.secureZero();
+            var iv: Iv = undefined;
+            deriveKeyAndIv(key, secret, &layer_aead, &iv);
+            return .init(&layer_aead, iv);
         }
 
         /// RFC 8446 §4.4.4 — derive the finished key from a traffic secret.
@@ -365,6 +417,20 @@ pub fn Hkdf(comptime Hash: type, comptime ComptimeHash: type) type {
             var out: FinishedKey = undefined;
             expandLabel(&out.data, "finished", "", prk);
             return out;
+        }
+
+        /// RFC 8446 §4.4.4 — derive the finished key under an already keyed
+        /// traffic secret, for callers that batch several expansions.
+        pub inline fn finishedKeyKeyed(secret: *const Keyed, out: *FinishedKey) void {
+            expandLabelKeyed(&out.data, "finished", "", secret);
+        }
+
+        /// Derive the traffic key union for `key` from a traffic secret, for
+        /// callers that need the raw key bytes (for example kTLS export).
+        pub fn trafficKeyAead(key: CipherSuite, prk: TrafficSecret) aead.Aead {
+            return switch (key) {
+                inline else => |k| @unionInit(aead.Aead, @tagName(k), trafficKey(k, prk)),
+            };
         }
 
         /// RFC 8446 §4.2.11.2 — compute a PSK binder: HMAC(finished_key,
@@ -627,7 +693,7 @@ test "comptime std constants match the runtime backend hash" {
 }
 
 /// Independent HKDF-Expand-Label: std HKDF and HMAC over std SHA-2, with no
-/// code from hmac.zig or the libcrypto backend.
+/// code from crypto.hmac or hkdf.zig.
 fn referenceExpandLabel(
     comptime S: type,
     out: []u8,
@@ -767,6 +833,17 @@ fn expectBatchedRecordLayer(
         try testing.expectEqualSlices(u8, &want_key.data, &@field(l.aead, @tagName(suite)).data);
         try testing.expectEqualSlices(u8, &want_iv, &l.iv.data);
     }
+    var key_aead = H.trafficKeyAead(suite, secret);
+    defer key_aead.secureZero();
+    try testing.expectEqualSlices(u8, &want_key.data, &@field(key_aead, @tagName(suite)).data);
+    var tx = try H.makeTxRecordLayer(suite, secret);
+    defer tx.deinit();
+    var rx = try H.makeRxRecordLayer(suite, secret);
+    defer rx.deinit();
+    var wire: [frame.header_len + 5 + 1 + aead.tag_len]u8 = undefined;
+    const record = try tx.encrypt(.application_data, "hello", &wire);
+    const decoded = try rx.decrypt(record);
+    try testing.expectEqualSlices(u8, "hello", decoded.content);
 }
 
 // RFC 8446 §7.1 — handshakeSecretFor matches the unbatched schedule, with

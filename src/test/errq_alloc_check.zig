@@ -114,7 +114,7 @@ fn failMalformedKeyShare() CheckError!void {
 /// corrupted tag.
 fn failBadTagRecord() CheckError!void {
     const aead: tls.aead.Aead = .{ .aes_128_gcm_sha256 = .init(@splat(0xab)) };
-    var ctx: tls.aead.Context = tls.aead.Context.init(aead) catch
+    var ctx: tls.aead.Context = tls.aead.Context.init(&aead) catch
         return error.UnexpectedBackendResult;
     defer ctx.deinit();
 

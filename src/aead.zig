@@ -46,6 +46,8 @@ comptime {
 /// Authentication tag — 16 bytes for all TLS 1.3 ciphers.
 pub const tag_len = 16;
 pub const Tag = stdx.mem.Array(tag_len);
+pub const EncryptContext = backend.aead.EncryptContext;
+pub const DecryptContext = backend.aead.DecryptContext;
 
 pub const Aes128GcmKey = stdx.mem.Array(16);
 pub const Aes256GcmKey = stdx.mem.Array(32);
@@ -60,24 +62,25 @@ pub const Error = error{
     SliceLengthMismatch,
 };
 
+/// RFC 8446 §5.5 — maximum records protected under one traffic key.
+pub fn keyUsageLimit(suite: CipherSuite) u64 {
+    return switch (suite) {
+        .aes_128_gcm_sha256, .aes_256_gcm_sha384 => 1 << 24,
+        .chacha20_poly1305_sha256 => 1 << 36,
+    };
+}
+
 /// A cipher context holding the key for one direction of a TLS connection.
 pub const Aead = union(CipherSuite) {
     aes_128_gcm_sha256: Aes128GcmKey,
     chacha20_poly1305_sha256: ChaCha20Poly1305Key,
     aes_256_gcm_sha384: Aes256GcmKey,
 
-    pub fn suite(self: Aead) CipherSuite {
-        return switch (self) {
+    pub fn suite(self: *const Aead) CipherSuite {
+        return switch (self.*) {
             .aes_128_gcm_sha256 => .aes_128_gcm_sha256,
             .aes_256_gcm_sha384 => .aes_256_gcm_sha384,
             .chacha20_poly1305_sha256 => .chacha20_poly1305_sha256,
-        };
-    }
-
-    pub fn keyUsageLimit(self: Aead) u64 {
-        return switch (self.suite()) {
-            .aes_128_gcm_sha256, .aes_256_gcm_sha384 => 1 << 24,
-            .chacha20_poly1305_sha256 => 1 << 36,
         };
     }
 
@@ -85,7 +88,7 @@ pub const Aead = union(CipherSuite) {
         std.crypto.secureZero(u8, std.mem.asBytes(self));
     }
 
-    fn keyBytes(self: *const Aead) []const u8 {
+    pub fn keyBytes(self: *const Aead) []const u8 {
         return switch (self.*) {
             inline else => |*key| &key.data,
         };
@@ -95,7 +98,7 @@ pub const Aead = union(CipherSuite) {
     /// `ciphertext` must be the same length as `plaintext`.
     /// `ad` is authenticated but not encrypted (the TLS record header).
     pub fn encrypt(
-        self: Aead,
+        self: *const Aead,
         ctx: *Context,
         ciphertext: []u8,
         tag: *Tag,
@@ -103,8 +106,8 @@ pub const Aead = union(CipherSuite) {
         ad: []const u8,
         npub: *const Nonce,
     ) Error!void {
+        _ = self;
         if (ciphertext.len != plaintext.len) return error.SliceLengthMismatch;
-        assert(self.suite() == ctx.suite);
         backend.aead.encrypt(
             &ctx.inner,
             ciphertext,
@@ -123,7 +126,7 @@ pub const Aead = union(CipherSuite) {
     /// returns `error.InputAliasesOutput`. On authentication failure, the whole
     /// `plaintext` output slice is securely zeroed. Argument errors leave it unchanged.
     pub fn decrypt(
-        self: Aead,
+        self: *const Aead,
         ctx: *Context,
         plaintext: []u8,
         ciphertext: []const u8,
@@ -131,8 +134,8 @@ pub const Aead = union(CipherSuite) {
         ad: []const u8,
         npub: *const Nonce,
     ) Error!void {
+        _ = self;
         if (plaintext.len != ciphertext.len) return error.SliceLengthMismatch;
-        assert(self.suite() == ctx.suite);
         backend.aead.decrypt(
             &ctx.inner,
             plaintext,
@@ -168,13 +171,12 @@ fn toProvider(suite: CipherSuite) backend.AeadAlgorithm {
 }
 
 pub const Context = struct {
-    suite: CipherSuite,
     inner: backend.aead.Context,
 
-    pub fn init(aead: Aead) Error!Context {
+    pub fn init(aead: *const Aead) Error!Context {
         const inner = backend.aead.init(toProvider(aead.suite()), aead.keyBytes()) catch |err|
             return mapBackendError(err);
-        return .{ .suite = aead.suite(), .inner = inner };
+        return .{ .inner = inner };
     }
 
     pub fn deinit(self: *Context) void {
@@ -182,6 +184,56 @@ pub const Context = struct {
         self.* = undefined;
     }
 };
+
+/// One unidirectional encrypt context keyed by `key_bytes`. OpenSSL allocates
+/// a single EVP_CIPHER_CTX; AWS-LC, BoringSSL, and native share the same
+/// handle storage across both directions.
+pub fn initEncryptContext(
+    suite: CipherSuite,
+    key_bytes: []const u8,
+) Error!EncryptContext {
+    return EncryptContext.init(toProvider(suite), key_bytes) catch |err|
+        return mapBackendError(err);
+}
+
+/// One unidirectional decrypt context keyed by `key_bytes`.
+pub fn initDecryptContext(
+    suite: CipherSuite,
+    key_bytes: []const u8,
+) Error!DecryptContext {
+    return DecryptContext.init(toProvider(suite), key_bytes) catch |err|
+        return mapBackendError(err);
+}
+
+/// Encrypt under a directional context. Callers must pass equal plaintext and
+/// ciphertext lengths.
+pub fn encryptWith(
+    ctx: *EncryptContext,
+    ciphertext: []u8,
+    tag: *Tag,
+    plaintext: []const u8,
+    ad: []const u8,
+    npub: *const Nonce,
+) Error!void {
+    if (ciphertext.len != plaintext.len) return error.SliceLengthMismatch;
+    ctx.encrypt(ciphertext, &tag.data, plaintext, ad, &npub.data) catch |err|
+        return mapBackendError(err);
+}
+
+/// Decrypt under a directional context. Callers must pass equal ciphertext and
+/// plaintext lengths.
+pub fn decryptWith(
+    ctx: *DecryptContext,
+    plaintext: []u8,
+    ciphertext: []const u8,
+    tag: *const Tag,
+    ad: []const u8,
+    npub: *const Nonce,
+) Error!void {
+    if (plaintext.len != ciphertext.len) return error.SliceLengthMismatch;
+    ctx.decrypt(plaintext, ciphertext, &tag.data, ad, &npub.data) catch |err|
+        return mapBackendError(err);
+}
 
 // RFC 8446 §9.1 — mandatory cipher suites
 
@@ -195,7 +247,7 @@ test "encrypt: rejects mismatched plaintext and ciphertext lengths" {
     var backing: [64]u8 = @splat(0);
     var tag: Tag = undefined;
     const aead: Aead = .{ .aes_128_gcm_sha256 = key };
-    var ctx: Context = try .init(aead);
+    var ctx: Context = try .init(&aead);
     defer ctx.deinit();
 
     try testing.expectError(
@@ -216,7 +268,7 @@ test "decrypt: rejects mismatched plaintext and ciphertext lengths" {
     var backing = initial;
     var tag: Tag = undefined;
     const aead: Aead = .{ .aes_128_gcm_sha256 = key };
-    var ctx: Context = try .init(aead);
+    var ctx: Context = try .init(&aead);
     defer ctx.deinit();
     try aead.encrypt(&ctx, &ciphertext, &tag, &plaintext, "", &npub);
 
@@ -237,7 +289,7 @@ test "Aes128Gcm: encrypt/decrypt round-trip" {
     var ciphertext: [plaintext.len]u8 = undefined;
     var tag: Tag = undefined;
     const aead: Aead = .{ .aes_128_gcm_sha256 = key };
-    var ctx: Context = try .init(aead);
+    var ctx: Context = try .init(&aead);
     defer ctx.deinit();
     try aead.encrypt(&ctx, &ciphertext, &tag, plaintext, ad, &npub);
 
@@ -256,7 +308,7 @@ test "Aes256Gcm: encrypt/decrypt round-trip" {
     var ciphertext: [plaintext.len]u8 = undefined;
     var tag: Tag = undefined;
     const aead: Aead = .{ .aes_256_gcm_sha384 = key };
-    var ctx: Context = try .init(aead);
+    var ctx: Context = try .init(&aead);
     defer ctx.deinit();
     try aead.encrypt(&ctx, &ciphertext, &tag, plaintext, ad, &npub);
 
@@ -275,7 +327,7 @@ test "ChaCha20Poly1305: encrypt/decrypt round-trip" {
     var ciphertext: [plaintext.len]u8 = undefined;
     var tag: Tag = undefined;
     const aead: Aead = .{ .chacha20_poly1305_sha256 = key };
-    var ctx: Context = try .init(aead);
+    var ctx: Context = try .init(&aead);
     defer ctx.deinit();
     try aead.encrypt(&ctx, &ciphertext, &tag, plaintext, ad, &npub);
 
@@ -308,7 +360,7 @@ test "ChaCha20Poly1305: RFC 8439 known-answer vector" {
     var ciphertext: [plaintext.len]u8 = undefined;
     var tag: Tag = undefined;
     const aead: Aead = .{ .chacha20_poly1305_sha256 = key };
-    var ctx: Context = try .init(aead);
+    var ctx: Context = try .init(&aead);
     defer ctx.deinit();
     try aead.encrypt(&ctx, &ciphertext, &tag, &plaintext, &ad, &npub);
 
@@ -331,7 +383,7 @@ test "ChaCha20Poly1305: empty plaintext known-answer vector" {
 
     var tag: Tag = undefined;
     const aead: Aead = .{ .chacha20_poly1305_sha256 = key };
-    var ctx: Context = try .init(aead);
+    var ctx: Context = try .init(&aead);
     defer ctx.deinit();
     try aead.encrypt(&ctx, &.{}, &tag, &.{}, &ad, &npub);
     try testing.expectEqualSlices(u8, &expected_tag, &tag.data);
@@ -349,7 +401,7 @@ test "ChaCha20Poly1305: authentication failure on tampered ciphertext" {
     var ciphertext: [plaintext.len]u8 = undefined;
     var tag: Tag = undefined;
     const aead: Aead = .{ .chacha20_poly1305_sha256 = key };
-    var ctx: Context = try .init(aead);
+    var ctx: Context = try .init(&aead);
     defer ctx.deinit();
     try aead.encrypt(&ctx, &ciphertext, &tag, plaintext, ad, &npub);
 
@@ -372,7 +424,7 @@ test "ChaCha20Poly1305: authentication failure on tampered tag" {
     var ciphertext: [plaintext.len]u8 = undefined;
     var tag: Tag = undefined;
     const aead: Aead = .{ .chacha20_poly1305_sha256 = key };
-    var ctx: Context = try .init(aead);
+    var ctx: Context = try .init(&aead);
     defer ctx.deinit();
     try aead.encrypt(&ctx, &ciphertext, &tag, plaintext, ad, &npub);
 
@@ -394,7 +446,7 @@ test "ChaCha20Poly1305: authentication failure on tampered ad" {
     var ciphertext: [plaintext.len]u8 = undefined;
     var tag: Tag = undefined;
     const aead: Aead = .{ .chacha20_poly1305_sha256 = key };
-    var ctx: Context = try .init(aead);
+    var ctx: Context = try .init(&aead);
     defer ctx.deinit();
     try aead.encrypt(&ctx, &ciphertext, &tag, plaintext, "header", &npub);
 
@@ -415,7 +467,7 @@ test "decrypt: authentication failure on tampered ciphertext" {
     var ciphertext: [plaintext.len]u8 = undefined;
     var tag: Tag = undefined;
     const aead: Aead = .{ .aes_128_gcm_sha256 = key };
-    var ctx: Context = try .init(aead);
+    var ctx: Context = try .init(&aead);
     defer ctx.deinit();
     try aead.encrypt(&ctx, &ciphertext, &tag, plaintext, ad, &npub);
 
@@ -437,7 +489,7 @@ test "decrypt: authentication failure on tampered tag" {
     var ciphertext: [plaintext.len]u8 = undefined;
     var tag: Tag = undefined;
     const aead: Aead = .{ .aes_128_gcm_sha256 = key };
-    var ctx: Context = try .init(aead);
+    var ctx: Context = try .init(&aead);
     defer ctx.deinit();
     try aead.encrypt(&ctx, &ciphertext, &tag, plaintext, ad, &npub);
 
@@ -458,7 +510,7 @@ test "decrypt: authentication failure on tampered ad" {
     var ciphertext: [plaintext.len]u8 = undefined;
     var tag: Tag = undefined;
     const aead: Aead = .{ .aes_128_gcm_sha256 = key };
-    var ctx: Context = try .init(aead);
+    var ctx: Context = try .init(&aead);
     defer ctx.deinit();
     try aead.encrypt(&ctx, &ciphertext, &tag, plaintext, "header", &npub);
 

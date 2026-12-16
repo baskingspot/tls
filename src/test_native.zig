@@ -9,7 +9,6 @@ test {
     _ = @import("capabilities.zig");
     _ = @import("ec_kex.zig");
     _ = @import("hkdf.zig");
-    _ = @import("hmac.zig");
     _ = @import("hybrid_kex.zig");
     _ = @import("kem_kex.zig");
     _ = @import("mlkem.zig");

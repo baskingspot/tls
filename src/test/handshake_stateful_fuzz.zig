@@ -31,6 +31,7 @@ const PskEntry = ServerHandshake.PskEntry;
 const PskQuery = ServerHandshake.PskQuery;
 const signature = tls.signature;
 const Suite = @import("../suite_state.zig").Suite;
+const peer_layer = @import("peer_layer.zig");
 
 const max_ops = 64;
 const max_garbage_len = 64;
@@ -541,7 +542,7 @@ fn engineTranscript(suite: *const Suite) ![Sha256.digest_length]u8 {
     };
 }
 
-fn checkLayer(model: *LayerModel, layer: *const RecordLayer) !void {
+fn checkLayer(model: *LayerModel, layer: anytype) !void {
     if (model.* == .absent) {
         model.* = .{ .present = .{ .iv = layer.iv.data, .sequence = layer.seq, .epoch = 0 } };
         return;
@@ -642,7 +643,7 @@ const Snapshot = struct {
     }
 };
 
-fn sequenceIf(presence: Presence, layer: *const RecordLayer) ?u64 {
+fn sequenceIf(presence: Presence, layer: anytype) ?u64 {
     return if (presence == .present) layer.seq else null;
 }
 
@@ -1106,7 +1107,7 @@ fn sendServerFlight(harness: *Harness) !void {
 }
 
 fn captureServerFlight(harness: *Harness) !void {
-    var peer = try harness.client.rx.clone();
+    var peer = try peer_layer.fromClientRx(&harness.client);
     defer peer.deinit();
     const record = (try harness.server_wire.current()).?;
     try decryptInto(&peer, record, &harness.server_plaintext);
@@ -1132,12 +1133,12 @@ fn captureClientFlight(harness: *Harness) !void {
         const early = harness.server.early_rx != null and position == 0 and
             harness.oracle.early == .accepted;
         if (early) {
-            var peer = try harness.server.early_rx.?.clone();
+            var peer = try peer_layer.fromServerEarlyRx(&harness.server);
             defer peer.deinit();
             try appendDecrypted(&peer, record, &harness.client_plaintext);
             harness.client_plaintext_split = harness.client_plaintext.len;
         } else {
-            var peer = try harness.server.rx.clone();
+            var peer = try peer_layer.fromServerRx(&harness.server);
             defer peer.deinit();
             try appendDecrypted(&peer, record, &harness.client_plaintext);
         }
@@ -1348,9 +1349,9 @@ fn fragmentProtected(harness: *Harness, direction: Direction, order: Order) !voi
     if (source.len < 2 or harness.wire(direction.opposite()).len != 0) return;
     const split: u32 = @intCast(source.len / 2);
     var peer = if (direction == .client_to_server)
-        try harness.server.rx.clone()
+        try peer_layer.fromServerRx(&harness.server)
     else
-        try harness.client.rx.clone();
+        try peer_layer.fromClientRx(&harness.client);
     defer peer.deinit();
     var first: [max_wire_len]u8 = undefined;
     var second: [max_wire_len]u8 = undefined;

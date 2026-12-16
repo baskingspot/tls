@@ -94,19 +94,13 @@ fn deriveHandshakeSecrets(
             arm.client_hs_secret = H.deriveSecretKeyed(&handshake_key, "c hs traffic", &th);
             arm.server_hs_secret = H.deriveSecretKeyed(&handshake_key, "s hs traffic", &th);
             // The Finished MAC needs the finished key derived from the same
-            // traffic secret; the layer it builds with is not wanted here.
-            var discard = try H.makeRecordLayerAndFinishedKey(
-                arm.aead,
-                arm.server_hs_secret,
-                &arm.server_finished_key,
-            );
-            discard.deinit();
-            var discard_client = try H.makeRecordLayerAndFinishedKey(
-                arm.aead,
-                arm.client_hs_secret,
-                &arm.client_finished_key,
-            );
-            discard_client.deinit();
+            // traffic secret; no record layer is wanted here.
+            var server_key: H.Keyed = .init(&arm.server_hs_secret.data);
+            defer server_key.secureZero();
+            H.finishedKeyKeyed(&server_key, &arm.server_finished_key);
+            var client_key: H.Keyed = .init(&arm.client_hs_secret.data);
+            defer client_key.secureZero();
+            H.finishedKeyKeyed(&client_key, &arm.client_finished_key);
         },
     }
 }
@@ -1724,8 +1718,7 @@ pub const Client = struct {
         out[4] = @backingInt(request);
         const msg = out[0..5];
         try self.queue.push(.{ .message = .{ .level = .application, .bytes = msg } });
-        var discard = try self.suite.ratchetClientKey();
-        discard.deinit();
+        self.suite.ratchetClientSecret();
         try self.queue.push(.{ .key_available = .application });
         try self.queue.push(.{ .write_level = .application });
         return msg;
@@ -1762,8 +1755,7 @@ pub const Client = struct {
         connected.key_update_count +|= 1;
         if (connected.key_update_count > handshake.max_post_handshake_key_updates)
             return error.TooManyKeyUpdates;
-        var discard = try self.suite.ratchetServerKey();
-        discard.deinit();
+        self.suite.ratchetServerSecret();
         try self.queue.push(.{ .key_available = .application });
         try self.queue.push(.{ .read_level = .application });
         if (request == .update_requested) {

@@ -14,6 +14,13 @@ const RecordLayer = @import("RecordLayer.zig");
 pub const Sha256 = sha2.Sha256;
 pub const Sha384 = sha2.Sha384;
 
+fn ratchetSecret(comptime Hkdf: type, secret: *Hkdf.TrafficSecret) void {
+    var next = Hkdf.nextTrafficSecret(secret.*);
+    defer next.secureZero();
+    secret.secureZero();
+    secret.* = next;
+}
+
 pub fn HashArm(comptime Hkdf_: type, comptime Hash: type) type {
     return struct {
         const Self = @This();
@@ -95,23 +102,138 @@ pub fn HashArm(comptime Hkdf_: type, comptime Hash: type) type {
             self.resumption_master_valid = false;
         }
 
-        pub fn ratchetClientKey(self: *Self) aead.Error!RecordLayer {
-            var next_secret = Hkdf.nextTrafficSecret(self.client_app_secret);
-            defer next_secret.secureZero();
-            self.client_app_secret.secureZero();
-            self.client_app_secret = next_secret;
-            return Hkdf.makeRecordLayer(self.aead, self.client_app_secret);
+        pub fn ratchetClientSecret(self: *Self) void {
+            ratchetSecret(Hkdf, &self.client_app_secret);
         }
 
-        pub fn ratchetServerKey(self: *Self) aead.Error!RecordLayer {
+        pub fn ratchetServerSecret(self: *Self) void {
+            ratchetSecret(Hkdf, &self.server_app_secret);
+        }
+
+        pub fn ratchetClientTx(self: *Self) aead.Error!RecordLayer.Tx {
+            var next_secret = Hkdf.nextTrafficSecret(self.client_app_secret);
+            defer next_secret.secureZero();
+            const layer = try Hkdf.makeTxRecordLayer(self.aead, next_secret);
+            self.client_app_secret.secureZero();
+            self.client_app_secret = next_secret;
+            return layer;
+        }
+
+        pub fn ratchetClientRx(self: *Self) aead.Error!RecordLayer.Rx {
+            var next_secret = Hkdf.nextTrafficSecret(self.client_app_secret);
+            defer next_secret.secureZero();
+            const layer = try Hkdf.makeRxRecordLayer(self.aead, next_secret);
+            self.client_app_secret.secureZero();
+            self.client_app_secret = next_secret;
+            return layer;
+        }
+
+        pub fn ratchetServerTx(self: *Self) aead.Error!RecordLayer.Tx {
             var next_secret = Hkdf.nextTrafficSecret(self.server_app_secret);
             defer next_secret.secureZero();
+            const layer = try Hkdf.makeTxRecordLayer(self.aead, next_secret);
             self.server_app_secret.secureZero();
             self.server_app_secret = next_secret;
-            return Hkdf.makeRecordLayer(self.aead, self.server_app_secret);
+            return layer;
+        }
+
+        pub fn ratchetServerRx(self: *Self) aead.Error!RecordLayer.Rx {
+            var next_secret = Hkdf.nextTrafficSecret(self.server_app_secret);
+            defer next_secret.secureZero();
+            const layer = try Hkdf.makeRxRecordLayer(self.aead, next_secret);
+            self.server_app_secret.secureZero();
+            self.server_app_secret = next_secret;
+            return layer;
+        }
+
+        pub fn clientAppKey(self: *const Self) aead.Aead {
+            return Hkdf.trafficKeyAead(self.aead, self.client_app_secret);
+        }
+
+        pub fn serverAppKey(self: *const Self) aead.Aead {
+            return Hkdf.trafficKeyAead(self.aead, self.server_app_secret);
         }
     };
 }
+
+/// The two RFC 8446 §7.1 application traffic secrets an established session
+/// retains for KeyUpdate ratcheting. 98 bytes with the suite tag, against
+/// Suite's full transcript and handshake-secret state.
+pub fn AppArm(comptime Hkdf_: type) type {
+    return struct {
+        const Self = @This();
+        pub const Hkdf = Hkdf_;
+
+        client_app_secret: Hkdf.TrafficSecret = undefined,
+        server_app_secret: Hkdf.TrafficSecret = undefined,
+
+        pub inline fn secureZero(self: *Self) void {
+            crypto.secureZero(u8, mem.asBytes(self));
+        }
+
+        pub fn ratchetClientRx(self: *Self, suite: CipherSuite) aead.Error!RecordLayer.Rx {
+            var next_secret = Hkdf.nextTrafficSecret(self.client_app_secret);
+            defer next_secret.secureZero();
+            const layer = try Hkdf.makeRxRecordLayer(suite, next_secret);
+            self.client_app_secret.secureZero();
+            self.client_app_secret = next_secret;
+            return layer;
+        }
+
+        pub fn ratchetServerTx(self: *Self, suite: CipherSuite) aead.Error!RecordLayer.Tx {
+            var next_secret = Hkdf.nextTrafficSecret(self.server_app_secret);
+            defer next_secret.secureZero();
+            const layer = try Hkdf.makeTxRecordLayer(suite, next_secret);
+            self.server_app_secret.secureZero();
+            self.server_app_secret = next_secret;
+            return layer;
+        }
+    };
+}
+
+pub const AppSecrets = union(CipherSuite) {
+    aes_128_gcm_sha256: AppArm(hkdf.HkdfSha256),
+    chacha20_poly1305_sha256: AppArm(hkdf.HkdfSha256),
+    aes_256_gcm_sha384: AppArm(hkdf.HkdfSha384),
+
+    pub fn suite(self: *const AppSecrets) CipherSuite {
+        return switch (self.*) {
+            .aes_128_gcm_sha256 => .aes_128_gcm_sha256,
+            .chacha20_poly1305_sha256 => .chacha20_poly1305_sha256,
+            .aes_256_gcm_sha384 => .aes_256_gcm_sha384,
+        };
+    }
+
+    pub fn secureZero(self: *AppSecrets) void {
+        switch (self.*) {
+            inline else => |*arm| arm.secureZero(),
+        }
+    }
+
+    pub fn clientSecretBytes(self: *const AppSecrets) []const u8 {
+        return switch (self.*) {
+            inline else => |*arm| &arm.client_app_secret.data,
+        };
+    }
+
+    pub fn serverSecretBytes(self: *const AppSecrets) []const u8 {
+        return switch (self.*) {
+            inline else => |*arm| &arm.server_app_secret.data,
+        };
+    }
+
+    pub fn ratchetClientRx(self: *AppSecrets) aead.Error!RecordLayer.Rx {
+        return switch (self.*) {
+            inline else => |*arm| arm.ratchetClientRx(self.suite()),
+        };
+    }
+
+    pub fn ratchetServerTx(self: *AppSecrets) aead.Error!RecordLayer.Tx {
+        return switch (self.*) {
+            inline else => |*arm| arm.ratchetServerTx(self.suite()),
+        };
+    }
+};
 
 /// The unified handshake suite state: transcript plus key schedule, for both
 /// roles. The client starts in `buffering` because the hash is unknown until
@@ -169,17 +291,82 @@ pub const Suite = union(enum) {
         }
     }
 
-    pub fn ratchetClientKey(self: *Suite) aead.Error!RecordLayer {
+    pub fn ratchetClientSecret(self: *Suite) void {
+        switch (self.*) {
+            .buffering => unreachable,
+            inline .sha256, .sha384 => |*s| s.ratchetClientSecret(),
+        }
+    }
+
+    pub fn ratchetServerSecret(self: *Suite) void {
+        switch (self.*) {
+            .buffering => unreachable,
+            inline .sha256, .sha384 => |*s| s.ratchetServerSecret(),
+        }
+    }
+
+    pub fn ratchetClientTx(self: *Suite) aead.Error!RecordLayer.Tx {
         return switch (self.*) {
             .buffering => unreachable,
-            inline .sha256, .sha384 => |*s| s.ratchetClientKey(),
+            inline .sha256, .sha384 => |*s| s.ratchetClientTx(),
         };
     }
 
-    pub fn ratchetServerKey(self: *Suite) aead.Error!RecordLayer {
+    pub fn ratchetClientRx(self: *Suite) aead.Error!RecordLayer.Rx {
         return switch (self.*) {
             .buffering => unreachable,
-            inline .sha256, .sha384 => |*s| s.ratchetServerKey(),
+            inline .sha256, .sha384 => |*s| s.ratchetClientRx(),
+        };
+    }
+
+    pub fn ratchetServerTx(self: *Suite) aead.Error!RecordLayer.Tx {
+        return switch (self.*) {
+            .buffering => unreachable,
+            inline .sha256, .sha384 => |*s| s.ratchetServerTx(),
+        };
+    }
+
+    pub fn ratchetServerRx(self: *Suite) aead.Error!RecordLayer.Rx {
+        return switch (self.*) {
+            .buffering => unreachable,
+            inline .sha256, .sha384 => |*s| s.ratchetServerRx(),
+        };
+    }
+
+    pub fn clientAppKey(self: *const Suite) aead.Aead {
+        return switch (self.*) {
+            .buffering => unreachable,
+            inline .sha256, .sha384 => |*s| s.clientAppKey(),
+        };
+    }
+
+    pub fn serverAppKey(self: *const Suite) aead.Aead {
+        return switch (self.*) {
+            .buffering => unreachable,
+            inline .sha256, .sha384 => |*s| s.serverAppKey(),
+        };
+    }
+
+    /// Copy only the two application traffic secrets and the suite tag into
+    /// the compact post-extraction state.
+    pub fn appSecrets(self: *const Suite) AppSecrets {
+        return switch (self.*) {
+            .buffering => unreachable,
+            inline .sha256 => |*arm| blk: {
+                const app_arm: AppArm(hkdf.HkdfSha256) = .{
+                    .client_app_secret = arm.client_app_secret,
+                    .server_app_secret = arm.server_app_secret,
+                };
+                break :blk switch (arm.aead) {
+                    .aes_128_gcm_sha256 => .{ .aes_128_gcm_sha256 = app_arm },
+                    .chacha20_poly1305_sha256 => .{ .chacha20_poly1305_sha256 = app_arm },
+                    .aes_256_gcm_sha384 => unreachable,
+                };
+            },
+            inline .sha384 => |*arm| .{ .aes_256_gcm_sha384 = .{
+                .client_app_secret = arm.client_app_secret,
+                .server_app_secret = arm.server_app_secret,
+            } },
         };
     }
 };
@@ -224,4 +411,34 @@ test "secret lifecycle preserves live epochs and clears owned secret fields" {
             try testing.expect(mem.allEqual(u8, &@field(arm, field).data, 0));
         try testing.expect(!arm.resumption_master_valid);
     }
+}
+
+// RFC 8446 §7.1, §7.2 — extraction copies only the two application traffic
+// secrets, and a KeyUpdate ratchet advances only the selected epoch.
+test "AppSecrets: compact copy of application traffic secrets ratchets independently" {
+    const testing = std.testing;
+    const suite: Suite = .{ .sha256 = .{
+        .transcript = .init(.{}),
+        .aead = .aes_128_gcm_sha256,
+        .client_app_secret = .init(@splat(0x66)),
+        .server_app_secret = .init(@splat(0x77)),
+        .resumption_master_valid = true,
+    } };
+    try testing.expectEqual(@as(usize, 98), @sizeOf(AppSecrets));
+    var app = suite.appSecrets();
+    defer app.secureZero();
+    try testing.expectEqual(CipherSuite.aes_128_gcm_sha256, app.suite());
+    try testing.expectEqualSlices(u8, &@as([32]u8, @splat(0x66)), app.clientSecretBytes());
+    try testing.expectEqualSlices(u8, &@as([32]u8, @splat(0x77)), app.serverSecretBytes());
+
+    var rx = try app.ratchetClientRx();
+    defer rx.deinit();
+    try testing.expectEqualSlices(u8, &@as([32]u8, @splat(0x77)), app.serverSecretBytes());
+    try testing.expect(!mem.eql(u8, app.clientSecretBytes(), &@as([32]u8, @splat(0x66))));
+    // The full suite keeps the pre-extraction secret; AppSecrets owns a copy.
+    try testing.expectEqualSlices(
+        u8,
+        &@as([32]u8, @splat(0x66)),
+        &suite.sha256.client_app_secret.data,
+    );
 }
