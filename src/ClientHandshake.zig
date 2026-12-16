@@ -1201,9 +1201,57 @@ pub const AlertError = handshake.AlertError;
 
 pub fn handleRecord(self: *ClientHandshake, record: []u8, out: []u8) HandleError!Event {
     if (self.pending_write.isPending()) return error.PendingWrite;
+    if (self.isConnected()) return self.handleConnectedRecord(record, out);
+    return self.handleHandshakeRecord(record, out);
+}
+
+fn handleConnectedRecord(self: *ClientHandshake, record: []u8, out: []u8) HandleError!Event {
+    const saved_seq = self.rx.seq;
+    errdefer self.rx.seq = saved_seq;
+    const dec = try handshake.decryptProtected(&self.rx, record);
+    if (dec.content_type == .application_data) {
+        try self.core.provideApplicationData(dec.content);
+        return .{ .application_data = dec.content };
+    }
+    return self.handleConnectedControlRecord(dec.content_type, dec.content, out);
+}
+
+noinline fn handleConnectedControlRecord(
+    self: *ClientHandshake,
+    content_type: frame.ContentType,
+    content: []u8,
+    out: []u8,
+) HandleError!Event {
+    @branchHint(.cold);
     var staged = self.*;
     var retired: RetiredLayers = .{};
-    const ev = staged.handleRecordTransactional(record, out, &retired) catch |err| {
+    const ev = staged.handleConnectedPlaintext(
+        content_type,
+        content,
+        out,
+        &retired,
+    ) catch |err| {
+        retired.secureZeroMovedFrom();
+        if (retired.rx != null) staged.rx.deinit();
+        if (retired.tx != null) staged.tx.deinit();
+        if (err == error.PeerAlert) self.core.last_alert = staged.core.last_alert;
+        return err;
+    };
+    if (ev == .key_update and ev.key_update.response != null) staged.pending_write.mark();
+    retired.deinit();
+    self.* = staged;
+    return ev;
+}
+
+noinline fn handleHandshakeRecord(
+    self: *ClientHandshake,
+    record: []u8,
+    out: []u8,
+) HandleError!Event {
+    @branchHint(.cold);
+    var staged = self.*;
+    var retired: RetiredLayers = .{};
+    const ev = staged.handleHandshakeTransactional(record, out, &retired) catch |err| {
         retired.secureZeroMovedFrom();
         if (retired.rx != null) staged.rx.deinit();
         if (retired.tx != null) staged.tx.deinit();
@@ -1217,20 +1265,17 @@ pub fn handleRecord(self: *ClientHandshake, record: []u8, out: []u8) HandleError
     return ev;
 }
 
-fn handleRecordTransactional(
+fn handleHandshakeTransactional(
     self: *ClientHandshake,
     record: []u8,
     out: []u8,
     retired: *RetiredLayers,
 ) HandleError!Event {
-    const ev: Event = if (self.isConnected())
-        try self.handleConnected(record, out, retired)
-    else if (try self.processHandshakeRecord(record, out, retired)) |bytes|
+    const ev: Event = if (try self.processHandshakeRecord(record, out, retired)) |bytes|
         .{ .write = bytes }
     else
         .none;
     if (ev == .write) self.pending_write.mark();
-    if (ev == .key_update and ev.key_update.response != null) self.pending_write.mark();
     return ev;
 }
 
@@ -1672,21 +1717,14 @@ pub const ReceiveError = RecordLayer.DecryptError || CoreError || alert.ParseErr
 
 pub fn receiveRecord(self: *ClientHandshake, record: []u8) ReceiveError!ReceiveEvent {
     assert(self.isConnected());
-    var staged = self.*;
-    var retired_rx: ?RecordLayer = null;
-    errdefer if (retired_rx != null) staged.rx.deinit();
-    const dec = try handshake.decryptProtected(&staged.rx, record);
-    const event = staged.receivePlaintextRecord(
-        dec.content_type,
-        dec.content,
-        &retired_rx,
-    ) catch |err| {
-        if (err == error.PeerAlert) self.core.last_alert = staged.core.last_alert;
-        return err;
-    };
-    if (retired_rx) |*old| old.deinit();
-    self.* = staged;
-    return event;
+    const saved_seq = self.rx.seq;
+    errdefer self.rx.seq = saved_seq;
+    const dec = try handshake.decryptProtected(&self.rx, record);
+    if (dec.content_type == .application_data) {
+        try self.core.provideApplicationData(dec.content);
+        return .{ .application_data = dec.content };
+    }
+    return self.receiveControlRecord(dec.content_type, dec.content);
 }
 
 pub fn receiveKtlsRecord(
@@ -1695,6 +1733,19 @@ pub fn receiveKtlsRecord(
     content: []u8,
 ) ReceiveError!ReceiveEvent {
     assert(self.isConnected());
+    if (content_type == .application_data) {
+        try self.core.provideApplicationData(content);
+        return .{ .application_data = content };
+    }
+    return self.receiveControlRecord(content_type, content);
+}
+
+noinline fn receiveControlRecord(
+    self: *ClientHandshake,
+    content_type: frame.ContentType,
+    content: []u8,
+) ReceiveError!ReceiveEvent {
+    @branchHint(.cold);
     var staged = self.*;
     var retired_rx: ?RecordLayer = null;
     errdefer if (retired_rx != null) staged.rx.deinit();
@@ -1769,14 +1820,14 @@ fn receiveHandshake(
     return .none;
 }
 
-fn handleConnected(
+fn handleConnectedPlaintext(
     self: *ClientHandshake,
-    record: []u8,
+    content_type: frame.ContentType,
+    content: []u8,
     out: []u8,
     retired: *RetiredLayers,
 ) (ReceiveError || SendError)!Event {
-    const dec = try handshake.decryptProtected(&self.rx, record);
-    const received = try self.receivePlaintextRecord(dec.content_type, dec.content, &retired.rx);
+    const received = try self.receivePlaintextRecord(content_type, content, &retired.rx);
     return switch (received) {
         .application_data => |data| .{ .application_data = data },
         .key_update => |request| if (request == .update_requested) blk: {
@@ -3361,6 +3412,111 @@ test "handleRecord: application data resets both post-handshake flood counters" 
     try testing.expectEqualSlices(u8, "ping", ev.application_data);
     try testing.expectEqual(@as(u8, 0), hs.core.phase.connected.key_update_count);
     try testing.expectEqual(@as(u8, 0), hs.core.phase.connected.new_session_ticket_count);
+}
+
+// RFC 8446 §5.1, §5.2, §6.2 — application data advances rx.seq in place and
+// resets post-handshake flood counters only when non-empty; decryption and
+// post-handshake errors leave rx.seq unchanged, and fatal alerts still record
+// lastPeerAlert().
+test "receiveRecord: application-data fast path and transactional rollback" {
+    var hs = try connectedTestClient();
+    defer hs.deinit();
+
+    var server_tx = try hs.rx.clone();
+    defer server_tx.deinit();
+
+    // Empty application data advances rx.seq without resetting flood counters.
+    hs.core.phase.connected.key_update_count = 3;
+    hs.core.phase.connected.new_session_ticket_count = 4;
+    var wire_buf: [128]u8 = undefined;
+    const empty_app = try server_tx.encrypt(.application_data, "", &wire_buf);
+    var rec: [128]u8 = undefined;
+    @memcpy(rec[0..empty_app.len], empty_app);
+    const empty_ev = try hs.receiveRecord(rec[0..empty_app.len]);
+    try testing.expectEqual(@as(usize, 0), empty_ev.application_data.len);
+    try testing.expectEqual(@as(u64, 1), hs.rx.seq);
+    try testing.expectEqual(@as(u8, 3), hs.core.phase.connected.key_update_count);
+    try testing.expectEqual(@as(u8, 4), hs.core.phase.connected.new_session_ticket_count);
+
+    // Non-empty application data advances rx.seq and resets flood counters.
+    const app = try server_tx.encrypt(.application_data, "ok", &wire_buf);
+    @memcpy(rec[0..app.len], app);
+    const app_ev = try hs.receiveRecord(rec[0..app.len]);
+    try testing.expectEqualStrings("ok", app_ev.application_data);
+    try testing.expectEqual(@as(u64, 2), hs.rx.seq);
+    try testing.expectEqual(@as(u8, 0), hs.core.phase.connected.key_update_count);
+    try testing.expectEqual(@as(u8, 0), hs.core.phase.connected.new_session_ticket_count);
+
+    // Corrupted tag fails AuthenticationFailed and keeps rx.seq unchanged.
+    var bad_tx = try hs.rx.clone();
+    defer bad_tx.deinit();
+    const bad_app = try bad_tx.encrypt(.application_data, "bad", &wire_buf);
+    @memcpy(rec[0..bad_app.len], bad_app);
+    rec[bad_app.len - 1] ^= 0xff;
+    try testing.expectError(error.AuthenticationFailed, hs.receiveRecord(rec[0..bad_app.len]));
+    try testing.expectEqual(@as(u64, 2), hs.rx.seq);
+
+    // All-zero inner plaintext fails decryptProtected after seq++ and rolls back rx.seq.
+    var zero_tx = try hs.rx.clone();
+    defer zero_tx.deinit();
+    const zero_inner = try zero_tx.encrypt(@fromBackingInt(0), "", &wire_buf);
+    @memcpy(rec[0..zero_inner.len], zero_inner);
+    try testing.expectError(error.UnexpectedMessage, hs.receiveRecord(rec[0..zero_inner.len]));
+    try testing.expectEqual(@as(u64, 2), hs.rx.seq);
+
+    // Empty handshake fragment fails on the cold control path and rolls back rx.seq.
+    var empty_hs_tx = try hs.rx.clone();
+    defer empty_hs_tx.deinit();
+    const empty_hs = try empty_hs_tx.encrypt(.handshake, "", &wire_buf);
+    @memcpy(rec[0..empty_hs.len], empty_hs);
+    try testing.expectError(error.UnexpectedMessage, hs.receiveRecord(rec[0..empty_hs.len]));
+    try testing.expectEqual(@as(u64, 2), hs.rx.seq);
+
+    // Fatal alert records lastPeerAlert and rolls back rx.seq.
+    var alert_tx = try hs.rx.clone();
+    defer alert_tx.deinit();
+    const fatal_body = [_]u8{
+        @backingInt(alert.Level.fatal),
+        @backingInt(alert.Description.internal_error),
+    };
+    const fatal_rec = try alert_tx.encrypt(.alert, &fatal_body, &wire_buf);
+    @memcpy(rec[0..fatal_rec.len], fatal_rec);
+    try testing.expectError(error.PeerAlert, hs.receiveRecord(rec[0..fatal_rec.len]));
+    try testing.expectEqual(@as(u64, 2), hs.rx.seq);
+    try testing.expectEqual(alert.Description.internal_error, hs.lastPeerAlert().?.description);
+}
+
+// RFC 8446 §5.2, §6.2 — connected handleRecord uses the same application-data
+// fast path and preserves rx.seq rollback and lastPeerAlert on errors.
+test "handleRecord: connected rollback preserves rx.seq and lastPeerAlert" {
+    var hs = try connectedTestClient();
+    defer hs.deinit();
+
+    var wire_buf: [128]u8 = undefined;
+    var rec: [128]u8 = undefined;
+    var out: [64]u8 = undefined;
+
+    // Empty handshake fragment rolls back rx.seq.
+    var empty_hs_tx = try hs.rx.clone();
+    defer empty_hs_tx.deinit();
+    const empty_hs = try empty_hs_tx.encrypt(.handshake, "", &wire_buf);
+    @memcpy(rec[0..empty_hs.len], empty_hs);
+    try testing.expectError(error.UnexpectedMessage, hs.handleRecord(rec[0..empty_hs.len], &out));
+    try testing.expectEqual(@as(u64, 0), hs.rx.seq);
+    try testing.expect(!hs.hasPendingWrite());
+
+    // Fatal alert records lastPeerAlert and rolls back rx.seq.
+    var alert_tx = try hs.rx.clone();
+    defer alert_tx.deinit();
+    const fatal_body = [_]u8{
+        @backingInt(alert.Level.fatal),
+        @backingInt(alert.Description.decode_error),
+    };
+    const fatal_rec = try alert_tx.encrypt(.alert, &fatal_body, &wire_buf);
+    @memcpy(rec[0..fatal_rec.len], fatal_rec);
+    try testing.expectError(error.PeerAlert, hs.handleRecord(rec[0..fatal_rec.len], &out));
+    try testing.expectEqual(@as(u64, 0), hs.rx.seq);
+    try testing.expectEqual(alert.Description.decode_error, hs.lastPeerAlert().?.description);
 }
 
 // RFC 8446 §4.6.3, §5.2 — RX state is independent from an outstanding TX

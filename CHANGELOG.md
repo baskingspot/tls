@@ -18,6 +18,10 @@ All notable changes to tls are recorded here. The format follows
   `ClientHandshake.Config.ValidationError` set, so an exhaustive switch over
   the old error set stops compiling until it handles the new validation
   errors. Matching by error name is unaffected.
+- `ClientHandshake.receiveRecord`, `ClientHandshake.receiveKtlsRecord`, and
+  connected `ClientHandshake.handleRecord` now process application-data records
+  in place without copying the `ClientHandshake` state into a staged local,
+  reserving full transactional staging for cold post-handshake control records.
 
 ### Fixed
 
