@@ -7,6 +7,13 @@ All notable changes to tls are recorded here. The format follows
 
 ### Added
 
+- `SessionTicket.encodedLen()`, `SessionTicket.encode()`,
+  `SessionTicket.decode()`, and the zero-copy `SessionTicket.View` with
+  `SessionTicket.decodeView()`, `isExpired()`, `matchesServerName()`, and
+  `toTicket()`. A typical ticket packs into ~161 bytes instead of the
+  1,096-byte fixed struct (worst case `SessionTicket.max_encoded_len` is
+  1,094), and `ClientHandshake.PskStart.resumption_view` resumes directly
+  from a decoded view without materializing the struct (#272).
 - `ClientHandshake.extractEstablished()` returns the compact
   `tls.EstablishedClientSession` for a connected client (#271): both
   application traffic secrets, the resumption master secret, negotiated group,
@@ -31,6 +38,15 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `server_hello.KeyShare` and `client_hello.Parsed` borrow key
+  share bytes from the parsed message instead of copying them. `KeyShare`'s
+  classical variants are `*const [N]u8` and `kem.data` is `[]const u8`;
+  `Parsed.public_key`, `public_key_p256`, and `public_key_p384` are borrowed
+  pointers (`*const [32/65/97]u8`). `server_hello.parseWithSessionIdEcho` now
+  returns `ServerHello` instead of taking an out-parameter. Both parsed types
+  are valid only while the input message buffer lives. On aarch64-linux,
+  `ServerHello` drops 1,678 -> 40 bytes, `KeyShare` 1,672 -> 32 bytes, and
+  `client_hello.Parsed` 496 -> 320 bytes (#272).
 - `tls_std.Client` and `tls_std.Server` streams no longer embed a duplicate
   16 KiB TX staging buffer. `writer()` buffers directly in the connection's
   single wire-record buffer up to the negotiated RFC 8449 outbound fragment and

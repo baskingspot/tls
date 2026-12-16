@@ -814,11 +814,9 @@ pub const Client = struct {
     ) Error!void {
         var staged = self.*;
         try staged.acceptServerHello(provided);
-        var parsed: server_hello.ServerHello = undefined;
-        try server_hello.parseWithSessionIdEcho(
+        const parsed = try server_hello.parseWithSessionIdEcho(
             server_hello_msg,
             staged.phase.wait_server_hello.offer.legacy_session_id.constSlice(),
-            &parsed,
         );
         try staged.validateServerHelloOffer(parsed);
         var secret: [hybrid_kex.max_shared_secret_len]u8 = undefined;
@@ -837,11 +835,9 @@ pub const Client = struct {
     ) Error!void {
         var staged = self.*;
         try staged.acceptServerHello(provided);
-        var parsed: server_hello.ServerHello = undefined;
-        try server_hello.parseWithSessionIdEcho(
+        const parsed = try server_hello.parseWithSessionIdEcho(
             server_hello_msg,
             staged.phase.wait_server_hello.offer.legacy_session_id.constSlice(),
-            &parsed,
         );
         try staged.validateServerHelloOffer(parsed);
         var retired: KemKeys = .empty;
@@ -863,27 +859,23 @@ pub const Client = struct {
         const keypairs = if (self.keypairs) |*pairs| pairs else return error.MissingKeyPairs;
         return switch (parsed.key_share) {
             .x25519 => |key| blk: {
-                try x25519.sharedSecret(keypairs.x25519.secret_key, key, out[0..32]);
+                try x25519.sharedSecret(keypairs.x25519.secret_key, .init(key.*), out[0..32]);
                 break :blk out[0..32];
             },
             .secp256r1 => |key| blk: {
-                try p256.sharedSecret(keypairs.p256.secret_key, key, out[0..32]);
+                try p256.sharedSecret(keypairs.p256.secret_key, .init(key.*), out[0..32]);
                 break :blk out[0..32];
             },
             .secp384r1 => |key| blk: {
                 const pair = keypairs.p384 orelse return error.MissingP384KeyPair;
-                try p384.sharedSecret(pair.secret_key, key, out[0..48]);
+                try p384.sharedSecret(pair.secret_key, .init(key.*), out[0..48]);
                 break :blk out[0..48];
             },
-            .kem => |*share| blk: {
+            .kem => |share| blk: {
                 if (share.group.kemParameterSet() != null) {
                     const key = self.standaloneKemKey(share.group) orelse
                         return error.UnexpectedMessage;
-                    break :blk try kem_kex.decapsulate(
-                        key,
-                        share.data.constSlice(),
-                        out,
-                    );
+                    break :blk try kem_kex.decapsulate(key, share.data, out);
                 }
                 const waiting = switch (self.phase) {
                     .wait_server_hello => |*value| value,
@@ -893,7 +885,7 @@ pub const Client = struct {
                 if (key.group != share.group) return error.UnexpectedMessage;
                 break :blk try hybrid_kex.decapsulate(
                     key,
-                    share.data.constSlice(),
+                    share.data,
                     keypairs,
                     out,
                 );
@@ -2164,10 +2156,10 @@ fn classicalGroupForTest() kex.NamedGroup {
 
 /// The ServerHello key share for the group the client's first flight carried:
 /// X25519 by default, P-256 in an approved-only build, which has no X25519.
-fn serverShareForTest(kp: KeyPairs) server_hello.KeyShare {
+fn serverShareForTest(kp: *const KeyPairs) server_hello.KeyShare {
     if (comptime root.capabilities.supportsGroup(.client, .x25519))
-        return .{ .x25519 = kp.x25519.public_key };
-    return .{ .secp256r1 = kp.p256.public_key };
+        return .{ .x25519 = &kp.x25519.public_key.data };
+    return .{ .secp256r1 = &kp.p256.public_key.data };
 }
 
 // #245 — the retained-key backstop: the capacity itself is accepted and one
@@ -3183,14 +3175,14 @@ pub const Server = struct {
         self.peer_share_storage[0] = 0;
         var used: u32 = 1;
         const classical = [_]struct { group: kex.NamedGroup, bytes: ?[]const u8 }{
-            .{ .group = .x25519, .bytes = if (parsed.public_key) |key| &key.data else null },
+            .{ .group = .x25519, .bytes = if (parsed.public_key) |key| key else null },
             .{
                 .group = .secp256r1,
-                .bytes = if (parsed.public_key_p256) |key| &key.data else null,
+                .bytes = if (parsed.public_key_p256) |key| key else null,
             },
             .{
                 .group = .secp384r1,
-                .bytes = if (parsed.public_key_p384) |key| &key.data else null,
+                .bytes = if (parsed.public_key_p384) |key| key else null,
             },
         };
         for (classical) |share| {
@@ -3448,7 +3440,7 @@ pub const Server = struct {
         var secret: [hybrid_kex.max_shared_secret_len]u8 = undefined;
         defer crypto.secureZero(u8, &secret);
         const shared = try self.deriveSharedSecret(group, &secret, &server_share);
-        const key_share = self.serverKeyShare(group, server_share);
+        const key_share = self.serverKeyShare(group, server_share.constSlice());
         const selected_psk = self.phase.wait_server_hello.selected_psk;
         self.phase.wait_server_hello.selected_group = group;
         const msg = if (selected_psk) |selection|
@@ -3478,13 +3470,13 @@ pub const Server = struct {
     fn serverKeyShare(
         self: *const Server,
         group: kex.NamedGroup,
-        server_share: buffer.Array(u8, hybrid_kex.max_server_share_len),
+        server_share: []const u8,
     ) server_hello.KeyShare {
         const keypairs = &self.keypairs.?;
         return switch (group) {
-            .x25519 => .{ .x25519 = keypairs.x25519.public_key },
-            .secp256r1 => .{ .secp256r1 = keypairs.p256.public_key },
-            .secp384r1 => .{ .secp384r1 = keypairs.p384.?.public_key },
+            .x25519 => .{ .x25519 = &keypairs.x25519.public_key.data },
+            .secp256r1 => .{ .secp256r1 = &keypairs.p256.public_key.data },
+            .secp384r1 => .{ .secp384r1 = &keypairs.p384.?.public_key.data },
             else => .{ .kem = .{ .group = group, .data = server_share } },
         };
     }
@@ -4838,11 +4830,10 @@ test "client hybrid: the core retains the KEM key and decapsulates the server sh
     );
     try testing.expectEqualSlices(u8, encapsulated.shared_secret, decapsulated);
 
-    var share: server_hello.KeyShare = .{ .kem = .{
+    const share: server_hello.KeyShare = .{ .kem = .{
         .group = .x25519_mlkem768,
-        .data = .empty,
+        .data = encapsulated.server_share,
     } };
-    share.kem.data.appendSliceAssumeCapacity(encapsulated.server_share);
     var sh_buf: [2048]u8 = undefined;
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
@@ -4879,7 +4870,7 @@ test "client: provide derives the classical shared secret" {
         &.{},
     );
 
-    const share: server_hello.KeyShare = serverShareForTest(server_keys);
+    const share: server_hello.KeyShare = serverShareForTest(&server_keys);
     var sh_buf: [512]u8 = undefined;
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
@@ -4964,16 +4955,15 @@ test "client hybrid: policy and group mismatches are caught" {
             &.{"h2"},
             &.{},
         );
-        var share: server_hello.KeyShare = .{ .kem = .{
-            .group = .secp384r1_mlkem1024,
-            .data = .empty,
-        } };
         // Well-formed length for that group, so the rejection comes from the
         // core's group check and not from the ServerHello parser.
         const spec = kex.NamedGroup.secp384r1_mlkem1024.hybridSpec().?;
         var zeros: [hybrid_kex.max_server_share_len]u8 = @splat(0);
         zeros[0] = 0x04; // uncompressed-point marker for the NIST component
-        share.kem.data.appendSliceAssumeCapacity(zeros[0..spec.server_share_len]);
+        const share: server_hello.KeyShare = .{ .kem = .{
+            .group = .secp384r1_mlkem1024,
+            .data = zeros[0..spec.server_share_len],
+        } };
         var sh_buf: [2048]u8 = undefined;
         const sh = try server_hello.encodeWithKeyShare(
             &sh_buf,
@@ -5030,7 +5020,7 @@ test "core: both roles derive the same secret, and neither is given one" {
     server.usePeerShareStorage(&share_storage);
     try server.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
 
-    const key_share: server_hello.KeyShare = serverShareForTest(server_keys);
+    const key_share: server_hello.KeyShare = serverShareForTest(&server_keys);
     var sh_buf: [256]u8 = undefined;
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
@@ -5093,7 +5083,7 @@ test "server: a group the client never offered is refused" {
     try server.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
 
     // The client offered x25519 and P-256 only; selecting P-384 has no share.
-    const key_share: server_hello.KeyShare = .{ .secp384r1 = p384_keys.public_key };
+    const key_share: server_hello.KeyShare = .{ .secp384r1 = &p384_keys.public_key.data };
     var sh_buf: [256]u8 = undefined;
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
@@ -5139,7 +5129,7 @@ test "server: deriving without retained shares is its own error" {
     // No usePeerShareStorage: nothing is retained.
     try server.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
 
-    const key_share: server_hello.KeyShare = serverShareForTest(server_keys);
+    const key_share: server_hello.KeyShare = serverShareForTest(&server_keys);
     var sh_buf: [256]u8 = undefined;
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
@@ -5339,7 +5329,7 @@ test "server: a hybrid share before the classical share selects the classical gr
     try server.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
     try testing.expectEqual(@as(?kex.NamedGroup, classical), server.selectedGroup());
 
-    const key_share: server_hello.KeyShare = serverShareForTest(server_keys);
+    const key_share: server_hello.KeyShare = serverShareForTest(&server_keys);
     var sh_buf: [256]u8 = undefined;
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
@@ -5823,7 +5813,9 @@ test "core: client and server complete a handshake with each other" {
     const signer = key.signer();
 
     const server_share_keypair: x25519.KeyPair = try .generateDeterministic(.init(@splat(0x61)));
-    const key_share: server_hello_mod.KeyShare = .{ .x25519 = server_share_keypair.public_key };
+    const key_share: server_hello_mod.KeyShare = .{
+        .x25519 = &server_share_keypair.public_key.data,
+    };
 
     var sh_buf: [256]u8 = undefined;
     const sh = try server_hello_mod.encodeWithKeyShare(
@@ -5976,7 +5968,7 @@ test "core: both roles carry 0x0039 and agree on application secrets" {
     try testing.expectEqual(@as(u16, 0x0039), server.peerExtensions()[0].extension_type);
     try testing.expectEqualSlices(u8, &client_bytes, server.peerExtensions()[0].data);
 
-    const key_share: server_hello.KeyShare = serverShareForTest(server_keys);
+    const key_share: server_hello.KeyShare = serverShareForTest(&server_keys);
     var sh_buf: [256]u8 = undefined;
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
@@ -6142,7 +6134,7 @@ test "core: client authentication completes both ways" {
     defer client_key.deinit();
 
     const share: x25519.KeyPair = try .generateDeterministic(.init(@splat(0x71)));
-    const key_share: server_hello_mod.KeyShare = .{ .x25519 = share.public_key };
+    const key_share: server_hello_mod.KeyShare = .{ .x25519 = &share.public_key.data };
     var sh_buf: [256]u8 = undefined;
     const sh = try server_hello_mod.encodeWithKeyShare(
         &sh_buf,
@@ -6660,7 +6652,7 @@ test "tickets: server issues one and both sides derive the same PSK" {
     defer server_key.deinit();
 
     const share: x25519.KeyPair = try .generateDeterministic(.init(@splat(0xa1)));
-    const key_share: server_hello_mod.KeyShare = .{ .x25519 = share.public_key };
+    const key_share: server_hello_mod.KeyShare = .{ .x25519 = &share.public_key.data };
     var sh_buf: [256]u8 = undefined;
     const sh = try server_hello_mod.encodeWithKeyShare(
         &sh_buf,
@@ -6843,7 +6835,7 @@ test "early data: the server derives the same early secret, and demands EndOfEar
     try testing.expectEqualSlices(u8, client.earlySecret().?, server.earlySecret().?);
 
     // Build the server flight and have the client verify it.
-    const key_share = serverShareForTest(keypairs);
+    const key_share = serverShareForTest(&keypairs);
     const dhe: [32]u8 = @splat(0x7d);
     var sh_buf: [256]u8 = undefined;
     var flight_buf: [2048]u8 = undefined;
@@ -6911,7 +6903,7 @@ test "early data: skipping EndOfEarlyData is refused" {
     try server.admitEarlyData(&psk);
 
     // Move the server to `.flight_sent` by sending its flight.
-    const key_share = serverShareForTest(keypairs);
+    const key_share = serverShareForTest(&keypairs);
     const dhe: [32]u8 = @splat(0x7e);
     var sh_buf: [256]u8 = undefined;
     var flight_buf: [2048]u8 = undefined;
@@ -6972,7 +6964,7 @@ test "alpn: server preference wins and both roles see the selection" {
     try testing.expectEqualStrings("http/1.1", server.selectedAlpn().?);
 
     // The selection reaches the client through EncryptedExtensions.
-    const key_share = serverShareForTest(keypairs);
+    const key_share = serverShareForTest(&keypairs);
     var sh_buf: [256]u8 = undefined;
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
@@ -7231,7 +7223,7 @@ test "core client: external PSK binder and PSK-only server flight" {
     try coreExpectExternalBinder(ch, &psk);
     while (client.next()) |_| {}
 
-    const share = serverShareForTest(keypairs);
+    const share = serverShareForTest(&keypairs);
     var sh_buf: [256]u8 = undefined;
     const sh = try server_hello.encodeWithKeyShareAndPsk(
         &sh_buf,
@@ -7423,7 +7415,7 @@ test "core client: accepted early data requires EndOfEarlyData before Finished" 
     while (client.next()) |_| {}
     try client.offerEarlyData(&psk);
     while (client.next()) |_| {}
-    const share = serverShareForTest(keypairs);
+    const share = serverShareForTest(&keypairs);
     var sh_buf: [256]u8 = undefined;
     const sh = try server_hello.encodeWithKeyShareAndPsk(
         &sh_buf,

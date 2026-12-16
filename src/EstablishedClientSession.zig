@@ -40,6 +40,7 @@ const RecordLayer = @import("RecordLayer.zig");
 const root = @import("root.zig");
 const CipherSuite = root.CipherSuite;
 const ClientAppSecrets = @import("suite_state.zig").ClientAppSecrets;
+const wire = @import("wire.zig");
 
 // Private on purpose: a pub self-alias is a self-referential declaration, and
 // test.zig's refAllDeclsRecursive follows it as an unbounded runtime
@@ -62,11 +63,126 @@ pub const TicketError = error{ NoResumptionSecret, TicketIdentityTooLong };
 /// Caller-owned resumption ticket material derived from a NewSessionTicket.
 /// The caller stores these and offers them later in a pre_shared_key
 /// extension to resume a session. RFC 8446 §4.6.1, §4.2.11.
+///
+/// The fixed-capacity struct is 1,096 bytes. A client session cache can keep
+/// `encode` bytes (~160 bytes for a typical ticket) and resume directly from
+/// `decodeView` without inflating a `SessionTicket`.
 pub const SessionTicket = struct {
     /// Maximum ticket identity accepted from a server. Foreign servers
     /// (such as OpenSSL) can emit tickets larger than this library's own
     /// 256-byte server issuance cap.
     pub const max_identity_len = 512;
+    /// Maximum PSK capacity: SHA-384 output length. RFC 8446 §7.1.
+    pub const max_psk_len = 48;
+    /// Maximum ALPN protocol name length (RFC 7301 §3.1).
+    pub const max_alpn_len = 255;
+    /// Maximum SNI host name length this struct stores.
+    pub const max_server_name_len = 255;
+    /// Compact encoding version tag.
+    pub const format_version: u8 = 1;
+
+    /// Largest possible compact encoding: every field at capacity.
+    pub const max_encoded_len: usize = 1 + 2 + 4 + 4 + 1 + 4 +
+        2 + max_identity_len +
+        2 + max_psk_len +
+        2 + max_alpn_len +
+        2 + max_server_name_len;
+
+    /// Errors from `decode` and `decodeView`.
+    pub const DecodeError = error{
+        UnexpectedEof,
+        TrailingBytes,
+        UnsupportedVersion,
+        InvalidCipherSuite,
+        InvalidEarlyDataFlag,
+        EmptyIdentity,
+        IdentityTooLong,
+        InvalidPskLength,
+        AlpnTooLong,
+        ServerNameTooLong,
+    };
+
+    /// Zero-copy borrowed view of a compact-encoded ticket decoded with
+    /// `decodeView`, or of an in-memory ticket through `view`. All slices
+    /// borrow the source buffer and are valid only for its lifetime.
+    pub const View = struct {
+        identity: []const u8,
+        psk: []const u8,
+        ticket_age_add: u32,
+        ticket_lifetime: u32,
+        max_early_data_size: ?u32,
+        cipher_suite: CipherSuite,
+        alpn_protocol: []const u8,
+        server_name: []const u8,
+
+        /// Compact encoded size of this view's active bytes.
+        pub fn encodedLen(self: *const View) usize {
+            const early_data_len: usize = if (self.max_early_data_size != null) 1 + 4 else 1;
+            return 1 + 2 + 4 + 4 + early_data_len +
+                2 + self.identity.len +
+                2 + self.psk.len +
+                2 + self.alpn_protocol.len +
+                2 + self.server_name.len;
+        }
+
+        /// Pack the active bytes into `out`. Requires a non-empty identity and
+        /// a PSK matching the suite's hash; `decode` rejects otherwise.
+        pub fn encode(self: *const View, out: []u8) error{BufferTooShort}![]u8 {
+            assertEncodable(self);
+            const len = self.encodedLen();
+            if (out.len < len) return error.BufferTooShort;
+            var w: wire.Writer = .init(out);
+            w.appendAssumeCapacity(u8, format_version);
+            w.appendAssumeCapacity(CipherSuite, self.cipher_suite);
+            w.appendAssumeCapacity(u32, self.ticket_age_add);
+            w.appendAssumeCapacity(u32, self.ticket_lifetime);
+            if (self.max_early_data_size) |max_early| {
+                w.appendAssumeCapacity(u8, 1);
+                w.appendAssumeCapacity(u32, max_early);
+            } else {
+                w.appendAssumeCapacity(u8, 0);
+            }
+            w.appendAssumeCapacity(u16, @intCast(self.identity.len));
+            w.appendSliceAssumeCapacity(self.identity);
+            w.appendAssumeCapacity(u16, @intCast(self.psk.len));
+            w.appendSliceAssumeCapacity(self.psk);
+            w.appendAssumeCapacity(u16, @intCast(self.alpn_protocol.len));
+            w.appendSliceAssumeCapacity(self.alpn_protocol);
+            w.appendAssumeCapacity(u16, @intCast(self.server_name.len));
+            w.appendSliceAssumeCapacity(self.server_name);
+            assert(w.end == len);
+            return w.buffered();
+        }
+
+        /// True once `age_ms` reaches the ticket's RFC 8446 §4.6.1 lifetime
+        /// (clamped to seven days). A zero-lifetime ticket is immediately expired.
+        pub fn isExpired(self: *const View, age_ms: u32) bool {
+            return isLifetimeExpired(self.ticket_lifetime, age_ms);
+        }
+
+        /// RFC 8446 §4.6.1 — a ticket must only be offered to the server
+        /// identity that issued it. DNS names compare ASCII case-insensitively.
+        pub fn matchesServerName(self: *const View, server_name: ?[]const u8) bool {
+            return serverNameMatches(self.server_name, server_name);
+        }
+
+        /// Copy this view into the fixed-capacity struct. Rejects slices that
+        /// do not fit or do not satisfy the ticket contract.
+        pub fn toTicket(self: *const View) DecodeError!SessionTicket {
+            try validateView(self);
+            var ticket: SessionTicket = .init(
+                self.ticket_age_add,
+                self.ticket_lifetime,
+                self.cipher_suite,
+                self.max_early_data_size,
+            );
+            ticket.identity.appendSliceAssumeCapacity(self.identity);
+            ticket.psk.appendSliceAssumeCapacity(self.psk);
+            ticket.alpn_protocol.appendSliceAssumeCapacity(self.alpn_protocol);
+            ticket.server_name.appendSliceAssumeCapacity(self.server_name);
+            return ticket;
+        }
+    };
 
     /// Opaque ticket identity bytes (copied from the NewSessionTicket). The
     /// caller owns this storage; tls copies into the fixed-capacity buffer.
@@ -74,7 +190,7 @@ pub const SessionTicket = struct {
     /// PSK derived from the resumption_master_secret and the ticket nonce
     /// (HKDF-Expand-Label(resumption_master_secret, "resumption", nonce,
     /// Hash.length)). RFC 8446 §4.6.1, §7.4/§7.5. Capacity covers SHA-384.
-    psk: buffer.Array(u8, 48),
+    psk: buffer.Array(u8, max_psk_len),
     /// RFC 8446 §4.6.1 — ticket_age_add added to the client's view of ticket
     /// age to obfuscate it in the pre_shared_key extension.
     ticket_age_add: u32,
@@ -93,10 +209,10 @@ pub const SessionTicket = struct {
     /// accepts early_data, the negotiated ALPN must equal this value. Empty
     /// means the issuing session negotiated no ALPN (ALPN protocols are never
     /// empty, so empty is unambiguous).
-    alpn_protocol: buffer.Array(u8, 255),
+    alpn_protocol: buffer.Array(u8, max_alpn_len),
     /// SNI host name authenticated on the issuing connection (RFC 8446 §4.6.1).
     /// Empty when the issuing connection sent no SNI.
-    server_name: buffer.Array(u8, 255),
+    server_name: buffer.Array(u8, max_server_name_len),
 
     /// A ticket with empty identity, PSK, ALPN, and server_name storage and
     /// the given resumption metadata.
@@ -131,7 +247,7 @@ pub const SessionTicket = struct {
         alpn: ?[]const u8,
     ) error{TicketIdentityTooLong}!SessionTicket {
         if (nst.ticket.len > max_identity_len) return error.TicketIdentityTooLong;
-        assert(psk.len <= 48);
+        assert(psk.len == pskLenFor(cipher_suite));
         var ticket: SessionTicket = .init(
             nst.ticket_age_add,
             nst.ticket_lifetime,
@@ -145,20 +261,95 @@ pub const SessionTicket = struct {
         return ticket;
     }
 
+    /// Borrow this ticket's fields as a `View`.
+    pub fn view(self: *const SessionTicket) View {
+        return .{
+            .identity = self.identity.constSlice(),
+            .psk = self.psk.constSlice(),
+            .ticket_age_add = self.ticket_age_add,
+            .ticket_lifetime = self.ticket_lifetime,
+            .max_early_data_size = self.max_early_data_size,
+            .cipher_suite = self.cipher_suite,
+            .alpn_protocol = self.alpn_protocol.constSlice(),
+            .server_name = self.server_name.constSlice(),
+        };
+    }
+
+    /// Compact encoded size of the active bytes. A typical ticket is ~160
+    /// bytes instead of the 1,096-byte struct.
+    pub fn encodedLen(self: *const SessionTicket) usize {
+        const borrowed = self.view();
+        return borrowed.encodedLen();
+    }
+
+    /// Encode the active bytes into `out` as a compact versioned ticket.
+    pub fn encode(self: *const SessionTicket, out: []u8) error{BufferTooShort}![]u8 {
+        const borrowed = self.view();
+        return borrowed.encode(out);
+    }
+
+    /// Decode a compact ticket into a borrowed `View` over `bytes`. The view
+    /// is only valid for the lifetime of `bytes`.
+    pub fn decodeView(bytes: []const u8) DecodeError!View {
+        var r: wire.Reader = .init(bytes);
+        const version = r.read(u8) catch return error.UnexpectedEof;
+        if (version != format_version) return error.UnsupportedVersion;
+        const suite_raw = r.read(u16) catch return error.UnexpectedEof;
+        const cipher_suite = CipherSuite.fromWire(suite_raw) orelse
+            return error.InvalidCipherSuite;
+        const ticket_age_add = r.read(u32) catch return error.UnexpectedEof;
+        const ticket_lifetime = r.read(u32) catch return error.UnexpectedEof;
+        const early_flag = r.read(u8) catch return error.UnexpectedEof;
+        const max_early_data_size: ?u32 = switch (early_flag) {
+            0 => null,
+            1 => r.read(u32) catch return error.UnexpectedEof,
+            else => return error.InvalidEarlyDataFlag,
+        };
+        const identity_len = r.read(u16) catch return error.UnexpectedEof;
+        if (identity_len == 0) return error.EmptyIdentity;
+        if (identity_len > max_identity_len) return error.IdentityTooLong;
+        const identity = r.readSlice(@as(usize, identity_len)) catch
+            return error.UnexpectedEof;
+        const psk_len = r.read(u16) catch return error.UnexpectedEof;
+        if (psk_len != pskLenFor(cipher_suite)) return error.InvalidPskLength;
+        const psk = r.readSlice(@as(usize, psk_len)) catch return error.UnexpectedEof;
+        const alpn_len = r.read(u16) catch return error.UnexpectedEof;
+        if (alpn_len > max_alpn_len) return error.AlpnTooLong;
+        const alpn_protocol = r.readSlice(@as(usize, alpn_len)) catch
+            return error.UnexpectedEof;
+        const server_name_len = r.read(u16) catch return error.UnexpectedEof;
+        if (server_name_len > max_server_name_len) return error.ServerNameTooLong;
+        const server_name = r.readSlice(@as(usize, server_name_len)) catch
+            return error.UnexpectedEof;
+        if (r.end != bytes.len) return error.TrailingBytes;
+        return .{
+            .identity = identity,
+            .psk = psk,
+            .ticket_age_add = ticket_age_add,
+            .ticket_lifetime = ticket_lifetime,
+            .max_early_data_size = max_early_data_size,
+            .cipher_suite = cipher_suite,
+            .alpn_protocol = alpn_protocol,
+            .server_name = server_name,
+        };
+    }
+
+    /// Decode a compact ticket into the fixed-capacity struct.
+    pub fn decode(bytes: []const u8) DecodeError!SessionTicket {
+        const borrowed = try decodeView(bytes);
+        return borrowed.toTicket();
+    }
+
     /// True once `age_ms` reaches the ticket's RFC 8446 §4.6.1 lifetime
     /// (clamped to seven days). A zero-lifetime ticket is immediately expired.
     pub fn isExpired(self: *const SessionTicket, age_ms: u32) bool {
-        if (self.ticket_lifetime == 0) return true;
-        const max_sec: u64 = @min(self.ticket_lifetime, NewSessionTicket.max_ticket_lifetime_sec);
-        return @as(u64, age_ms) >= max_sec * 1000;
+        return isLifetimeExpired(self.ticket_lifetime, age_ms);
     }
 
     /// RFC 8446 §4.6.1 — a ticket must only be offered to the server identity
     /// that issued it. DNS names compare ASCII case-insensitively.
     pub fn matchesServerName(self: *const SessionTicket, server_name: ?[]const u8) bool {
-        const stored = self.server_name.constSlice();
-        const candidate = server_name orelse "";
-        return std.ascii.eqlIgnoreCase(stored, candidate);
+        return serverNameMatches(self.server_name.constSlice(), server_name);
     }
 
     /// Erase the ticket identity, PSK capacity, and metadata.
@@ -166,7 +357,41 @@ pub const SessionTicket = struct {
     pub fn secureZero(self: *SessionTicket) void {
         crypto.secureZero(u8, mem.asBytes(self));
     }
+
+    fn assertEncodable(borrowed: *const View) void {
+        assert(borrowed.identity.len > 0);
+        assert(borrowed.identity.len <= max_identity_len);
+        assert(borrowed.psk.len == pskLenFor(borrowed.cipher_suite));
+        assert(borrowed.alpn_protocol.len <= max_alpn_len);
+        assert(borrowed.server_name.len <= max_server_name_len);
+    }
+
+    fn validateView(borrowed: *const View) DecodeError!void {
+        if (borrowed.identity.len == 0) return error.EmptyIdentity;
+        if (borrowed.identity.len > max_identity_len) return error.IdentityTooLong;
+        if (borrowed.psk.len != pskLenFor(borrowed.cipher_suite)) return error.InvalidPskLength;
+        if (borrowed.alpn_protocol.len > max_alpn_len) return error.AlpnTooLong;
+        if (borrowed.server_name.len > max_server_name_len) return error.ServerNameTooLong;
+    }
 };
+
+fn pskLenFor(suite: CipherSuite) usize {
+    return switch (suite.hash()) {
+        .sha256 => 32,
+        .sha384 => 48,
+    };
+}
+
+fn isLifetimeExpired(ticket_lifetime: u32, age_ms: u32) bool {
+    if (ticket_lifetime == 0) return true;
+    const max_sec: u64 = @min(ticket_lifetime, NewSessionTicket.max_ticket_lifetime_sec);
+    return @as(u64, age_ms) >= max_sec * 1000;
+}
+
+fn serverNameMatches(stored: []const u8, server_name: ?[]const u8) bool {
+    const candidate = server_name orelse "";
+    return std.ascii.eqlIgnoreCase(stored, candidate);
+}
 
 /// Receive record layer: decrypt context, sequence number, base IV.
 rx: RecordLayer.Rx,

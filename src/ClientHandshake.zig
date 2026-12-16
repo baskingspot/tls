@@ -89,14 +89,19 @@ pub const PeerChain = buffer.Array([]const u8, max_peer_chain_len);
 
 const ClientHandshake = @This();
 
+/// Server P-256 share backing `serverShareForTest` in approved-only builds,
+/// where X25519 is not advertised. Module-scoped so the borrowed share pointer
+/// outlives the helper call.
+var test_p256_server_keypair: p256.KeyPair = undefined;
+
 /// The ServerHello share for the group the first flight carried: X25519 by
 /// default, P-256 in an approved-only build.
-fn serverShareForTest(server_kp: x25519.KeyPair) server_hello.KeyShare {
+fn serverShareForTest(server_kp: *const x25519.KeyPair) server_hello.KeyShare {
     if (comptime root.capabilities.supportsGroup(.client, .x25519))
-        return .{ .x25519 = server_kp.public_key };
-    const seed: [32]u8 = @splat(0x5c);
-    const p256_key = p256.KeyPair.generateDeterministic(.init(seed)) catch unreachable;
-    return .{ .secp256r1 = p256_key.public_key };
+        return .{ .x25519 = &server_kp.public_key.data };
+    test_p256_server_keypair =
+        p256.KeyPair.generateDeterministic(.init(@splat(0x5c))) catch unreachable;
+    return .{ .secp256r1 = &test_p256_server_keypair.public_key.data };
 }
 
 /// A hand-built ClientHello whose first flight carries a group this build
@@ -642,6 +647,19 @@ pub const PskStart = union(enum) {
         /// Early data remains opt-in even when the ticket permits it.
         early_data: client_hello.EarlyDataOffer = .none,
     };
+    /// Resumption from a zero-copy `SessionTicket.View` decoded from compact
+    /// ticket bytes, avoiding the 1,096-byte `SessionTicket` struct. The
+    /// buffer backing `ticket` must stay alive until the handshake reaches
+    /// `.connected` or fails: the engine retains slices into it for ServerHello
+    /// and HRR retries.
+    // ast-grep-ignore: public-struct-field-default -- early data is an opt-in resumption option.
+    pub const ResumptionView = struct {
+        ticket: SessionTicket.View,
+        /// Elapsed milliseconds since this ticket was received (RFC 8446 §4.2.11.1).
+        age_ms: u32,
+        /// Early data remains opt-in even when the ticket permits it.
+        early_data: client_hello.EarlyDataOffer = .none,
+    };
     pub const External = struct {
         identity: []const u8,
         /// RFC 9257 §6 requires at least 128 bits.
@@ -651,6 +669,7 @@ pub const PskStart = union(enum) {
     };
 
     resumption: Resumption,
+    resumption_view: ResumptionView,
     external: External,
 };
 
@@ -960,7 +979,18 @@ pub fn startWithPsk(
         staged.core.deinit();
     }
     const msg = switch (offer) {
-        .resumption => |resumption| try staged.startResumption(out, resumption),
+        .resumption => |resumption| try staged.startResumption(
+            out,
+            resumption.ticket.view(),
+            resumption.age_ms,
+            resumption.early_data,
+        ),
+        .resumption_view => |resumption| try staged.startResumption(
+            out,
+            resumption.ticket,
+            resumption.age_ms,
+            resumption.early_data,
+        ),
         .external => |external| try staged.core.startEncodedWithExternalPsk(
             out[frame.header_len..],
             staged.random,
@@ -980,51 +1010,43 @@ pub fn startWithPsk(
 fn startResumption(
     self: *ClientHandshake,
     out: []u8,
-    offer: PskStart.Resumption,
+    ticket: SessionTicket.View,
+    age_ms: u32,
+    early_data_offer: client_hello.EarlyDataOffer,
 ) StartError![]const u8 {
-    const ticket = offer.ticket;
     if (!ticket.matchesServerName(self.sniName())) return error.TicketServerNameMismatch;
     const early_data: client_hello.EarlyDataOffer = if (ticket.max_early_data_size == null)
         .none
     else
-        offer.early_data;
+        early_data_offer;
     self.core.psk_suite = ticket.cipher_suite;
-    self.core.psk_alpn = ticket.alpn_protocol.constSlice();
+    self.core.psk_alpn = ticket.alpn_protocol;
     // RFC 8446 §4.2.11.1: obfuscated_ticket_age = (age_ms + ticket_age_add) mod 2^32.
-    const obfuscated_age = offer.age_ms +% ticket.ticket_age_add;
-    const params = .{
-        self.random,
-        self.core.keypairs.?,
-        self.sniName(),
-        self.core.alpn,
-        ticket.psk.constSlice(),
-        ticket.identity.constSlice(),
-        obfuscated_age,
-    };
+    const obfuscated_age = age_ms +% ticket.ticket_age_add;
     const msg = if (early_data == .offer)
         try self.core.startEncodedWithPskEarlyData(
             out[frame.header_len..],
-            params[0],
-            params[1],
-            params[2],
-            params[3],
-            params[4],
-            params[5],
-            params[6],
+            self.random,
+            self.core.keypairs.?,
+            self.sniName(),
+            self.core.alpn,
+            ticket.psk,
+            ticket.identity,
+            obfuscated_age,
         )
     else
         try self.core.startEncodedWithPsk(
             out[frame.header_len..],
-            params[0],
-            params[1],
-            params[2],
-            params[3],
-            params[4],
-            params[5],
-            params[6],
+            self.random,
+            self.core.keypairs.?,
+            self.sniName(),
+            self.core.alpn,
+            ticket.psk,
+            ticket.identity,
+            obfuscated_age,
         );
     if (early_data == .offer) {
-        try self.core.offerEarlyData(ticket.psk.constSlice());
+        try self.core.offerEarlyData(ticket.psk);
         const secret = self.core.earlySecret().?;
         self.early_tx = try makeTxRecordLayerLimited(
             ticket.cipher_suite,
@@ -2023,7 +2045,7 @@ test "processServerHello: accepts secp256r1 key_share" {
 
     var sh_buf: [192]u8 = undefined;
     // The client offered P-256, so the ServerHello answers with it.
-    var server_ks: server_hello.KeyShare = .{ .secp256r1 = server_p256.public_key };
+    const server_ks: server_hello.KeyShare = .{ .secp256r1 = &server_p256.public_key.data };
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
         @splat(0xab),
@@ -2059,7 +2081,7 @@ test "processServerHello: rejects invalid secp256r1 point" {
     hs.injectClientHello(ch);
 
     var sh_buf: [192]u8 = undefined;
-    const bad_ks: server_hello.KeyShare = .{ .secp256r1 = bad_p256 };
+    const bad_ks: server_hello.KeyShare = .{ .secp256r1 = &bad_p256.data };
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
         @splat(0xab),
@@ -2084,10 +2106,11 @@ test "processServerHello: rejects unoffered secp256r1 key_share" {
     // A group the client did not offer: X25519 in an approved-only build,
     // P-256 in the default one.
     const offers_x25519 = comptime root.capabilities.supportsGroup(.client, .x25519);
-    var server_ks: server_hello.KeyShare = if (offers_x25519)
-        .{ .secp256r1 = server_p256.public_key }
+    const dummy_x25519: x25519.PublicKey = .init(@splat(0x11));
+    const server_ks: server_hello.KeyShare = if (offers_x25519)
+        .{ .secp256r1 = &server_p256.public_key.data }
     else
-        .{ .x25519 = x25519.PublicKey.init(@splat(0x11)) };
+        .{ .x25519 = &dummy_x25519.data };
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
         @splat(0xab),
@@ -2119,10 +2142,9 @@ test "processServerHello: rejects mismatched session id echo" {
 test "processServerHello: rejects a missing key_share after TLS 1.3 selection" {
     const message = "\x02\x00\x00\x2e\x03\x03" ++ @as([32]u8, @splat(0xab)) ++
         "\x00\x13\x01\x00\x00\x06\x00\x2b\x00\x02\x03\x04";
-    var parsed: server_hello.ServerHello = undefined;
     try testing.expectError(
         error.MissingExtension,
-        server_hello.parseWithSessionIdEcho(message, &.{}, &parsed),
+        server_hello.parseWithSessionIdEcho(message, &.{}),
     );
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
@@ -3952,12 +3974,13 @@ fn advanceZeroRttClientToEe(
 ) !void {
     // The ServerHello repeats the group the client's first flight carried.
     const offers_x25519 = comptime root.capabilities.supportsGroup(.client, .x25519);
-    var key_share: server_hello.KeyShare = if (offers_x25519)
-        .{ .x25519 = server_keypair.public_key }
+    var p256_key: p256.KeyPair = undefined;
+    const key_share: server_hello.KeyShare = if (offers_x25519)
+        .{ .x25519 = &server_keypair.public_key.data }
     else blk: {
         const seed: [32]u8 = @splat(0x5b);
-        const p256_key = try p256.KeyPair.generateDeterministic(.init(seed));
-        break :blk .{ .secp256r1 = p256_key.public_key };
+        p256_key = try p256.KeyPair.generateDeterministic(.init(seed));
+        break :blk .{ .secp256r1 = &p256_key.public_key.data };
     };
     var sh_buf: [256]u8 = undefined;
     const sh = switch (selection) {
@@ -4073,12 +4096,13 @@ test "processServerHello rejects selected PSK with incompatible cipher suite has
 
     // The ServerHello repeats the group the client's first flight carried.
     const offers_x25519 = comptime root.capabilities.supportsGroup(.client, .x25519);
-    var key_share: server_hello.KeyShare = if (offers_x25519)
-        .{ .x25519 = server_keypair.public_key }
+    var p256_key: p256.KeyPair = undefined;
+    const key_share: server_hello.KeyShare = if (offers_x25519)
+        .{ .x25519 = &server_keypair.public_key.data }
     else blk: {
         const seed: [32]u8 = @splat(0x5b);
-        const p256_key = try p256.KeyPair.generateDeterministic(.init(seed));
-        break :blk .{ .secp256r1 = p256_key.public_key };
+        p256_key = try p256.KeyPair.generateDeterministic(.init(seed));
+        break :blk .{ .secp256r1 = &p256_key.public_key.data };
     };
     var server_hello_buf: [256]u8 = undefined;
     const sh = try server_hello.encodeWithKeyShareAndPsk(
@@ -4105,7 +4129,7 @@ test "handleRecord: PSK-offering client rejects bare Finished unless server sele
     // Common setup: client offers a PSK, server has its own ephemeral keypair.
     const client_kp: x25519.KeyPair = .generate();
     const server_kp: x25519.KeyPair = .generate();
-    var server_ks: server_hello.KeyShare = serverShareForTest(server_kp);
+    const server_ks: server_hello.KeyShare = serverShareForTest(&server_kp);
 
     var ticket: SessionTicket = .init(0x262a6494, 0, .aes_128_gcm_sha256, null);
     ticket.identity.appendSliceAssumeCapacity(&identity_bytes);
@@ -4931,8 +4955,8 @@ test "processHelloRetryRequest: secp256r1 selected produces ClientHello2" {
     try testing.expectEqual(NamedGroup.secp256r1, hs.core.retryGroup().?);
 
     const parsed = try client_hello.parse(ch2_record[frame.header_len..], .{});
-    try testing.expectEqual(@as(?x25519.PublicKey, null), parsed.public_key);
-    try testing.expectEqualSlices(u8, &client_p256.public_key.data, &parsed.public_key_p256.?.data);
+    try testing.expect(parsed.public_key == null);
+    try testing.expectEqualSlices(u8, &client_p256.public_key.data, parsed.public_key_p256.?);
 }
 
 // RFC 8446 §4.4.1 — the transcript after HRR is:
@@ -5154,10 +5178,11 @@ test "processServerHello: post-HRR accepts matching ServerHello" {
     // A group the client did not offer: X25519 in an approved-only build,
     // P-256 in the default one.
     const offers_x25519 = comptime root.capabilities.supportsGroup(.client, .x25519);
-    var server_ks: server_hello.KeyShare = if (offers_x25519)
-        .{ .secp256r1 = server_p256.public_key }
+    const dummy_x25519: x25519.PublicKey = .init(@splat(0x11));
+    const server_ks: server_hello.KeyShare = if (offers_x25519)
+        .{ .secp256r1 = &server_p256.public_key.data }
     else
-        .{ .x25519 = x25519.PublicKey.init(@splat(0x11)) };
+        .{ .x25519 = &dummy_x25519.data };
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
         @splat(0xab),
@@ -5368,10 +5393,12 @@ test "processServerHello: failed key exchange rolls back the transcript union" {
     // A share for the advertised group with an all-zero key, which fails the
     // key-exchange step rather than the group check.
     const offers_x25519 = comptime root.capabilities.supportsGroup(.client, .x25519);
-    var zero_share: server_hello.KeyShare = if (offers_x25519)
-        .{ .x25519 = .zero }
+    const zero_x25519: x25519.PublicKey = .zero;
+    const zero_p256: p256.PublicKey = .init(@splat(0));
+    const zero_share: server_hello.KeyShare = if (offers_x25519)
+        .{ .x25519 = &zero_x25519.data }
     else
-        .{ .secp256r1 = p256.PublicKey.init(@splat(0)) };
+        .{ .secp256r1 = &zero_p256.data };
     const bad_sh = try server_hello.encodeWithKeyShare(
         &bad_buf,
         @splat(0xab),
@@ -5385,7 +5412,7 @@ test "processServerHello: failed key exchange rolls back the transcript union" {
 
     var good_buf: [256]u8 = undefined;
     const server_keypair: x25519.KeyPair = .generate();
-    var good_share: server_hello.KeyShare = serverShareForTest(server_keypair);
+    const good_share: server_hello.KeyShare = serverShareForTest(&server_keypair);
     const good_sh = try server_hello.encodeWithKeyShare(
         &good_buf,
         @splat(0xab),
@@ -5441,8 +5468,8 @@ test "processHelloRetryRequest: BufferTooShort rolls back; retry succeeds" {
     try testing.expectEqual(.wait_sh, hs.state());
     try testing.expectEqual(NamedGroup.secp256r1, hs.core.retryGroup().?);
     const parsed = try client_hello.parse(ch2_record[frame.header_len..], .{});
-    try testing.expectEqual(@as(?x25519.PublicKey, null), parsed.public_key);
-    try testing.expectEqualSlices(u8, &client_p256.public_key.data, &parsed.public_key_p256.?.data);
+    try testing.expect(parsed.public_key == null);
+    try testing.expectEqualSlices(u8, &client_p256.public_key.data, parsed.public_key_p256.?);
 }
 
 // RFC 8446 §4.2.10 — #162: when the server accepts early_data, the negotiated

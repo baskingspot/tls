@@ -68,13 +68,13 @@ pub fn main(init: std.process.Init) !void {
         .x25519 => |pk| pk,
         else => return error.UnexpectedKeyShare,
     };
-    try stdout.print("server_public_key: {x}\n", .{server_public_key.data});
+    try stdout.print("server_public_key: {x}\n", .{server_public_key.*});
 
     // ── DHE shared secret ──────────────────────
 
     var dhe: [tls.x25519.secret_length]u8 = undefined;
     defer std.crypto.secureZero(u8, &dhe);
-    try tls.x25519.sharedSecret(kp.secret_key, server_public_key, &dhe);
+    try tls.x25519.sharedSecret(kp.secret_key, .init(server_public_key.*), &dhe);
     try stdout.print("shared_secret:     {x}\n", .{dhe});
 
     // ── Key schedule ────────────────────────

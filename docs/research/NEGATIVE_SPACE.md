@@ -128,6 +128,7 @@ The authoritative readiness state remains `PRODUCTION_READINESS.md`.
 | `server_hello.parse` / HRR parse | `server_hello.zig`: parse fuzz targets | covered |
 | `client_hello.parse` | `client_hello.zig`: parse fuzz target | covered |
 | `NewSessionTicket.parse` | `NewSessionTicket.zig`: parse fuzz target | covered |
+| `SessionTicket.decodeView` | `src/test/handshake_client_scenarios.zig`: `fuzz: SessionTicket compact decode handles arbitrary input` round-trips accepted input through `decodeView` and `decode` | covered |
 | `RecordLayer.decrypt` | `RecordLayer.zig`: `fuzz: decrypt handles arbitrary input` | covered |
 | client `HandshakeReader` and decrypted flight processing | `ClientHandshake.zig`: fuzz targets | covered |
 | server `handleRecord` pre-auth and post-auth | `ServerHandshake.zig`: fuzz targets | covered |

@@ -1569,6 +1569,10 @@ pub const ParseOptions = struct {
     received: ?*extension_type.ExtensionSink = null,
 };
 
+/// A parsed ClientHello message. RFC 8446 §4.1.2.
+///
+/// Every slice and key-share pointer borrows the caller-supplied `msg` slice;
+/// the parsed value is only valid for the lifetime of that buffer.
 pub const Parsed = struct {
     cipher_suites: []const u8,
     legacy_session_id: []const u8,
@@ -1579,9 +1583,12 @@ pub const Parsed = struct {
     server_name: ?[]const u8,
     alpn_protocols: []const u8,
     groups: SupportedGroups,
-    public_key: ?x25519.PublicKey,
-    public_key_p256: ?p256.PublicKey,
-    public_key_p384: ?p384.PublicKey,
+    /// Borrowed X25519 client share (32 bytes) in the ClientHello buffer.
+    public_key: ?*const [x25519.public_length]u8,
+    /// Borrowed SEC1 uncompressed P-256 client share (65 bytes).
+    public_key_p256: ?*const [p256.public_length]u8,
+    /// Borrowed SEC1 uncompressed P-384 client share (97 bytes).
+    public_key_p384: ?*const [p384.public_length]u8,
     /// RFC 10024 hybrid key_share values borrowed from the ClientHello.
     hybrid_key_shares: buffer.Array(ParsedKemKeyShare, 3),
     /// draft-ietf-tls-mlkem §4.1 standalone encapsulation keys.
@@ -1667,6 +1674,10 @@ pub const Parsed = struct {
         return null;
     }
 };
+
+comptime {
+    assert(@sizeOf(Parsed) <= 336);
+}
 
 /// Parse a ClientHello handshake message (RFC 8446 §4.1.2).
 ///
@@ -2171,9 +2182,9 @@ fn hasSupportedHandshakeSignatureScheme(schemes: []const u8) bool {
 }
 
 const ParsedKeyShares = struct {
-    x25519: ?x25519.PublicKey = null,
-    p256: ?p256.PublicKey = null,
-    p384: ?p384.PublicKey = null,
+    x25519: ?*const [x25519.public_length]u8 = null,
+    p256: ?*const [p256.public_length]u8 = null,
+    p384: ?*const [p384.public_length]u8 = null,
     hybrid: buffer.Array(ParsedKemKeyShare, 3) = .empty,
     kem: buffer.Array(ParsedKemKeyShare, 2) = .empty,
     entry_count: u8 = 0,
@@ -2202,19 +2213,19 @@ fn parseKeyShare(ext: []const u8) ParseError!ParsedKeyShares {
             .x25519 => {
                 if (shares.x25519 != null) return error.DuplicateKeyShare;
                 if (key.len != x25519.public_length) return error.MalformedKeyShare;
-                shares.x25519 = .init(key[0..x25519.public_length].*);
+                shares.x25519 = key[0..x25519.public_length];
             },
             .secp256r1 => {
                 if (shares.p256 != null) return error.DuplicateKeyShare;
                 if (key.len != p256.public_length) return error.MalformedKeyShare;
                 if (key[0] != 0x04) return error.MalformedKeyShare;
-                shares.p256 = .init(key[0..p256.public_length].*);
+                shares.p256 = key[0..p256.public_length];
             },
             .secp384r1 => {
                 if (shares.p384 != null) return error.DuplicateKeyShare;
                 if (key.len != p384.public_length) return error.MalformedKeyShare;
                 if (key[0] != 0x04) return error.MalformedKeyShare;
-                shares.p384 = .init(key[0..p384.public_length].*);
+                shares.p384 = key[0..p384.public_length];
             },
             // draft-ietf-tls-mlkem §4.1 — the client share is exactly the
             // selected parameter set's encapsulation key.
@@ -2456,10 +2467,10 @@ test "encode: key_share carries the advertised group's public key" {
     const encoded = try encodeForTest(&buf, .zero, key, null, &.{});
     const parsed = try parse(encoded, .{});
     switch (first_flight_group) {
-        .x25519 => try testing.expectEqualSlices(u8, &key.data, &parsed.public_key.?.data),
+        .x25519 => try testing.expectEqualSlices(u8, &key.data, parsed.public_key.?),
         .secp256r1 => {
             const expected = try testP256PublicKey();
-            try testing.expectEqualSlices(u8, &expected.data, &parsed.public_key_p256.?.data);
+            try testing.expectEqualSlices(u8, &expected.data, parsed.public_key_p256.?);
         },
         else => unreachable,
     }
@@ -2483,8 +2494,8 @@ test "encode: includes X25519 and secp256r1 key shares" {
     try testing.expect(parsed.groups.contains(.secp256r1));
     try testing.expectEqual(include_x25519, parsed.groups.contains(.x25519));
     if (comptime include_x25519)
-        try testing.expectEqualSlices(u8, &x_key.data, &parsed.public_key.?.data);
-    try testing.expectEqualSlices(u8, &p_key.data, &parsed.public_key_p256.?.data);
+        try testing.expectEqualSlices(u8, &x_key.data, parsed.public_key.?);
+    try testing.expectEqualSlices(u8, &p_key.data, parsed.public_key_p256.?);
 }
 
 // RFC 8446 §4.2.7, §4.2.8 — client P-384 support advertises secp384r1
@@ -2509,9 +2520,9 @@ test "encode: includes X25519, secp256r1, and secp384r1 key shares" {
     try testing.expect(parsed.groups.contains(.secp384r1));
     try testing.expectEqual(include_x25519, parsed.groups.contains(.x25519));
     if (comptime include_x25519)
-        try testing.expectEqualSlices(u8, &x_key.data, &parsed.public_key.?.data);
-    try testing.expectEqualSlices(u8, &p_key.data, &parsed.public_key_p256.?.data);
-    try testing.expectEqualSlices(u8, &p384_key.data, &parsed.public_key_p384.?.data);
+        try testing.expectEqualSlices(u8, &x_key.data, parsed.public_key.?);
+    try testing.expectEqualSlices(u8, &p_key.data, parsed.public_key_p256.?);
+    try testing.expectEqualSlices(u8, &p384_key.data, parsed.public_key_p384.?);
 }
 
 // RFC 8446 §4.2.8.2 — P-384 key shares use uncompressed SEC1 points (97 bytes).
@@ -2553,7 +2564,7 @@ test "parse: accepts secp384r1 key share" {
     try testing.expectEqualSlices(
         u8,
         &p384_keypair.public_key.data,
-        &parsed.public_key_p384.?.data,
+        parsed.public_key_p384.?,
     );
 }
 
@@ -2590,9 +2601,9 @@ test "encodeRetry: secp384r1 selected, no cookie" {
     const parsed = try parse(encoded.msg, .{});
 
     // key_share must contain only secp384r1.
-    try testing.expectEqual(@as(?x25519.PublicKey, null), parsed.public_key);
-    try testing.expectEqual(@as(?p256.PublicKey, null), parsed.public_key_p256);
-    try testing.expectEqualSlices(u8, &p384_key.data, &parsed.public_key_p384.?.data);
+    try testing.expect(parsed.public_key == null);
+    try testing.expect(parsed.public_key_p256 == null);
+    try testing.expectEqualSlices(u8, &p384_key.data, parsed.public_key_p384.?);
 
     // supported_groups must still advertise all three groups.
     try testing.expectEqual(include_x25519, parsed.groups.contains(.x25519));
@@ -2777,10 +2788,10 @@ test "parse: encoded ClientHello" {
     try testing.expectEqualStrings("example.com", parsed.server_name.?);
     // The share is for the group this build advertises.
     if (comptime include_x25519) {
-        try testing.expectEqualSlices(u8, &key.data, &parsed.public_key.?.data);
+        try testing.expectEqualSlices(u8, &key.data, parsed.public_key.?);
     } else {
         const expected = try testP256PublicKey();
-        try testing.expectEqualSlices(u8, &expected.data, &parsed.public_key_p256.?.data);
+        try testing.expectEqualSlices(u8, &expected.data, parsed.public_key_p256.?);
     }
     const alpn_wire = [_]u8{ 0x02, 'h', '2', 0x08, 'h', 't', 't', 'p', '/', '1', '.', '1' };
     try testing.expectEqualSlices(u8, &alpn_wire, parsed.alpn_protocols);
@@ -2906,11 +2917,11 @@ test "parse: accepts secp256r1 supported group and key share" {
     const parsed = try parse(buf[0..p256_len], .{});
     try testing.expect(!parsed.groups.contains(.x25519));
     try testing.expect(parsed.groups.contains(.secp256r1));
-    try testing.expectEqual(@as(?x25519.PublicKey, null), parsed.public_key);
+    try testing.expect(parsed.public_key == null);
     try testing.expectEqualSlices(
         u8,
         &p256_keypair.public_key.data,
-        &parsed.public_key_p256.?.data,
+        parsed.public_key_p256.?,
     );
 }
 
@@ -3374,7 +3385,7 @@ test "parse: missing X25519 key share leaves public key null" {
     key_share[3] = 0x19;
 
     const parsed = try parse(buf[0..encoded.len], .{});
-    try testing.expectEqual(@as(?x25519.PublicKey, null), parsed.public_key);
+    try testing.expect(parsed.public_key == null);
 }
 
 // RFC 8446 §4.2 — duplicate recognized extensions are rejected.
@@ -3527,16 +3538,16 @@ test "encodeRetry: first-flight group selected, no cookie" {
     // key_share must contain only the selected group's share.
     switch (first_flight_group) {
         .x25519 => {
-            try testing.expectEqualSlices(u8, &x_key.data, &parsed.public_key.?.data);
-            try testing.expectEqual(@as(?p256.PublicKey, null), parsed.public_key_p256);
+            try testing.expectEqualSlices(u8, &x_key.data, parsed.public_key.?);
+            try testing.expect(parsed.public_key_p256 == null);
         },
         .secp256r1 => {
-            try testing.expectEqualSlices(u8, &p_key.data, &parsed.public_key_p256.?.data);
-            try testing.expectEqual(@as(?x25519.PublicKey, null), parsed.public_key);
+            try testing.expectEqualSlices(u8, &p_key.data, parsed.public_key_p256.?);
+            try testing.expect(parsed.public_key == null);
         },
         else => unreachable,
     }
-    try testing.expectEqual(@as(?p384.PublicKey, null), parsed.public_key_p384);
+    try testing.expect(parsed.public_key_p384 == null);
 
     // supported_groups must still advertise all three groups.
     try testing.expectEqual(include_x25519, parsed.groups.contains(.x25519));
@@ -3618,8 +3629,8 @@ test "encodeRetry: secp256r1 selected, no cookie" {
     const parsed = try parse(encoded.msg, .{});
 
     // key_share must contain only secp256r1.
-    try testing.expectEqual(@as(?x25519.PublicKey, null), parsed.public_key);
-    try testing.expectEqualSlices(u8, &p_key.data, &parsed.public_key_p256.?.data);
+    try testing.expect(parsed.public_key == null);
+    try testing.expectEqualSlices(u8, &p_key.data, parsed.public_key_p256.?);
 
     // supported_groups must still advertise all three groups.
     try testing.expectEqual(include_x25519, parsed.groups.contains(.x25519));

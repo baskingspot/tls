@@ -264,8 +264,8 @@ test "ServerConfig.validate checks record_size_limit bounds" {
 
 fn parsedShareBytes(sh: server_hello.ServerHello) []const u8 {
     return switch (sh.key_share) {
-        .x25519 => |*k| &k.data,
-        .secp256r1 => |*k| &k.data,
+        .x25519 => |k| k,
+        .secp256r1 => |k| k,
         else => unreachable,
     };
 }
@@ -1057,7 +1057,7 @@ test "acceptClientHello: X25519 selection derives only the deferred X25519 key" 
     defer hs.deinit();
     try testing.expectEqual(NamedGroup.x25519, hs.core.negotiatedGroup().?);
     try testing.expect(hs.core.keypairs.?.derived.eql(.init(.{ .x25519 = true })));
-    try testing.expectEqualSlices(u8, &test_x25519_public, &sh.key_share.x25519.data);
+    try testing.expectEqualSlices(u8, &test_x25519_public, sh.key_share.x25519);
 }
 
 // RFC 8446 §4.2.8.2 — selecting secp256r1 derives the deferred P-256 key,
@@ -1072,7 +1072,7 @@ test "acceptClientHello: P-256 selection never derives the deferred X25519 key" 
     try testing.expectEqual(NamedGroup.secp256r1, hs.core.negotiatedGroup().?);
     try testing.expect(hs.core.keypairs.?.derived.eql(.init(.{ .p256 = true })));
     try testing.expect(mem.allEqual(u8, &hs.core.keypairs.?.x25519.public_key.data, 0));
-    try testing.expectEqualSlices(u8, &expected.public_key.data, &sh.key_share.secp256r1.data);
+    try testing.expectEqualSlices(u8, &expected.public_key.data, sh.key_share.secp256r1);
     try testing.expectEqual(.wait_client_finished, hs.state());
 }
 
@@ -1085,7 +1085,7 @@ test "acceptClientHello: an invalid deferred P-256 scalar is redrawn" {
     defer hs.deinit();
     try testing.expectEqual(NamedGroup.secp256r1, hs.core.negotiatedGroup().?);
     const check = try p256.KeyPair.fromSecret(hs.core.keypairs.?.p256.secret_key);
-    try testing.expectEqualSlices(u8, &check.public_key.data, &sh.key_share.secp256r1.data);
+    try testing.expectEqualSlices(u8, &check.public_key.data, sh.key_share.secp256r1);
 }
 
 // RFC 8446 §4.2.8.2, §7.1 — client and server derive matching handshake keys
@@ -1131,7 +1131,7 @@ test "acceptClientHello: negotiates secp384r1 key share" {
 
     const hdr = try frame.parseHeader(sh_record);
     const sh = try server_hello.parse(sh_record[frame.header_len..][0..hdr.length()]);
-    try testing.expectEqualSlices(u8, &server_p384.public_key.data, &sh.key_share.secp384r1.data);
+    try testing.expectEqualSlices(u8, &server_p384.public_key.data, sh.key_share.secp384r1);
 
     var client_hs: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -2636,11 +2636,9 @@ test "acceptClientHello: HRR sends at most one compatibility ChangeCipherSpec" {
     try testing.expect(server.needsServerFlight());
     const sh_hdr = try frame.parseHeader(sh_record);
     try testing.expectEqual(.handshake, sh_hdr.content_type);
-    var sh: server_hello.ServerHello = undefined;
     _ = try server_hello.parseWithSessionIdEcho(
         sh_record[frame.header_len..][0..sh_hdr.length()],
         &session_id,
-        &sh,
     );
     // RFC 8446 Appendix D.4 — the server sends at most one compatibility CCS;
     // this path sent it after HRR, so ServerHello carries no second CCS.
@@ -2672,11 +2670,9 @@ test "acceptClientHello: emits compatibility ChangeCipherSpec for non-empty lega
     try testing.expectEqual(.handshake, sh_hdr.content_type);
     const ccs_offset = frame.header_len + @as(usize, sh_hdr.length());
     try testing.expectEqual(ccs_offset + compatibility_ccs_len, written.len);
-    var sh_result: server_hello.ServerHello = undefined;
     _ = try server_hello.parseWithSessionIdEcho(
         written[frame.header_len..][0..sh_hdr.length()],
         &session_id,
-        &sh_result,
     );
 
     const ccs = written[ccs_offset..];
@@ -3720,7 +3716,7 @@ test "max_server_hello_out_len covers the largest ServerHello record" {
     share_data.resize(share_data.buffer.len);
     const key_share: server_hello.KeyShare = .{ .kem = .{
         .group = .secp384r1_mlkem1024,
-        .data = share_data,
+        .data = share_data.constSlice(),
     } };
     const session_id: [32]u8 = @splat(0x3c);
     const random: [32]u8 = @splat(0x11);
@@ -4058,6 +4054,121 @@ test "server-issued NewSessionTicket resumes and can be renewed" {
         renewed_psk.psk.constSlice(),
         renewed_session.psk.constSlice(),
     );
+}
+
+// RFC 8446 §4.6.1, §4.2.11 — a client resumes directly from compact ticket
+// bytes: encode a server-issued SessionTicket, borrow it with `decodeView`,
+// and complete the resumption handshake without inflating the struct.
+test "compact SessionTicket bytes resume a server-issued ticket" {
+    var initial = try connectedTestPair();
+    defer initial.client.deinit();
+    defer initial.server.deinit();
+
+    var prepared = try initial.server.deriveTicketPsk();
+    defer prepared.secureZero();
+    var initial_server_out: [256]u8 = undefined;
+    const ticket_record = try initial.server.sendNewSessionTicket(
+        &prepared,
+        .{
+            .ticket_lifetime = 3600,
+            .ticket_age_add = 0x12345678,
+            .ticket = "compact-ticket",
+        },
+        &initial_server_out,
+    );
+    var initial_client_out: [64]u8 = undefined;
+    const ticket_event = try initial.client.handleRecord(
+        initial_server_out[0..ticket_record.len],
+        &initial_client_out,
+    );
+    const nst = switch (ticket_event) {
+        .new_session_ticket => |ticket| ticket,
+        else => return error.UnexpectedEvent,
+    };
+    var session = try initial.client.deriveSessionTicket(nst);
+    defer session.secureZero();
+    initial.server.completeWrite();
+
+    var encoded_buf: [ClientHandshake.SessionTicket.max_encoded_len]u8 = undefined;
+    const encoded = try session.encode(&encoded_buf);
+    try testing.expect(encoded.len <= 200);
+    const view = try ClientHandshake.SessionTicket.decodeView(encoded);
+
+    var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
+        .keypairs = try .init(.generate()),
+        .host_name = "ztls.server.test",
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer client.deinit();
+    client.core.policy.insecure_no_chain_anchor = true;
+    var client_out: [4096]u8 = undefined;
+    const ch_record = try client.startWithPsk(&client_out, .{ .resumption_view = .{
+        .ticket = view,
+        .age_ms = 0,
+    } });
+    client.completeWrite();
+
+    const Lookup = struct {
+        const Context = struct {
+            identity: []const u8,
+            psk: []const u8,
+            cipher_suite: CipherSuite,
+        };
+        fn lookup(context: *anyopaque, query: *const PskQuery, out: *PskEntry) bool {
+            const ctx: *Context = @ptrCast(@alignCast(context));
+            if (!mem.eql(u8, query.identity, ctx.identity)) return false;
+            out.* = .init(ctx.psk, ctx.cipher_suite);
+            return true;
+        }
+    };
+    var lookup_context: Lookup.Context = .{
+        .identity = view.identity,
+        .psk = view.psk,
+        .cipher_suite = view.cipher_suite,
+    };
+    var server: ServerHandshake = .init(
+        .{
+            .psk_lookup = .{ .context = &lookup_context, .lookup = Lookup.lookup },
+        },
+        .{
+            .keypairs = try .init(.generate()),
+            .random = .zero,
+        },
+    );
+    defer server.deinit();
+    server.supported_suites = &.{view.cipher_suite};
+
+    var server_out: [4096]u8 = undefined;
+    const sh_record = try server.acceptClientHello(ch_record, &server_out);
+    try testing.expect(server.core.selectedPsk() != null);
+    try client.processServerHello(sh_record[frame.header_len..]);
+
+    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    defer signer.deinit();
+    var plaintext: [4096]u8 = undefined;
+    const flight_record = try sendAuthenticatedScenario(
+        &server,
+        &.{serverEcdsaCertDer()},
+        signer.signer(),
+        &plaintext,
+        &server_out,
+    );
+    const handshake_event = try client.handleRecord(
+        server_out[0..flight_record.len],
+        &client_out,
+    );
+    const client_finished = switch (handshake_event) {
+        .write => |record| record,
+        else => return error.UnexpectedEvent,
+    };
+    client.completeWrite();
+    try server.processClientFinished(client_out[0..client_finished.len]);
+    try testing.expect(client.isConnected());
+    try testing.expect(server.isConnected());
+    try testing.expect(server.isResumed());
+    try testing.expect(client.isResumed());
 }
 
 // RFC 8446 §4.6.1 — ticket nonces and derived PSKs are unique per connection,

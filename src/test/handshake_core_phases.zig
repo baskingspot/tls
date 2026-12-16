@@ -69,8 +69,8 @@ fn startClient(slots: []level.Output, ch_out: []u8, ch_len: *u32) !Client {
 
 fn serverShareForTest(keypairs: *const KeyPairs) server_hello.KeyShare {
     if (comptime capabilities.supportsGroup(.client, .x25519))
-        return .{ .x25519 = keypairs.x25519.public_key };
-    return .{ .secp256r1 = keypairs.p256.public_key };
+        return .{ .x25519 = &keypairs.x25519.public_key.data };
+    return .{ .secp256r1 = &keypairs.p256.public_key.data };
 }
 
 fn clientAfterMessages(slots: []level.Output, wanted: u8) !Client {

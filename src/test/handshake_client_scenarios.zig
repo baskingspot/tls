@@ -43,6 +43,317 @@ test "SessionTicket.secureZero erases identity, PSK, and metadata" {
     try testing.expect(mem.allEqual(u8, mem.asBytes(&ticket), 0));
 }
 
+const sample_ticket_identity_len = 92;
+
+/// RFC 8446 §4.6.1 — representative ticket material: a 92-byte sealed
+/// identity (the fixed `tls.ticket` size), a SHA-256 resumption PSK, ALPN,
+/// and a server name.
+fn sampleTicket(psk_fill: u8) SessionTicket {
+    var ticket: SessionTicket = .init(0x12345678, 3600, .aes_128_gcm_sha256, 0x4000);
+    const identity: [sample_ticket_identity_len]u8 = @splat(0xa5);
+    const psk: [32]u8 = @splat(psk_fill);
+    ticket.identity.appendSliceAssumeCapacity(&identity);
+    ticket.psk.appendSliceAssumeCapacity(&psk);
+    ticket.alpn_protocol.appendSliceAssumeCapacity("h2");
+    ticket.server_name.appendSliceAssumeCapacity("example.com");
+    return ticket;
+}
+
+// RFC 8446 §4.6.1 — the compact encoding packs only active bytes, is
+// decodable zero-copy, and round-trips through `decode` and `toTicket`.
+test "SessionTicket: compact encode/decode/decodeView round-trip" {
+    var ticket = sampleTicket(0x42);
+    defer ticket.secureZero();
+    try testing.expectEqual(@as(usize, 1096), @sizeOf(SessionTicket));
+    // 1 version + 2 suite + 4 age_add + 4 lifetime + 1 flag + 4 early_data
+    // + 2+92 identity + 2+32 psk + 2+2 alpn + 2+11 server_name.
+    const expected_len: usize = 161;
+    try testing.expectEqual(expected_len, ticket.encodedLen());
+    try testing.expect(ticket.encodedLen() <= 200);
+    var buf: [SessionTicket.max_encoded_len]u8 = undefined;
+    const encoded = try ticket.encode(&buf);
+    try testing.expectEqual(expected_len, encoded.len);
+
+    const view = try SessionTicket.decodeView(encoded);
+    try testing.expectEqual(ticket.ticket_age_add, view.ticket_age_add);
+    try testing.expectEqual(ticket.ticket_lifetime, view.ticket_lifetime);
+    try testing.expectEqual(ticket.max_early_data_size, view.max_early_data_size);
+    try testing.expectEqual(ticket.cipher_suite, view.cipher_suite);
+    try testing.expectEqualSlices(u8, ticket.identity.constSlice(), view.identity);
+    try testing.expectEqualSlices(u8, ticket.psk.constSlice(), view.psk);
+    try testing.expectEqualSlices(u8, ticket.alpn_protocol.constSlice(), view.alpn_protocol);
+    try testing.expectEqualSlices(u8, ticket.server_name.constSlice(), view.server_name);
+    // The view borrows the encoded buffer rather than copying it.
+    try testing.expectEqual(@intFromPtr(encoded.ptr) + 18, @intFromPtr(view.identity.ptr));
+    try testing.expectEqual(@intFromPtr(encoded.ptr) + 150, @intFromPtr(view.server_name.ptr));
+
+    var view_buf: [SessionTicket.max_encoded_len]u8 = undefined;
+    try testing.expectEqualSlices(u8, encoded, try view.encode(&view_buf));
+
+    var decoded = try SessionTicket.decode(encoded);
+    defer decoded.secureZero();
+    var decoded_buf: [SessionTicket.max_encoded_len]u8 = undefined;
+    try testing.expectEqualSlices(u8, encoded, try decoded.encode(&decoded_buf));
+
+    var copy = try view.toTicket();
+    defer copy.secureZero();
+    var copy_buf: [SessionTicket.max_encoded_len]u8 = undefined;
+    try testing.expectEqualSlices(u8, encoded, try copy.encode(&copy_buf));
+
+    const own_view = ticket.view();
+    try testing.expectEqualSlices(u8, view.identity, own_view.identity);
+    try testing.expectEqualSlices(u8, view.server_name, own_view.server_name);
+}
+
+// RFC 8446 §4.6.1 — the capacity-sized ticket fits `max_encoded_len`, and
+// omitting early_data saves its 4-byte value.
+test "SessionTicket: compact encoding covers capacity and absent early_data" {
+    var ticket: SessionTicket = .init(7, 3600, .aes_256_gcm_sha384, 0xffff_ffff);
+    defer ticket.secureZero();
+    const identity: [SessionTicket.max_identity_len]u8 = @splat(0x11);
+    const psk: [48]u8 = @splat(0x22);
+    const alpn: [SessionTicket.max_alpn_len]u8 = @splat('a');
+    const server: [SessionTicket.max_server_name_len]u8 = @splat('b');
+    ticket.identity.appendSliceAssumeCapacity(&identity);
+    ticket.psk.appendSliceAssumeCapacity(&psk);
+    ticket.alpn_protocol.appendSliceAssumeCapacity(&alpn);
+    ticket.server_name.appendSliceAssumeCapacity(&server);
+    try testing.expectEqual(SessionTicket.max_encoded_len, ticket.encodedLen());
+
+    var buf: [SessionTicket.max_encoded_len]u8 = undefined;
+    const encoded = try ticket.encode(&buf);
+    try testing.expectEqual(SessionTicket.max_encoded_len, encoded.len);
+    const decoded = try SessionTicket.decode(encoded);
+    try testing.expectEqual(ticket.cipher_suite, decoded.cipher_suite);
+    try testing.expectEqualSlices(u8, &identity, decoded.identity.constSlice());
+    try testing.expectEqualSlices(u8, &psk, decoded.psk.constSlice());
+    try testing.expectEqualSlices(u8, &alpn, decoded.alpn_protocol.constSlice());
+    try testing.expectEqualSlices(u8, &server, decoded.server_name.constSlice());
+
+    ticket.max_early_data_size = 0;
+    const zero_early = try ticket.encode(&buf);
+    try testing.expectEqual(SessionTicket.max_encoded_len, zero_early.len);
+    const zero_view = try SessionTicket.decodeView(zero_early);
+    try testing.expectEqual(@as(?u32, 0), zero_view.max_early_data_size);
+    var zero_decoded = try SessionTicket.decode(zero_early);
+    defer zero_decoded.secureZero();
+    try testing.expectEqual(@as(?u32, 0), zero_decoded.max_early_data_size);
+
+    var short_buf: [SessionTicket.max_encoded_len]u8 = @splat(0xcc);
+    try testing.expectError(
+        error.BufferTooShort,
+        ticket.encode(short_buf[0 .. ticket.encodedLen() - 1]),
+    );
+    for (short_buf) |byte| try testing.expectEqual(@as(u8, 0xcc), byte);
+
+    ticket.max_early_data_size = null;
+    const without_early = try ticket.encode(&buf);
+    try testing.expectEqual(SessionTicket.max_encoded_len - 4, without_early.len);
+    const view = try SessionTicket.decodeView(without_early);
+    try testing.expectEqual(@as(?u32, null), view.max_early_data_size);
+
+    try testing.expectError(
+        error.BufferTooShort,
+        view.encode(short_buf[0 .. view.encodedLen() - 1]),
+    );
+    for (short_buf) |byte| try testing.expectEqual(@as(u8, 0xcc), byte);
+}
+
+// RFC 8446 §4.6.1 — the view and the struct share expiry and server-name
+// binding semantics.
+test "SessionTicket.View: expiry and server-name matching" {
+    var ticket = sampleTicket(0x42);
+    defer ticket.secureZero();
+    var buf: [SessionTicket.max_encoded_len]u8 = undefined;
+    const encoded = try ticket.encode(&buf);
+    const view = try SessionTicket.decodeView(encoded);
+    try testing.expect(!view.isExpired(3_599_999));
+    try testing.expect(view.isExpired(3_600_000));
+    try testing.expect(view.matchesServerName("EXAMPLE.com"));
+    try testing.expect(!view.matchesServerName("other.example"));
+    try testing.expect(!view.matchesServerName(null));
+
+    const empty_name_view: SessionTicket.View = .{
+        .identity = view.identity,
+        .psk = view.psk,
+        .ticket_age_add = view.ticket_age_add,
+        .ticket_lifetime = 0,
+        .max_early_data_size = view.max_early_data_size,
+        .cipher_suite = view.cipher_suite,
+        .alpn_protocol = view.alpn_protocol,
+        .server_name = "",
+    };
+    try testing.expect(empty_name_view.isExpired(0));
+    try testing.expect(empty_name_view.matchesServerName(null));
+    try testing.expect(empty_name_view.matchesServerName(""));
+}
+
+fn expectTicketPatchRejected(
+    encoded: []const u8,
+    offset: usize,
+    patch: []const u8,
+    expected: SessionTicket.DecodeError,
+) !void {
+    var work: [SessionTicket.max_encoded_len]u8 = undefined;
+    @memcpy(work[0..encoded.len], encoded);
+    @memcpy(work[offset..][0..patch.len], patch);
+    const bytes = work[0..encoded.len];
+    try testing.expectError(expected, SessionTicket.decodeView(bytes));
+    try testing.expectError(expected, SessionTicket.decode(bytes));
+}
+
+// RFC 8446 §4.6.1 — every truncated prefix, trailing byte, and invalid field
+// is rejected by both decoders before any copy.
+test "SessionTicket.decode rejects malformed compact encodings" {
+    var ticket = sampleTicket(0x42);
+    defer ticket.secureZero();
+    var buf: [SessionTicket.max_encoded_len]u8 = undefined;
+    const encoded = try ticket.encode(&buf);
+    try testing.expectEqual(@as(usize, 161), encoded.len);
+
+    for (0..encoded.len) |cut| {
+        try testing.expectError(
+            error.UnexpectedEof,
+            SessionTicket.decodeView(encoded[0..cut]),
+        );
+    }
+
+    var with_trailing: [162]u8 = undefined;
+    @memcpy(with_trailing[0..encoded.len], encoded);
+    with_trailing[encoded.len] = 0;
+    try testing.expectError(error.TrailingBytes, SessionTicket.decodeView(&with_trailing));
+    try testing.expectError(error.TrailingBytes, SessionTicket.decode(&with_trailing));
+
+    // Offsets for the 161-byte sample layout.
+    try expectTicketPatchRejected(encoded, 0, &.{0x02}, error.UnsupportedVersion);
+    try expectTicketPatchRejected(encoded, 1, &.{ 0x13, 0x04 }, error.InvalidCipherSuite);
+    try expectTicketPatchRejected(encoded, 11, &.{0x02}, error.InvalidEarlyDataFlag);
+    try expectTicketPatchRejected(encoded, 16, &.{ 0x00, 0x00 }, error.EmptyIdentity);
+    try expectTicketPatchRejected(encoded, 16, &.{ 0x02, 0x01 }, error.IdentityTooLong);
+    // Identity length within capacity but past the remaining bytes.
+    try expectTicketPatchRejected(encoded, 16, &.{ 0x00, 200 }, error.UnexpectedEof);
+    try expectTicketPatchRejected(encoded, 110, &.{ 0x00, 0x1f }, error.InvalidPskLength);
+    try expectTicketPatchRejected(encoded, 110, &.{ 0x00, 0x21 }, error.InvalidPskLength);
+    try expectTicketPatchRejected(encoded, 110, &.{ 0x00, 0x30 }, error.InvalidPskLength);
+    // SHA-384 suite requires a 48-byte PSK; the sample carries 32.
+    try expectTicketPatchRejected(encoded, 1, &.{ 0x13, 0x02 }, error.InvalidPskLength);
+    try expectTicketPatchRejected(encoded, 144, &.{ 0x01, 0x00 }, error.AlpnTooLong);
+    try expectTicketPatchRejected(encoded, 148, &.{ 0x01, 0x00 }, error.ServerNameTooLong);
+    // Max-width u16 lengths must be rejected before any narrow arithmetic.
+    try expectTicketPatchRejected(encoded, 16, &.{ 0xff, 0xff }, error.IdentityTooLong);
+    try expectTicketPatchRejected(encoded, 110, &.{ 0xff, 0xff }, error.InvalidPskLength);
+    try expectTicketPatchRejected(encoded, 144, &.{ 0xff, 0xff }, error.AlpnTooLong);
+    try expectTicketPatchRejected(encoded, 148, &.{ 0xff, 0xff }, error.ServerNameTooLong);
+
+    // A caller-built view is validated before copying into the struct.
+    const base_view = try SessionTicket.decodeView(encoded);
+    var bad_view = base_view;
+    bad_view.identity = &.{};
+    try testing.expectError(error.EmptyIdentity, bad_view.toTicket());
+    const oversized_identity: [SessionTicket.max_identity_len + 1]u8 = @splat(0x11);
+    bad_view = base_view;
+    bad_view.identity = &oversized_identity;
+    try testing.expectError(error.IdentityTooLong, bad_view.toTicket());
+    bad_view = base_view;
+    bad_view.psk = base_view.psk[0..31];
+    try testing.expectError(error.InvalidPskLength, bad_view.toTicket());
+    const oversized: [SessionTicket.max_alpn_len + 1]u8 = @splat('a');
+    bad_view = base_view;
+    bad_view.alpn_protocol = &oversized;
+    try testing.expectError(error.AlpnTooLong, bad_view.toTicket());
+    const oversized_name: [SessionTicket.max_server_name_len + 1]u8 = @splat('a');
+    bad_view = base_view;
+    bad_view.server_name = &oversized_name;
+    try testing.expectError(error.ServerNameTooLong, bad_view.toTicket());
+}
+
+fn fuzzSessionTicketDecode(_: void, input: []const u8) anyerror!void {
+    const view = SessionTicket.decodeView(input) catch return;
+    var view_buf: [SessionTicket.max_encoded_len]u8 = undefined;
+    const reencoded = try view.encode(&view_buf);
+    try testing.expectEqualSlices(u8, input, reencoded);
+    var ticket = try SessionTicket.decode(input);
+    defer ticket.secureZero();
+    var ticket_buf: [SessionTicket.max_encoded_len]u8 = undefined;
+    const reencoded_ticket = try ticket.encode(&ticket_buf);
+    try testing.expectEqualSlices(u8, input, reencoded_ticket);
+}
+
+test "fuzz: SessionTicket compact decode handles arbitrary input" {
+    var ticket = sampleTicket(0x42);
+    defer ticket.secureZero();
+    var buf: [SessionTicket.max_encoded_len]u8 = undefined;
+    const encoded = try ticket.encode(&buf);
+    try fuzz_compat.fuzzBytes(fuzzSessionTicketDecode, {}, .{ .corpus = &.{encoded} });
+}
+
+// RFC 8446 §4.2.11 — resuming from a compact-encoded ticket through
+// `resumption_view` produces the same ClientHello bytes as the fixed-capacity
+// ticket path, including early_data and the obfuscated ticket age.
+test "startWithPsk: resumption_view resumes from compact ticket bytes" {
+    var ticket = sampleTicket(0x42);
+    defer ticket.secureZero();
+    var encoded_buf: [SessionTicket.max_encoded_len]u8 = undefined;
+    const encoded = try ticket.encode(&encoded_buf);
+    try testing.expect(encoded.len <= 200);
+    const view = try SessionTicket.decodeView(encoded);
+
+    const keypairs: KeyPairs = .initWithP256(
+        try x25519.KeyPair.generateDeterministic(.init(@splat(0x31))),
+        try p256.KeyPair.generateDeterministic(.init(@splat(0x32))),
+    );
+    var full: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
+        .keypairs = keypairs,
+        .host_name = "example.com",
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .empty,
+    });
+    defer full.deinit();
+    var compact: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
+        .keypairs = keypairs,
+        .host_name = "example.com",
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .empty,
+    });
+    defer compact.deinit();
+    var full_out: [4096]u8 = undefined;
+    var compact_out: [4096]u8 = undefined;
+    const full_record = try full.startWithPsk(&full_out, .{ .resumption = .{
+        .ticket = &ticket,
+        .age_ms = 1234,
+        .early_data = .offer,
+    } });
+    const compact_record = try compact.startWithPsk(&compact_out, .{
+        .resumption_view = .{
+            .ticket = view,
+            .age_ms = 1234,
+            .early_data = .offer,
+        },
+    });
+    try testing.expectEqualSlices(u8, full_record, compact_record);
+    const parsed = try client_hello.parse(compact_record[frame.header_len..], .{});
+    try testing.expect(parsed.offered_early_data);
+
+    var other: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
+        .keypairs = keypairs,
+        .host_name = "other.example",
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .empty,
+    });
+    defer other.deinit();
+    var other_out: [4096]u8 = undefined;
+    try testing.expectError(error.TicketServerNameMismatch, other.startWithPsk(
+        &other_out,
+        .{ .resumption_view = .{ .ticket = view, .age_ms = 0 } },
+    ));
+}
+
 test "HybridPolicy.validate rejects an initial share outside its group list" {
     const policy: HybridPolicy = .{
         .supported_groups = &.{.x25519_mlkem768},
@@ -919,9 +1230,9 @@ fn startClientToCertificateFlight(
         .client,
         .x25519,
     ))
-        .{ .x25519 = peer_keypairs.x25519.public_key }
+        .{ .x25519 = &peer_keypairs.x25519.public_key.data }
     else
-        .{ .secp256r1 = peer_keypairs.p256.public_key };
+        .{ .secp256r1 = &peer_keypairs.p256.public_key.data };
     const server_hello_msg = try server_hello.encodeWithKeyShare(
         &sh_buf,
         @splat(0x33),
@@ -1090,9 +1401,9 @@ test "handleRecord: ServerHello legacy_version 0x0301 still completes the handsh
         .client,
         .x25519,
     ))
-        .{ .x25519 = peer_keypairs.x25519.public_key }
+        .{ .x25519 = &peer_keypairs.x25519.public_key.data }
     else
-        .{ .secp256r1 = peer_keypairs.p256.public_key };
+        .{ .secp256r1 = &peer_keypairs.p256.public_key.data };
     const server_hello_msg = try server_hello.encodeWithKeyShare(
         &hello_buf,
         @splat(0x7d),

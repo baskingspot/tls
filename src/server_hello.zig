@@ -3,11 +3,9 @@
 //! RFC 8446 §4.1.3
 
 const std = @import("std");
+const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
-
-const stdx = @import("stdx");
-const buffer = stdx.buffer;
 
 const CompressionMethod = @import("compression_method.zig").CompressionMethod;
 const ec_kex = @import("ec_kex.zig");
@@ -25,10 +23,16 @@ const x25519 = @import("x25519.zig");
 
 const ext_header_len = 2 + 2;
 
+/// A parsed ServerHello message. RFC 8446 §4.1.3.
+///
+/// `key_share` borrows the key-exchange bytes from the caller-supplied `msg`
+/// slice; it is only valid for the lifetime of that buffer (matching
+/// `HelloRetryRequest.cookie` and `client_hello.Parsed`).
 pub const ServerHello = struct {
     /// The negotiated cipher suite. Determines which HKDF hash to use.
     cipher_suite: CipherSuite,
-    /// Server's ephemeral public key from the key_share extension.
+    /// Server's ephemeral public key from the key_share extension, borrowed
+    /// from the parsed message buffer.
     key_share: KeyShare,
     /// PSK identity index selected by the server (RFC 8446 §4.2.11), or null
     /// when the server did not resume with a PSK.
@@ -273,14 +277,22 @@ pub const encoded_len = 4 + 2 + 32 + 1 + 2 + 1 + 2 + (4 + 2 + 2 + 32) + (4 + 2);
 /// draft-ietf-tls-mlkem §4).
 pub const max_kem_share_len = 1665;
 
+/// The server's ephemeral key share, borrowed from the parsed ServerHello
+/// message buffer. None of the variants copy key material: classical shares
+/// point at their fixed-size SEC1 / X25519 encoding and KEM shares slice the
+/// variable-length ciphertext.
 pub const KeyShare = union(enum) {
-    x25519: x25519.PublicKey,
-    secp256r1: p256.PublicKey,
-    secp384r1: p384.PublicKey,
-    /// RFC 10024 hybrid or draft-ietf-tls-mlkem standalone server share.
+    /// X25519 public key, borrowed from the message. RFC 8446 §4.2.8.2.
+    x25519: *const [x25519.public_length]u8,
+    /// SEC1 uncompressed P-256 point, borrowed from the message.
+    secp256r1: *const [p256.public_length]u8,
+    /// SEC1 uncompressed P-384 point, borrowed from the message.
+    secp384r1: *const [p384.public_length]u8,
+    /// RFC 10024 hybrid or draft-ietf-tls-mlkem standalone server share,
+    /// borrowed from the message.
     kem: struct {
         group: NamedGroup,
-        data: buffer.Array(u8, max_kem_share_len),
+        data: []const u8,
     },
 
     pub fn group(self: *const KeyShare) NamedGroup {
@@ -288,17 +300,22 @@ pub const KeyShare = union(enum) {
             .x25519 => .x25519,
             .secp256r1 => .secp256r1,
             .secp384r1 => .secp384r1,
-            .kem => |*k| k.group,
+            .kem => |k| k.group,
         };
     }
 
     fn bytes(self: *const KeyShare) []const u8 {
         return switch (self.*) {
-            inline .x25519, .secp256r1, .secp384r1 => |*key| &key.data,
-            .kem => |*k| k.data.constSlice(),
+            inline .x25519, .secp256r1, .secp384r1 => |key| key,
+            .kem => |k| k.data,
         };
     }
 };
+
+comptime {
+    assert(@sizeOf(KeyShare) <= 32);
+    assert(@sizeOf(ServerHello) <= 40);
+}
 
 pub const EncodeError = error{BufferTooShort};
 
@@ -346,7 +363,7 @@ pub fn encode(
     cipher_suite: CipherSuite,
     public_key: x25519.PublicKey,
 ) EncodeError![]const u8 {
-    const ks: KeyShare = .{ .x25519 = public_key };
+    const ks: KeyShare = .{ .x25519 = &public_key.data };
     return encodeWithKeyShare(
         out,
         random,
@@ -365,6 +382,7 @@ pub fn encodeWithKeyShare(
 ) EncodeError![]const u8 {
     if (session_id_echo.len > 32) return error.BufferTooShort;
     const key = key_share.bytes();
+    assert(key.len <= max_kem_share_len);
     const key_share_ext_len: u16 = @intCast(2 + 2 + key.len);
     const extensions_len: u16 = (ext_header_len + key_share_ext_len) + (ext_header_len + 2);
     const len = 4 + 2 + 32 + 1 + session_id_echo.len + 2 + 1 + 2 + extensions_len;
@@ -405,6 +423,7 @@ pub fn encodeWithKeyShareAndPsk(
 ) EncodeError![]const u8 {
     if (session_id_echo.len > 32) return error.BufferTooShort;
     const key = key_share.bytes();
+    assert(key.len <= max_kem_share_len);
     const key_share_ext_len: u16 = @intCast(2 + 2 + key.len);
     const psk_ext_len: u16 = @intCast(ext_header_len + 2); // ext header + u16 index
     const extensions_len: u16 = (ext_header_len + key_share_ext_len) +
@@ -438,22 +457,25 @@ pub fn encodeWithKeyShareAndPsk(
     w.appendAssumeCapacity(u16, selected_identity);
     return w.buffered();
 }
+
 ///
 /// `msg` must be the complete handshake message including the 4-byte header
 /// (type + 3-byte length). Feed it into the transcript hash before calling.
+/// The returned `key_share` borrows `msg`; keep that buffer alive while the
+/// parsed value is used.
 ///
 /// RFC 8446 §4.1.3
 pub fn parse(msg: []const u8) ParseError!ServerHello {
-    var result: ServerHello = undefined;
-    try parseWithSessionIdEcho(msg, null, &result);
-    return result;
+    return parseWithSessionIdEcho(msg, null);
 }
 
+/// Parse a ServerHello and check `legacy_session_id_echo` against
+/// `expected_session_id` when one is supplied. The returned `key_share`
+/// borrows `msg`.
 pub fn parseWithSessionIdEcho(
     msg: []const u8,
     expected_session_id: ?[]const u8,
-    out: *ServerHello,
-) ParseError!void {
+) ParseError!ServerHello {
     if (msg.len < 4) return error.UnexpectedEof;
     var r: wire.Reader = .init(msg);
 
@@ -526,7 +548,7 @@ pub fn parseWithSessionIdEcho(
                         if (ext_end - r.end < x25519.public_length)
                             return error.InvalidExtensionLength;
                         const key = r.assumeReadSlice(x25519.public_length);
-                        key_share = .{ .x25519 = .init(key[0..x25519.public_length].*) };
+                        key_share = .{ .x25519 = key[0..x25519.public_length] };
                     },
                     .secp256r1 => {
                         if (key_len != p256.public_length) return error.UnsupportedKeyShareGroup;
@@ -534,7 +556,7 @@ pub fn parseWithSessionIdEcho(
                             return error.InvalidExtensionLength;
                         const key = r.assumeReadSlice(p256.public_length);
                         if (key[0] != 0x04) return error.UnsupportedKeyShareGroup;
-                        key_share = .{ .secp256r1 = .init(key[0..p256.public_length].*) };
+                        key_share = .{ .secp256r1 = key[0..p256.public_length] };
                     },
                     .secp384r1 => {
                         if (key_len != p384.public_length) return error.UnsupportedKeyShareGroup;
@@ -542,7 +564,7 @@ pub fn parseWithSessionIdEcho(
                             return error.InvalidExtensionLength;
                         const key = r.assumeReadSlice(p384.public_length);
                         if (key[0] != 0x04) return error.UnsupportedKeyShareGroup;
-                        key_share = .{ .secp384r1 = .init(key[0..p384.public_length].*) };
+                        key_share = .{ .secp384r1 = key[0..p384.public_length] };
                     },
                     // draft-ietf-tls-mlkem §4.2 — the server share is exactly
                     // the selected parameter set's ciphertext.
@@ -550,12 +572,9 @@ pub fn parseWithSessionIdEcho(
                         if (key_len != group.serverKeyShareLen().?)
                             return error.MalformedKeyShare;
                         if (ext_end - r.end < key_len) return error.InvalidExtensionLength;
-                        const key = r.assumeReadSlice(key_len);
-                        var kem_data: buffer.Array(u8, max_kem_share_len) = .empty;
-                        kem_data.appendSliceAssumeCapacity(key);
                         key_share = .{ .kem = .{
                             .group = group,
-                            .data = kem_data,
+                            .data = r.assumeReadSlice(key_len),
                         } };
                     },
                     // RFC 10024 §4.2 — server shares have role-specific exact
@@ -570,11 +589,9 @@ pub fn parseWithSessionIdEcho(
                         {
                             return error.MalformedKeyShare;
                         }
-                        var kem_data: buffer.Array(u8, max_kem_share_len) = .empty;
-                        kem_data.appendSliceAssumeCapacity(key);
                         key_share = .{ .kem = .{
                             .group = group,
-                            .data = kem_data,
+                            .data = key,
                         } };
                     },
                     else => return error.UnsupportedKeyShareGroup,
@@ -638,7 +655,7 @@ pub fn parseWithSessionIdEcho(
     if (hasDowngradeSentinel(random)) return error.IllegalParameter;
     if (!got_key_share) return error.MissingExtension;
 
-    out.* = .{
+    return .{
         .cipher_suite = cipher_suite,
         .key_share = key_share,
         .selected_identity = selected_identity,
@@ -688,7 +705,8 @@ test "encode: round trips through parse" {
     try testing.expectEqual(@as(usize, encoded_len), msg.len);
     const parsed = try parse(msg);
     try testing.expectEqual(.aes_128_gcm_sha256, parsed.cipher_suite);
-    try testing.expectEqualSlices(u8, &key.data, &parsed.key_share.x25519.data);
+    try testing.expectEqualSlices(u8, &key.data, parsed.key_share.x25519);
+    try testing.expectEqual(@intFromPtr(msg.ptr) + 52, @intFromPtr(parsed.key_share.x25519));
 }
 
 // RFC 8446 §4.2.8.2 — P-256 key shares use uncompressed SEC1 points.
@@ -696,7 +714,7 @@ test "parse: accepts secp256r1 key_share" {
     var key: p256.PublicKey = .init(@splat(0x11));
     key.data[0] = 0x04;
     var out: [192]u8 = undefined;
-    const ks: KeyShare = .{ .secp256r1 = key };
+    const ks: KeyShare = .{ .secp256r1 = &key.data };
     const msg = try encodeWithKeyShare(
         &out,
         @splat(0xab),
@@ -706,7 +724,8 @@ test "parse: accepts secp256r1 key_share" {
     );
     const parsed = try parse(msg);
     try testing.expectEqual(.secp256r1, parsed.key_share.group());
-    try testing.expectEqualSlices(u8, &key.data, &parsed.key_share.secp256r1.data);
+    try testing.expectEqualSlices(u8, &key.data, parsed.key_share.secp256r1);
+    try testing.expectEqual(@intFromPtr(msg.ptr) + 52, @intFromPtr(parsed.key_share.secp256r1));
 }
 
 // RFC 8446 §4.2.8.2 — compressed P-256 points are not valid TLS key shares.
@@ -714,7 +733,7 @@ test "parse: rejects compressed secp256r1 key_share" {
     var key: p256.PublicKey = .init(@splat(0x11));
     key.data[0] = 0x02;
     var out: [192]u8 = undefined;
-    const ks: KeyShare = .{ .secp256r1 = key };
+    const ks: KeyShare = .{ .secp256r1 = &key.data };
     const msg = try encodeWithKeyShare(
         &out,
         @splat(0xab),
@@ -730,7 +749,7 @@ test "parse: accepts secp384r1 key_share" {
     var key: p384.PublicKey = .init(@splat(0x11));
     key.data[0] = 0x04;
     var out: [256]u8 = undefined;
-    const ks: KeyShare = .{ .secp384r1 = key };
+    const ks: KeyShare = .{ .secp384r1 = &key.data };
     const msg = try encodeWithKeyShare(
         &out,
         @splat(0xab),
@@ -740,7 +759,8 @@ test "parse: accepts secp384r1 key_share" {
     );
     const parsed = try parse(msg);
     try testing.expectEqual(.secp384r1, parsed.key_share.group());
-    try testing.expectEqualSlices(u8, &key.data, &parsed.key_share.secp384r1.data);
+    try testing.expectEqualSlices(u8, &key.data, parsed.key_share.secp384r1);
+    try testing.expectEqual(@intFromPtr(msg.ptr) + 52, @intFromPtr(parsed.key_share.secp384r1));
 }
 
 // RFC 8446 §4.2.8.2 — compressed P-384 points are not valid TLS key shares.
@@ -748,7 +768,7 @@ test "parse: rejects compressed secp384r1 key_share" {
     var key: p384.PublicKey = .init(@splat(0x11));
     key.data[0] = 0x02;
     var out: [256]u8 = undefined;
-    const ks: KeyShare = .{ .secp384r1 = key };
+    const ks: KeyShare = .{ .secp384r1 = &key.data };
     const msg = try encodeWithKeyShare(
         &out,
         @splat(0xab),
@@ -777,7 +797,11 @@ test "parse: RFC 8448 §3 ServerHello" {
         0x66, 0x76, 0x2b, 0xdb, 0xf7, 0xc6, 0x72, 0xe1,
         0x56, 0xd6, 0xcc, 0x25, 0x3b, 0x83, 0x3d, 0xf1,
         0xdd, 0x69, 0xb1, 0xb0, 0x4e, 0x75, 0x1f, 0x0f,
-    }, &sh.key_share.x25519.data);
+    }, sh.key_share.x25519);
+    try testing.expectEqual(
+        @intFromPtr(server_hello_rfc8448.ptr) + 52,
+        @intFromPtr(sh.key_share.x25519),
+    );
 }
 
 test "parse: wrong handshake type" {
@@ -1009,10 +1033,9 @@ test "parse: rejects SSLv3-or-lower legacy version" {
 test "parse: rejects mismatched session id echo" {
     var out: [128]u8 = undefined;
     const msg = try encode(&out, @splat(0xab), &.{ 1, 2 }, .aes_128_gcm_sha256, .zero);
-    var result: ServerHello = undefined;
     try testing.expectError(
         error.InvalidSessionIdEcho,
-        parseWithSessionIdEcho(msg, &.{ 1, 3 }, &result),
+        parseWithSessionIdEcho(msg, &.{ 1, 3 }),
     );
 }
 
@@ -1244,16 +1267,14 @@ test "parseHelloRetryRequest: rejects record_size_limit" {
 // RFC 10024 §4.2 — KEM ciphertext (1120 bytes for
 // X25519MLKEM768) round-trips through encode → parse without corruption.
 // This test is pure-Zig (no OpenSSL) and isolates the wire path from the
-// backend. It runs on all architectures to catch any struct-return / buffer.Array
-// issues with large KEM key shares. See issue #65.
+// backend. It runs on all architectures to catch any pointer/capture issues
+// with large KEM key shares. See issue #65.
 test "KEM key_share round-trip: ServerHello encode → parse preserves 1120-byte ciphertext" {
     // Fill with a recognizable pattern so any byte corruption is visible.
     var original: [1120]u8 = undefined;
     for (&original, 0..) |*b, i| b.* = @intCast(i % 256);
 
-    var kem_data: buffer.Array(u8, max_kem_share_len) = .empty;
-    kem_data.appendSliceAssumeCapacity(&original);
-    const ks: KeyShare = .{ .kem = .{ .group = .x25519_mlkem768, .data = kem_data } };
+    const ks: KeyShare = .{ .kem = .{ .group = .x25519_mlkem768, .data = &original } };
 
     var out: [2048]u8 = undefined;
     const msg = try encodeWithKeyShare(
@@ -1270,12 +1291,12 @@ test "KEM key_share round-trip: ServerHello encode → parse preserves 1120-byte
     const encoded_key = msg[52..][0..1120];
     try testing.expectEqualSlices(u8, &original, encoded_key);
 
-    var sh: ServerHello = undefined;
-    try parseWithSessionIdEcho(msg, null, &sh);
+    const sh = try parseWithSessionIdEcho(msg, null);
     try testing.expectEqual(.x25519_mlkem768, sh.key_share.group());
-    const parsed_data = sh.key_share.kem.data.constSlice();
+    const parsed_data = sh.key_share.kem.data;
     try testing.expectEqual(@as(usize, 1120), parsed_data.len);
     try testing.expectEqualSlices(u8, &original, parsed_data);
+    try testing.expectEqual(@intFromPtr(msg.ptr) + 52, @intFromPtr(parsed_data.ptr));
 }
 
 fn fuzzParseHrr(_: void, input: []const u8) anyerror!void {
