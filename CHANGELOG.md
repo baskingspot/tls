@@ -12,6 +12,13 @@ All notable changes to tls are recorded here. The format follows
   both in `ClientOptions.validate()`, so a `tls_std` client can emit a
   post-quantum-only ClientHello with no classical fallback.
 
+### Changed
+
+- **Breaking:** `tls_std.ClientOptions.ValidationError` now includes the full
+  `ClientHandshake.Config.ValidationError` set, so an exhaustive switch over
+  the old error set stops compiling until it handles the new validation
+  errors. Matching by error name is unaffected.
+
 ### Fixed
 
 - `tls_std.Client.connect` now registers generated P-384 keypairs through
