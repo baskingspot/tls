@@ -83,9 +83,10 @@ This includes green-thread runtimes such as [zio](https://github.com/lalinsky/zi
 Multiple readers or multiple writers remain unsupported.
 
 RX uses only the receive record layer and its own staging buffers. TX operations
-share one `std.Io.Mutex`, one record buffer, and one pending-write latch. The TX
-lease covers encryption, the full transport write, and `completeWrite()`.
-Therefore, wire order always matches the sequence-number order.
+share one `std.Io.Mutex`, one application-data record buffer, a 27-byte
+control-record buffer, and one pending-write latch. The TX lease covers
+encryption, the full transport write, and `completeWrite()`. Therefore, wire
+order always matches the sequence-number order.
 
 A received `KeyUpdate(update_requested)` publishes an atomic pending request.
 The reader or the next writer sends `KeyUpdate(update_not_requested)` under the
@@ -164,6 +165,16 @@ pub const Server = ServerWith(.{});
 `takeDelimiterInclusive` line length; past it those report
 `error.StreamTooLong`. It must be at least one record payload
 (`tls_core.frame.max_plaintext_len`).
+
+`write_buffer` caps how much plaintext the `Io.Writer` stages before draining.
+It adds no storage of its own: after the handshake, `writer().buffer` slices the
+connection's single wire-record buffer up to
+`min(Config.write_buffer, maxOutboundPlaintext())`. The negotiated RFC 8449
+outbound fragment is fixed for the connection's life (§4), so the content-type
+byte and AEAD tag always fit after the staged plaintext, and the record is
+encrypted in place. Reader-side control records (`KeyUpdate` responses,
+`close_notify`, fatal alerts) use a separate 27-byte buffer and never touch
+staged plaintext.
 
 `client_identity_storage` is the server-side counterpart: bytes reserved for
 the verified client leaf DER behind `info().client_identity`. `null` verifies
@@ -250,6 +261,9 @@ pub const Client = /* ClientWith(.{}) */ struct {
         /// one entry per advertised group this client can key. Borrowed for
         /// the handshake.
         key_share_groups: ?[]const tls_core.kex.NamedGroup = null,
+        /// RFC 8449 §4 — largest TLSInnerPlaintext this client can receive,
+        /// 64..16385 bytes. Null offers no limit.
+        record_size_limit: ?u16 = null,
         /// Present this chain + signer when the server sends a
         /// CertificateRequest. An empty chain is `InvalidOptions` before any
         /// wire I/O. Borrowed for the handshake. RFC 8446 §4.4.2, §4.4.3.
@@ -328,10 +342,13 @@ pub const Options = struct {
     hybrid_groups: []const tls_core.kex.NamedGroup = tls_core.capabilities.recommended_server_groups,
     /// Client-certificate policy. Default `.none`. RFC 8446 §4.4.2.
     client_auth: ClientAuth = .none,
+    /// RFC 8449 §4 — largest TLSInnerPlaintext advertised in
+    /// EncryptedExtensions, 64..16385 bytes. Null advertises no limit.
+    record_size_limit: ?u16 = null,
 };
 ```
 
-Before socket acceptance, call `Server.Options.validate()` for exact hybrid and credential policy errors. `accept` repeats the check before key generation. `accept` maps hybrid faults to `InvalidOptions`.
+Before socket acceptance, call `Server.Options.validate()` for exact hybrid and credential policy errors. `accept` repeats the check before key generation. `accept` maps hybrid faults to `InvalidOptions`. `record_size_limit` follows the same shape: `validate()` rejects a value outside 64..16385 before any socket work.
 
 `info()` exposes negotiated metadata without making callers spelunk through
 handshake state:
@@ -553,11 +570,13 @@ keep-alive peer after a short response. For record-at-a-time reads, call
 with poll loops to drain coalesced records without another transport read.
 
 The `Writer` is `BufWriter`-shaped (matching `tokio-rustls`): `interface.buffer`
-is a plaintext staging buffer sized to `Config.write_buffer` so each
-`drain`/`flush` maps to one TLS record via `sendApplicationData` → write `out` →
-`completeWrite`. Writes larger than the buffer loop into multiple records.
-Nothing is encrypted until `flush`/`drain` — or until `close`/`closeWrite`, which
-flush for you rather than zeroing bytes the caller believes it wrote.
+is a plaintext staging slice inside the connection's single wire-record buffer,
+up to `min(Config.write_buffer, maxOutboundPlaintext())`, so each `drain`/`flush`
+maps to one TLS record via `sendPreparedApplicationData` → write `out` →
+`completeWrite`. Staged plaintext is encrypted in place; writes larger than the
+buffer loop into multiple records. Nothing is encrypted until
+`flush`/`drain` — or until `close`/`closeWrite`, which flush for you rather than
+zeroing bytes the caller believes it wrote.
 
 ## Usage
 
@@ -647,9 +666,10 @@ compact established session before it returns. `connect` does the same on the
 client side: the worker scratch holds `ClientHandshake`, reassembly, and the
 leaf public key storage, and the finished connection stores only
 `EstablishedClientSession`. On aarch64 with
-default buffers, a finished `tls.Server` is 83,128 bytes (OpenSSL) / 84,080
-(native) and a finished `tls.Client` is 83,160 / 84,112 — the engine and its
-reassembly are one per worker, not one per connection.
+default buffers, a finished `tls.Server` is 66,768 bytes (OpenSSL) / 67,712
+(native) and a finished `tls.Client` is 66,800 / 67,744 — the engine and its
+reassembly are one per worker, not one per connection, and the TX staging
+buffer is shared with the record buffer.
 
 Declare the scratch beside the accept/connect loop and keep it for the worker's
 life. A worker handshakes one connection at a time, which a blocking loop

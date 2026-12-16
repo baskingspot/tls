@@ -6863,6 +6863,56 @@ test "extractEstablished: deferred KeyUpdate obligation blocks application write
     session.completeWrite();
 }
 
+// RFC 8446 §4.6.3, §5.2 — EstablishedSession.sendPreparedApplicationData
+// refuses an owed KeyUpdate response and a pending write, and encrypts
+// plaintext already staged in out[header_len..] in place so the peer
+// decrypts the exact bytes.
+test "extractEstablished: sendPreparedApplicationData encrypts staged plaintext" {
+    var server = try connectedTestServer();
+    var session = server.extractEstablished();
+    defer session.deinit();
+    server.deinit();
+    var client_tx = try peer_layer.fromSessionRx(&session);
+    defer client_tx.deinit();
+
+    const ku = [_]u8{
+        @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_requested),
+    };
+    var wire_buf: [64]u8 = undefined;
+    const ku_wire = try client_tx.encrypt(.handshake, &ku, &wire_buf);
+    var rx_buf: [64]u8 = undefined;
+    @memcpy(rx_buf[0..ku_wire.len], ku_wire);
+    const ev = try session.receive(rx_buf[0..ku_wire.len]);
+    try testing.expectEqual(KeyUpdateRequest.update_requested, ev.key_update);
+    try testing.expect(session.hasPendingKeyUpdateResponse());
+
+    var out: [max_out_len]u8 = undefined;
+    try testing.expectError(
+        error.PendingKeyUpdateResponse,
+        session.sendPreparedApplicationData("blocked".len, &out),
+    );
+    _ = try session.sendKeyUpdate(&out, .update_not_requested);
+    session.completeWrite();
+    try testing.expect(!session.hasPendingKeyUpdateResponse());
+
+    var peer_tx = try peer_layer.fromSessionTx(&session);
+    defer peer_tx.deinit();
+    const plaintext = "prepared-plaintext";
+    @memcpy(out[frame.header_len..][0..plaintext.len], plaintext);
+    const record = try session.sendPreparedApplicationData(plaintext.len, &out);
+    try testing.expect(session.hasPendingWrite());
+    try testing.expectError(
+        error.PendingWrite,
+        session.sendPreparedApplicationData(plaintext.len, &out),
+    );
+    session.completeWrite();
+
+    const decrypted = try peer_tx.decrypt(record);
+    try testing.expectEqual(.application_data, decrypted.content_type);
+    try testing.expectEqualSlices(u8, plaintext, decrypted.content);
+}
+
 // RFC 8446 §4.6.3 — the consecutive-KeyUpdate flood cap carries into the
 // extracted session, and non-empty application data resets it.
 test "extractEstablished: KeyUpdate flood cap survives extraction and resets on app data" {

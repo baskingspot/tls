@@ -20,9 +20,28 @@ All notable changes to tls are recorded here. The format follows
   group-offer and key-share pinning to `ClientHandshake.Config` and validate
   both in `ClientOptions.validate()`, so a `tls_std` client can emit a
   post-quantum-only ClientHello with no classical fallback.
+- `tls_std.ClientOptions.record_size_limit` and
+  `tls_std.ServerOptions.record_size_limit`: forward RFC 8449 limits (64..16385
+  bytes) to the handshake and reject out-of-range values during validation
+  (#273).
+- `sendPreparedApplicationData()` encrypts application plaintext already
+  staged in `out[header_len..]` in place under the current TX key, uniformly on
+  `EstablishedSession`, the `tls_std` `ServerEngine`/`ClientEngine` delegates,
+  and the existing handshake engines (#273).
 
 ### Changed
 
+- `tls_std.Client` and `tls_std.Server` streams no longer embed a duplicate
+  16 KiB TX staging buffer. `writer()` buffers directly in the connection's
+  single wire-record buffer up to the negotiated RFC 8449 outbound fragment and
+  encrypts it in place via `sendPreparedApplicationData`; reader-side
+  `KeyUpdate` responses, `close_notify`, and alerts use a separate 27-byte
+  `control_out` buffer so concurrent reads never touch staged TX plaintext. A
+  default client drops from 83,160 to 66,800 bytes on OpenSSL (84,112 to 67,744
+  native) and a default server from 83,128 to 66,768 (84,080 to 67,712 native),
+  and a full record write no longer performs a second 16 KiB copy.
+  `Config.write_buffer` now caps the `Writer` buffer slice instead of adding
+  storage (#273).
 - **Breaking:** `ClientHandshake.policy` is removed; the single
   `certificate.Policy` lives in `ClientHandshake.core.policy`, and
   `processFlight(payload, policy)` still overrides it per flight.

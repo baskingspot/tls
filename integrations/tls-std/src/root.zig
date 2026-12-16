@@ -9,7 +9,7 @@
 //! Design: eager handshake (connect/accept run the full handshake before
 //! returning), honest `Io.Reader`/`Io.Writer` seam (every stdlib reader API
 //! works, including the cross-record ones an HTTP parser needs), and
-//! comptime-sized caller-visible buffers so the ~83 KB default is a choice
+//! comptime-sized caller-visible buffers so the ~67 KB default is a choice
 //! rather than a tax.
 //!
 //! One reader task and one writer task can use a connected Stream concurrently.
@@ -117,7 +117,7 @@ pub const ClientAuth = union(enum) {
 
 /// Comptime buffer sizing for a `Stream`. tls core is built on caller-owned
 /// buffers; this is where that choice surfaces in the wrapper. The defaults
-/// accept anything the core accepts (~83 KB client and server), which is the
+/// accept anything the core accepts (~67 KB client and server), which is the
 /// right trade for a handful of connections and the wrong one for thousands.
 pub const Config = struct {
     /// Transport staging for record framing. Must be at least
@@ -138,8 +138,11 @@ pub const Config = struct {
     /// `error.StreamTooLong` (or assert) past it. Must be at least
     /// `tls.frame.max_plaintext_len` so one whole record always fits.
     read_buffer: usize = frame.max_plaintext_len,
-    /// Plaintext staging for the write side. One `flush` of a full buffer is
-    /// one TLS record; larger writes split across records.
+    /// Maximum plaintext the write side stages before a record is drained.
+    /// One `flush` of a full buffer is one TLS record; larger writes split
+    /// across records. The Writer buffers inside the output record storage,
+    /// so this size is capped at the negotiated RFC 8449 outbound fragment and
+    /// does not add to the connection footprint.
     write_buffer: usize = frame.max_plaintext_len,
     /// Bytes reserved to retain the verified peer certificate chain for
     /// `info().peer_chain`. `null` (the default) does not retain it:
@@ -193,8 +196,9 @@ pub const ConnectError = error{
     /// `record_storage` / `reassembly_storage`.
     HandshakeBufferTooShort,
     /// Caller-supplied `Options` are unusable: ALPN list shape, host length,
-    /// an empty `client_credentials.cert_chain`, or a client signer whose
-    /// scheme the server's CertificateRequest cannot carry.
+    /// an out-of-range `record_size_limit`, an empty
+    /// `client_credentials.cert_chain`, or a client signer whose scheme the
+    /// server's CertificateRequest cannot carry.
     InvalidOptions,
     /// The libcrypto backend failed, a counter overflowed, or a tls-std
     /// invariant was violated. Not attributable to the peer.
@@ -528,6 +532,10 @@ pub const ClientOptions = struct {
     /// listed group must be advertised, and a listed hybrid group must match
     /// `hybrid.initial_key_share`. Borrowed for the handshake.
     key_share_groups: ?[]const tls.kex.NamedGroup = null,
+    /// RFC 8449 §4 — offer the largest TLSInnerPlaintext this client can
+    /// receive, from 64 to 16,385 bytes. Null offers no limit (16,384-byte
+    /// plaintext records).
+    record_size_limit: ?u16 = null,
     /// Present this certificate chain (DER, leaf first) and sign
     /// CertificateVerify when the server sends a CertificateRequest. Without
     /// credentials the client sends an empty Certificate instead. An empty
@@ -564,6 +572,7 @@ pub const ClientOptions = struct {
             .hybrid = self.hybrid,
             .advertised_groups = self.advertised_groups,
             .key_share_groups = self.key_share_groups,
+            .record_size_limit = self.record_size_limit,
         };
         try config.validate();
         if (self.client_credentials) |credentials| {
@@ -593,13 +602,23 @@ pub const ServerOptions = struct {
     /// mode requires a `ClientTrust` decision — no system-bundle path, no
     /// separate insecure flag. RFC 8446 §4.4.2.
     client_auth: ClientAuth = .none,
+    /// RFC 8449 §4 — the TLSInnerPlaintext limit advertised in
+    /// EncryptedExtensions, from 64 to 16,385 bytes. Null advertises no limit
+    /// and accepts the client's offered limit (or 16,384-byte plaintext
+    /// records).
+    record_size_limit: ?u16 = null,
 
     pub const ValidationError = tls.capabilities.HybridPolicyError ||
-        error{MissingCredentials};
+        error{ MissingCredentials, InvalidRecordSizeLimit };
 
-    /// Validate local hybrid and credential policy before socket acceptance.
+    /// Validate local hybrid, credential, and record-size policy before socket
+    /// acceptance.
     pub fn validate(self: ServerOptions) ValidationError!void {
         if (self.cert_chain.len == 0) return error.MissingCredentials;
+        if (self.record_size_limit) |limit| {
+            if (limit < 64 or limit > frame.max_plaintext_len + 1)
+                return error.InvalidRecordSizeLimit;
+        }
         try tls.capabilities.validateHybridGroups(.server, self.hybrid_groups);
     }
 };
@@ -767,6 +786,17 @@ pub const ServerEngine = union(enum) {
         return switch (self.*) {
             .handshaking => |hs| hs.sendApplicationData(plaintext, out),
             .established => |*c| c.session.sendApplicationData(plaintext, out),
+        };
+    }
+
+    pub fn sendPreparedApplicationData(
+        self: *ServerEngine,
+        plaintext_len: usize,
+        out: []u8,
+    ) SendError![]const u8 {
+        return switch (self.*) {
+            .handshaking => |hs| hs.sendPreparedApplicationData(plaintext_len, out),
+            .established => |*c| c.session.sendPreparedApplicationData(plaintext_len, out),
         };
     }
 
@@ -955,6 +985,17 @@ pub fn ClientEngine(comptime retain_peer_chain: bool) type {
             };
         }
 
+        pub fn sendPreparedApplicationData(
+            self: *Self,
+            plaintext_len: usize,
+            out: []u8,
+        ) SendError![]const u8 {
+            return switch (self.*) {
+                .handshaking => |hs| hs.sendPreparedApplicationData(plaintext_len, out),
+                .established => |*c| c.session.sendPreparedApplicationData(plaintext_len, out),
+            };
+        }
+
         pub fn sendKeyUpdate(
             self: *Self,
             out: []u8,
@@ -1078,7 +1119,15 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
     // `Scratch`; the connection extracts the compact session on completion.
     const reassembly_storage = config.reassembly_storage orelse Hs.Storage.capacity;
     const ReadStorage = tls.Array(config.read_buffer);
-    const WriteStorage = tls.Array(config.write_buffer);
+    // One wire record: the Writer buffers plaintext in `out[header_len..]` and
+    // `sendPreparedApplicationData` encrypts it in place, appending the
+    // content-type byte and AEAD tag inside the same storage.
+    const OutStorage = tls.Array(frame.max_wire_record_len);
+    // Largest post-handshake control record: an encrypted KeyUpdate (5-byte
+    // record header + 5-byte handshake message + content type + 16-byte tag).
+    // Control records never touch `out`, so a concurrent reader cannot clobber
+    // plaintext the Writer has staged there.
+    const control_record_storage = tls.RecordLayer.overhead + tls.handshake.key_update_total_len;
 
     const retain_peer_chain = role == .client and config.peer_chain_storage != null;
     const PeerChainStorage = if (retain_peer_chain)
@@ -1131,9 +1180,9 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         hs: Engine,
         storage: RecordStorage,
         rb: RecordBuffer,
-        out: Hs.OutBuffer,
+        out: OutStorage,
+        control_out: [control_record_storage]u8,
         read_storage: ReadStorage = .empty,
-        write_storage: WriteStorage = .empty,
         peer_chain_storage: PeerChainStorage = if (retain_peer_chain) .empty else {},
         client_identity_storage: ClientIdentityStorage = if (retain_client_identity) .empty else {},
         /// Decrypted application data from the current record that has not been
@@ -1351,10 +1400,13 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             err: ?WriteError = null,
 
             pub fn init(s: *Self) Writer {
+                _ = s;
                 return .{
                     .interface = .{
-                        .vtable = &.{ .drain = drainImpl },
-                        .buffer = &s.write_storage.data,
+                        .vtable = &.{ .drain = drainImpl, .rebase = rebaseImpl },
+                        // `connect`/`accept` point this at the plaintext slice
+                        // of `out` once the handshake fixes the RFC 8449 limit.
+                        .buffer = &.{},
                     },
                 };
             }
@@ -1476,7 +1528,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             };
 
             s.setFlag(.tx_closed);
-            const record = s.hs.sendAlert(.close_notify, &s.out.buffer) catch |err| {
+            const record = s.hs.sendAlert(.close_notify, &s.control_out) catch |err| {
                 s.writer_impl.err = mapWriteError(err);
                 return;
             };
@@ -1534,8 +1586,8 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             s.sock.close(s.io);
             s.storage.secureZero();
             s.out.secureZero();
+            crypto.secureZero(u8, &s.control_out);
             s.read_storage.secureZero();
-            s.write_storage.secureZero();
             if (retain_peer_chain) s.peer_chain_storage.secureZero();
             if (retain_client_identity) s.client_identity_storage.secureZero();
             s.hs.deinit();
@@ -1591,7 +1643,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             }
 
             const record = s.hs.sendKeyUpdate(
-                &s.out.buffer,
+                &s.control_out,
                 .update_not_requested,
             ) catch |err| {
                 s.setFlag(.tx_poisoned);
@@ -1605,7 +1657,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         /// outcome, and a latched pending write means the engine cannot encode
         /// one at all.
         fn sendFatalAlert(s: *Self, description: alert.Description) void {
-            if (s.hs.sendAlert(description, &s.out.buffer)) |record| {
+            if (s.hs.sendAlert(description, &s.control_out)) |record| {
                 // ziglint-ignore: Z026 -- the handshake already failed; a
                 // failed courtesy alert cannot change the reported error.
                 s.writePreparedRecord(record) catch {};
@@ -1632,7 +1684,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             const io = s.io;
             const handle = s.sock.socket.handle;
 
-            const ch = s.hs.start(&s.out.buffer) catch |err| return s.handshakeFailure(err);
+            const ch = s.hs.start(&s.out.data) catch |err| return s.handshakeFailure(err);
             try transportWriteAll(io, handle, ch);
             s.hs.completeWrite();
 
@@ -1649,7 +1701,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     // session tickets) belong to the Reader.
                     if (s.hs.isConnected()) break;
                     const record = nextRecord(&s.rb) catch |err| return s.handshakeFailure(err);
-                    const ev = s.hs.handleRecord(record orelse break, &s.out.buffer) catch |err|
+                    const ev = s.hs.handleRecord(record orelse break, &s.out.data) catch |err|
                         return s.handshakeFailure(err);
                     switch (ev) {
                         .write => |bytes| {
@@ -1682,7 +1734,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     // belongs to the Reader.
                     if (s.hs.isConnected()) break;
                     const record = nextRecord(&s.rb) catch |err| return s.handshakeFailure(err);
-                    const ev = s.hs.handleRecord(record orelse break, &s.out.buffer) catch |err| {
+                    const ev = s.hs.handleRecord(record orelse break, &s.out.data) catch |err| {
                         // A failed handshake cannot expose connected APIs. In
                         // particular, local client-identity retention failure
                         // must happen before the core commits its state.
@@ -1717,7 +1769,52 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             }
         }
 
-        // ── Writer drain ──────────────
+        // ── Writer drain and rebase ──────────────
+
+        /// `defaultRebase` hides the preserved tail by lowering `end` and
+        /// draining the prefix, then moves the tail to the front. Here the
+        /// drain encrypts `out[header_len..]` in place, and
+        /// `encryptPrepared` writes the content-type byte and 16-byte tag
+        /// immediately past the drained plaintext, over the first 17 bytes of
+        /// that tail. Save them across the drain before rebasing.
+        fn rebaseImpl(
+            io_w: *Io.Writer,
+            preserve: usize,
+            minimum_len: usize,
+        ) WriterError!void {
+            if (io_w.buffer.len - io_w.end >= minimum_len) return;
+            assert(preserve <= io_w.buffer.len);
+            assert(io_w.buffer.len - preserve >= minimum_len);
+
+            const trailer_len = tls.RecordLayer.overhead - frame.header_len;
+            const preserved_len = @min(preserve, io_w.end);
+            const preserved_head = io_w.end - preserved_len;
+            const saved_len = @min(preserved_len, trailer_len);
+            var saved: [trailer_len]u8 = undefined;
+            defer crypto.secureZero(u8, &saved);
+            @memcpy(saved[0..saved_len], io_w.buffer[preserved_head..][0..saved_len]);
+
+            // Hide the preserved tail and send the prefix. Restore `end` only
+            // when `drainImpl` fails before `consumeAll()` runs: after it runs,
+            // `out` holds ciphertext and must not reappear as buffered
+            // plaintext.
+            const orig_end = io_w.end;
+            io_w.end = preserved_head;
+            errdefer if (io_w.end == preserved_head) {
+                io_w.end = orig_end;
+            };
+            while (io_w.end != 0) {
+                const consumed = try drainImpl(io_w, &.{""}, 1);
+                assert(consumed == 0);
+            }
+
+            @memmove(
+                io_w.buffer[saved_len..preserved_len],
+                io_w.buffer[preserved_head + saved_len .. preserved_head + preserved_len],
+            );
+            @memcpy(io_w.buffer[0..saved_len], saved[0..saved_len]);
+            io_w.end = preserved_len;
+        }
 
         fn drainImpl(io_w: *Io.Writer, data: []const []const u8, splat: usize) WriterError!usize {
             const w: *Writer = @alignCast(@fieldParentPtr("interface", io_w));
@@ -1736,15 +1833,15 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             if (s.hasFlag(.tx_poisoned)) return s.failWrite(error.TxPoisoned);
             if (s.writeClosed()) return s.failWrite(error.TlsClosed);
 
-            var total: usize = 0;
+            // Buffered plaintext is staged in `out[header_len..]`; encrypt it
+            // in place.
+            const buffered_len = io_w.end;
+            if (buffered_len > 0) try sendBufferedPlaintext(s, buffered_len);
 
-            // Buffered plaintext first, then each data slice, with the last
-            // repeated `splat` times. `consume` subtracts the buffered part.
-            const buffered = io_w.buffered();
-            if (buffered.len > 0) {
-                try sendPlaintextChunked(s, buffered);
-                total += buffered.len;
-            }
+            // Remaining data slices and splats bypass the staging buffer. The
+            // return value excludes buffered bytes, which were already
+            // consumed above.
+            var total: usize = 0;
             if (data.len > 0) {
                 for (data[0 .. data.len - 1]) |slice| {
                     try sendPlaintextChunked(s, slice);
@@ -1756,8 +1853,32 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     total += last.len;
                 }
             }
+            return total;
+        }
 
-            return io_w.consume(total);
+        /// Encrypt the plaintext the Writer staged in `out[header_len..]` in
+        /// place and send it as one record. RFC 8446 §5.2, §4.6.3.
+        fn sendBufferedPlaintext(s: *Self, plaintext_len: usize) WriterError!void {
+            assert(plaintext_len > 0);
+            assert(plaintext_len <= s.writer_impl.interface.buffer.len);
+            assert(plaintext_len <= s.hs.maxOutboundPlaintext());
+            // A peer KeyUpdate response precedes any application-data record
+            // and uses `control_out`, so it cannot touch the staged plaintext.
+            s.flushRequestedKeyUpdateLocked() catch |err| return s.failWrite(err);
+            // Encryption overwrites the staged plaintext in place; drop it
+            // from the Writer first so `buffered()` can never expose
+            // ciphertext after a write or encrypt failure.
+            _ = s.writer_impl.interface.consumeAll();
+            const record = s.hs.sendPreparedApplicationData(
+                plaintext_len,
+                &s.out.data,
+            ) catch |err| {
+                // Encryption may have partially overwritten `out` before
+                // failing; poison TX so close/closeWrite cannot re-encrypt it.
+                s.setFlag(.tx_poisoned);
+                return s.failWrite(mapWriteError(err));
+            };
+            s.writePreparedRecord(record) catch |err| return s.failWrite(err);
         }
 
         /// Send one plaintext chunk within the negotiated RFC 8449 TX limit.
@@ -1766,7 +1887,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             s.flushRequestedKeyUpdateLocked() catch |err| return s.failWrite(err);
             const record = s.hs.sendApplicationData(
                 plaintext,
-                &s.out.buffer,
+                &s.out.data,
             ) catch |err| return s.failWrite(mapWriteError(err));
             s.writePreparedRecord(record) catch |err| return s.failWrite(err);
         }
@@ -1791,6 +1912,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                 .alpn_protocols = options.alpn,
                 .hybrid_groups = options.hybrid_groups,
                 .credentials = .{ .single = try .init(.init(options.cert_chain), options.signer) },
+                .record_size_limit = options.record_size_limit,
             };
             switch (options.client_auth) {
                 .none => {},
@@ -1814,6 +1936,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                 .storage = .empty,
                 .rb = undefined, // patched in finishInit
                 .out = .empty,
+                .control_out = undefined,
                 .reader_impl = undefined, // patched in finishInit
                 .writer_impl = undefined, // patched in finishInit
             };
@@ -1841,6 +1964,18 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                 s.hs.useClientCertificateBuffer(&s.client_identity_storage.data);
             s.reader_impl = .init(s);
             s.writer_impl = .init(s);
+        }
+
+        /// Point the Writer at the plaintext region of `out` once the
+        /// handshake has fixed the outbound RFC 8449 limit (fixed for every
+        /// later traffic epoch by §4). A full buffer plus the content-type
+        /// byte and AEAD tag always fits in `out`.
+        fn configureWriterBuffer(s: *Self) void {
+            const capacity = @min(config.write_buffer, s.hs.maxOutboundPlaintext());
+            assert(capacity > 0);
+            assert(capacity <= frame.max_plaintext_len);
+            s.writer_impl.interface.buffer =
+                s.out.data[frame.header_len .. frame.header_len + capacity];
         }
 
         /// The pre-init failure path (`connect`/`accept` keygen, #88): `s.*`
@@ -1925,6 +2060,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                         .hybrid = options.hybrid,
                         .advertised_groups = options.advertised_groups,
                         .key_share_groups = options.key_share_groups,
+                        .record_size_limit = options.record_size_limit,
                         .credentials = client_credentials,
                     });
                     // The scratch owns the engine and the reassembly buffer
@@ -1977,6 +2113,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     // the connection carries the compact session, not the
                     // handshake engine or its reassembly buffer (#271).
                     s.hs.extractEstablished();
+                    s.configureWriterBuffer();
                 },
                 .server => @compileError("connect is client-only; use accept on tls_std.Server"),
             }
@@ -2067,6 +2204,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     // the connection carries the session, not the engine, so
                     // its slot no longer pays for a handshake (#169).
                     s.hs.extractEstablished();
+                    s.configureWriterBuffer();
                 },
                 .client => @compileError("accept is server-only; use connect on tls_std.Client"),
             }
@@ -2088,14 +2226,14 @@ pub fn ServerWith(comptime config: Config) type {
     return StreamImpl(ServerEngine, .server, config);
 }
 
-/// A TLS 1.3 client connection with default buffers (~83 KB). Self-referential
+/// A TLS 1.3 client connection with default buffers (~67 KB). Self-referential
 /// and large: declare it `undefined`, initialize in place with `connect`, and
 /// never move or copy the value afterward (the `std.Thread.Pool` pattern). A
 /// moved Stream trips an assert in debug and safe builds rather than corrupting
 /// silently. Use `ClientWith` to resize the buffers.
 pub const Client = ClientWith(.{});
 
-/// A TLS 1.3 server connection with default buffers (~83 KB). Same placement
+/// A TLS 1.3 server connection with default buffers (~67 KB). Same placement
 /// rules as `Client`.
 pub const Server = ServerWith(.{});
 
@@ -2279,8 +2417,16 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // shrinks both handshake engines another 336 B: ServerHandshake 2,080
     // OpenSSL (AWS-LC 3,808, BoringSSL 3,776, native 3,536), ClientHandshake
     // 1,768 OpenSSL (AWS-LC 3,496, BoringSSL 3,464, native 3,360).
-    try testing.expect(@sizeOf(Client) <= 84_440);
-    try testing.expect(@sizeOf(Server) <= 84_408);
+    // #273 removed the duplicate 16 KiB TX staging buffer: `Writer.buffer`
+    // now slices `out[header_len..]` capped to the negotiated RFC 8449 TX
+    // limit, and `sendPreparedApplicationData` encrypts it in place. A 27-byte
+    // `control_out` carries post-handshake control records (KeyUpdate,
+    // close_notify, alerts) so the reader cannot touch staged TX plaintext.
+    // On aarch64-linux Client/Server measure OpenSSL 66_800 / 66_768 and
+    // native 67_744 / 67_712. The ceilings leave 336 bytes over the native
+    // measurement for the larger AWS-LC/BoringSSL and x86_64 layouts.
+    try testing.expect(@sizeOf(Client) <= 68_080);
+    try testing.expect(@sizeOf(Server) <= 68_048);
 
     // #169 — a finished server connection carries the compact session, not the
     // handshake engine or its handshake reassembly buffer. Both live in the
@@ -2293,8 +2439,10 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // With #275 and crypto a6b830f, Server plus Scratch measured 123_544 on
     // aarch64 (AWS-LC). #269 adds the 2,592-byte leaf key storage to the
     // scratch while shrinking ServerHandshake by 2,344 B, measuring 123_792 on
-    // aarch64 AWS-LC; 124_000 leaves headroom for the larger x86_64 layout.
-    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 124_000);
+    // aarch64 AWS-LC; #274 shrinks the engine 336 B and #273 drops the
+    // connection 16,360 B, so 107_640 leaves headroom for the larger x86_64
+    // layout.
+    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 107_640);
     // One scratch per worker, and it is the engine plus the handshake
     // reassembly buffer and the 2,592-byte leaf key storage. #269 measures
     // 39,512 on aarch64 AWS-LC; #274 shrinks the engine by 336 B, so the
@@ -2326,11 +2474,10 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     try testing.expect(@sizeOf(Client.Scratch) >= @sizeOf(tls.ClientHandshake));
     try testing.expect(@sizeOf(Client.Scratch) <= 72 * 1024);
     // Client plus its worker scratch must not exceed what one client slot used
-    // to cost: OpenSSL 83_160 + 70_256 = 153_416, native 84_112 + 71_808 =
-    // 155_920; #269 keeps the sum at 153_392 OpenSSL and 155_936 native, and
-    // the ceilings leave headroom for the larger AWS-LC/BoringSSL and x86_64
+    // to cost; #273 shrinks the finished connection by 16,360 bytes and the
+    // ceiling leaves headroom for the larger AWS-LC/BoringSSL and x86_64
     // layouts.
-    try testing.expect(@sizeOf(Client) + @sizeOf(Client.Scratch) <= 156_600);
+    try testing.expect(@sizeOf(Client) + @sizeOf(Client.Scratch) <= 140_240);
 
     // Retaining the peer chain for `info()` costs the handshake-sized buffer
     // plus the retained slice table inside the engine.
@@ -2366,8 +2513,18 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     const Lean = ClientWith(.{
         .record_storage = RecordBuffer.min_storage,
         .reassembly_storage = 2 * frame.max_plaintext_len,
-        .write_buffer = 4096,
     });
-    try testing.expect(@sizeOf(Lean) < @sizeOf(Client) - 28_000);
+    try testing.expect(@sizeOf(Lean) < @sizeOf(Client) - 16_000);
     try testing.expect(@sizeOf(Lean.Scratch) < @sizeOf(Client.Scratch) - 32_000);
+
+    // write_buffer sizes the Writer's slice of `out`; it adds no storage of
+    // its own to either stream.
+    try testing.expectEqual(
+        @sizeOf(Client),
+        @sizeOf(ClientWith(.{ .write_buffer = 4096 })),
+    );
+    try testing.expectEqual(
+        @sizeOf(Server),
+        @sizeOf(ServerWith(.{ .write_buffer = 4096 })),
+    );
 }

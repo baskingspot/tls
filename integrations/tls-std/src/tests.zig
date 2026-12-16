@@ -79,6 +79,64 @@ test "option preflight reports hybrid policy faults without a socket" {
         .hybrid_groups = &.{ .x25519_mlkem768, .x25519_mlkem768 },
     };
     try testing.expectError(error.InvalidHybridPolicy, server_options.validate());
+
+    // RFC 8449 §4 — record_size_limit must fit RFC 8446 §5.2's inner plaintext.
+    const small_client: tls.Client.Options = .{
+        .verify = .insecure,
+        .record_size_limit = 63,
+    };
+    try testing.expectError(error.RecordSizeLimitTooSmall, small_client.validate());
+    const large_client: tls.Client.Options = .{
+        .verify = .insecure,
+        .record_size_limit = frame.max_plaintext_len + 2,
+    };
+    try testing.expectError(error.RecordSizeLimitTooLarge, large_client.validate());
+    const small_server: tls.Server.Options = .{
+        .cert_chain = &.{test_cert_der},
+        .signer = key.signer(),
+        .record_size_limit = 63,
+    };
+    try testing.expectError(error.InvalidRecordSizeLimit, small_server.validate());
+    const large_server: tls.Server.Options = .{
+        .cert_chain = &.{test_cert_der},
+        .signer = key.signer(),
+        .record_size_limit = frame.max_plaintext_len + 2,
+    };
+    try testing.expectError(error.InvalidRecordSizeLimit, large_server.validate());
+}
+
+// RFC 8449 §4 — out-of-range record_size_limit is rejected before any wire
+// I/O: connect and accept map validation faults to InvalidOptions.
+test "record_size_limit: out-of-range is InvalidOptions before wire I/O" {
+    const io = testIo();
+    {
+        const fds = try socketPair();
+        defer _ = std.c.close(fds[1]);
+        var conn: tls.Client = undefined;
+        var scratch: tls.Client.Scratch = .init;
+        try testing.expectError(error.InvalidOptions, conn.connect(io, streamFor(fds[0]), .{
+            .host = test_host,
+            .verify = .insecure,
+            .record_size_limit = frame.max_plaintext_len + 2,
+        }, &scratch));
+        conn.deinit();
+    }
+    {
+        const fds = try socketPair();
+        defer _ = std.c.close(fds[0]);
+        var key: tls_core.signature.PrivateKey = try .fromP256Scalar(
+            @ptrCast(test_scalar[0..32]),
+        );
+        defer key.deinit();
+        var conn: tls.Server = undefined;
+        var scratch: tls.Server.Scratch = .init;
+        try testing.expectError(error.InvalidOptions, conn.accept(io, streamFor(fds[1]), .{
+            .cert_chain = &.{test_cert_der},
+            .signer = key.signer(),
+            .record_size_limit = 63,
+        }, &scratch));
+        conn.deinit();
+    }
 }
 
 fn sleepMs(ms: u64) void {
@@ -206,21 +264,21 @@ fn serverRun(ctx: *ServerCtx) void {
             r.toss(chunk.len);
         },
         .send_empty_records => |count| for (0..count) |_| {
-            const record = conn.hs.sendApplicationData("", &conn.out.buffer) catch |err|
+            const record = conn.hs.sendApplicationData("", &conn.out.data) catch |err|
                 return ctx.fail(err);
             const written = std.c.write(ctx.fd, record.ptr, record.len);
             conn.hs.completeWrite();
             if (written != @as(isize, @intCast(record.len))) return ctx.fail(error.ShortWrite);
         },
         .send_key_update => |request| {
-            const record = conn.hs.sendKeyUpdate(&conn.out.buffer, request) catch |err|
+            const record = conn.hs.sendKeyUpdate(&conn.out.data, request) catch |err|
                 return ctx.fail(err);
             const written = std.c.write(ctx.fd, record.ptr, record.len);
             conn.hs.completeWrite();
             if (written != @as(isize, @intCast(record.len))) return ctx.fail(error.ShortWrite);
         },
         .send_corrupt_record => {
-            const record = conn.hs.sendApplicationData("tamper", &conn.out.buffer) catch |err|
+            const record = conn.hs.sendApplicationData("tamper", &conn.out.data) catch |err|
                 return ctx.fail(err);
             // Flip a bit in the ciphertext body, past the 5-byte record header.
             const mutable = @constCast(record);
@@ -230,7 +288,7 @@ fn serverRun(ctx: *ServerCtx) void {
             if (written != @as(isize, @intCast(mutable.len))) return ctx.fail(error.ShortWrite);
         },
         .send_fatal_alert => |description| {
-            const record = conn.hs.sendAlert(description, &conn.out.buffer) catch |err|
+            const record = conn.hs.sendAlert(description, &conn.out.data) catch |err|
                 return ctx.fail(err);
             const written = std.c.write(ctx.fd, record.ptr, record.len);
             conn.hs.completeWrite();
@@ -245,7 +303,7 @@ fn serverRun(ctx: *ServerCtx) void {
             }
         },
         .send_then_raw => |pair| {
-            const record = conn.hs.sendApplicationData(pair.data, &conn.out.buffer) catch |err|
+            const record = conn.hs.sendApplicationData(pair.data, &conn.out.data) catch |err|
                 return ctx.fail(err);
             var buf: [4096]u8 = undefined;
             const total = record.len + pair.raw.len;
@@ -659,7 +717,7 @@ fn keyUpdateServerExchange(ctx: *KeyUpdateServerCtx) !void {
     // answer before its next application-data record.
     if (ctx.source == .peer_request) {
         const update = try conn.hs.sendKeyUpdate(
-            &conn.out.buffer,
+            &conn.out.data,
             .update_requested,
         );
         const written = std.c.write(ctx.fd, update.ptr, update.len);
@@ -725,6 +783,225 @@ fn clientCloseRun(ctx: *ClientCloseCtx) void {
     ctx.started.open();
     ctx.conn.closeWrite();
     ctx.err = ctx.conn.writeError();
+}
+
+const buffered_key_update_payload = "buffered-keyupdate-payload-0123456789";
+
+const BufferedKeyUpdateServerCtx = struct {
+    fd: posix.fd_t,
+    ready: Gate = .{},
+    release: Gate = .{},
+    response_seen: Gate = .{},
+    done: Gate = .{},
+    err: ?anyerror = null,
+};
+
+fn bufferedKeyUpdateServerRun(ctx: *BufferedKeyUpdateServerCtx) void {
+    defer ctx.done.open();
+    bufferedKeyUpdateServerExchange(ctx) catch |err| {
+        ctx.err = err;
+    };
+}
+
+fn bufferedKeyUpdateServerExchange(ctx: *BufferedKeyUpdateServerCtx) !void {
+    const io = testIo();
+    var key: tls_core.signature.PrivateKey = try .fromP256Scalar(
+        @ptrCast(test_scalar[0..32]),
+    );
+    defer key.deinit();
+
+    var conn: tls.Server = undefined;
+    var scratch: tls.Server.Scratch = .init;
+    try conn.accept(io, streamFor(ctx.fd), .{
+        .cert_chain = &.{test_cert_der},
+        .signer = key.signer(),
+    }, &scratch);
+    defer conn.deinit();
+
+    ctx.ready.open();
+    try ctx.release.wait();
+
+    const update = try conn.hs.sendKeyUpdate(&conn.out.data, .update_requested);
+    const written = std.c.write(ctx.fd, update.ptr, update.len);
+    if (written != @as(isize, @intCast(update.len))) return error.ShortWrite;
+    conn.hs.completeWrite();
+
+    var storage: [tls_core.RecordBuffer.recommended_storage]u8 = undefined;
+    var rb: tls_core.RecordBuffer = .init(&storage);
+    var stage: enum { response, application, done } = .response;
+    while (stage != .done) {
+        while (try rb.next()) |record| {
+            const event = try conn.hs.receiveRecord(record);
+            switch (event) {
+                .key_update => |request| {
+                    if (stage != .response or request != .update_not_requested)
+                        return error.BadKeyUpdateOrder;
+                    stage = .application;
+                    ctx.response_seen.open();
+                },
+                .application_data => |data| {
+                    if (stage != .application or
+                        !mem.eql(u8, data, buffered_key_update_payload))
+                    {
+                        return error.BadApplicationOrder;
+                    }
+                    stage = .done;
+                },
+                .none => {},
+                // Tickets are server-issued (RFC 8446 §4.6.1).
+                .new_session_ticket => return error.UnexpectedServerEvent,
+                .closed => return error.UnexpectedEof,
+            }
+            if (stage == .done) break;
+        }
+        if (stage == .done) break;
+        const n = try posix.read(ctx.fd, rb.writable());
+        if (n == 0) return error.UnexpectedEof;
+        rb.advance(n);
+    }
+
+    const w = conn.writer();
+    try w.writeAll("ok");
+    try w.flush();
+    conn.close();
+}
+
+const small_record_limit: u16 = 512;
+const small_max_plaintext: usize = @as(usize, small_record_limit) - 1;
+const small_request_len: usize = small_max_plaintext * 2 + 137;
+const small_response_len: usize = small_max_plaintext + 99;
+
+fn smallRequestByte(index: usize) u8 {
+    return @truncate(index *% 37 +% 11);
+}
+
+fn smallResponseByte(index: usize) u8 {
+    return @truncate(index *% 53 +% 29);
+}
+
+const RecordLimitServerCtx = struct {
+    fd: posix.fd_t,
+    ready: Gate = .{},
+    done: Gate = .{},
+    writer_buffer_len: usize = 0,
+    err: ?anyerror = null,
+};
+
+fn recordLimitServerRun(ctx: *RecordLimitServerCtx) void {
+    defer ctx.done.open();
+    recordLimitServerExchange(ctx) catch |err| {
+        ctx.err = err;
+    };
+}
+
+fn recordLimitServerExchange(ctx: *RecordLimitServerCtx) !void {
+    const io = testIo();
+    var key: tls_core.signature.PrivateKey = try .fromP256Scalar(
+        @ptrCast(test_scalar[0..32]),
+    );
+    defer key.deinit();
+
+    var conn: tls.Server = undefined;
+    var scratch: tls.Server.Scratch = .init;
+    try conn.accept(io, streamFor(ctx.fd), .{
+        .cert_chain = &.{test_cert_der},
+        .signer = key.signer(),
+        .record_size_limit = small_record_limit,
+    }, &scratch);
+    defer conn.deinit();
+
+    ctx.writer_buffer_len = conn.writer().buffer.len;
+    ctx.ready.open();
+
+    var request: [small_request_len]u8 = undefined;
+    try conn.reader().readSliceAll(&request);
+    for (request, 0..) |byte, i| {
+        if (byte != smallRequestByte(i)) return error.RequestCorrupted;
+    }
+
+    var response: [small_response_len]u8 = undefined;
+    for (&response, 0..) |*byte, i| byte.* = smallResponseByte(i);
+    const w = conn.writer();
+    try w.writeAll(response[0 .. small_max_plaintext / 2]);
+    try w.writeAll(response[small_max_plaintext / 2 ..]);
+    try w.flush();
+    conn.close();
+}
+
+const rebase_server_ack = "ok";
+
+const RebaseServerCtx = struct {
+    fd: posix.fd_t,
+    ready: Gate = .{},
+    done: Gate = .{},
+    received_len: usize = 0,
+    corrupt_at: ?usize = null,
+    err: ?anyerror = null,
+};
+
+fn rebaseServerRun(ctx: *RebaseServerCtx) void {
+    defer ctx.done.open();
+    rebaseServerExchange(ctx) catch |err| {
+        ctx.err = err;
+    };
+}
+
+fn rebaseServerExchange(ctx: *RebaseServerCtx) !void {
+    const io = testIo();
+    var key: tls_core.signature.PrivateKey = try .fromP256Scalar(
+        @ptrCast(test_scalar[0..32]),
+    );
+    defer key.deinit();
+
+    var conn: tls.Server = undefined;
+    var scratch: tls.Server.Scratch = .init;
+    try conn.accept(io, streamFor(ctx.fd), .{
+        .cert_chain = &.{test_cert_der},
+        .signer = key.signer(),
+        .record_size_limit = small_record_limit,
+    }, &scratch);
+    defer conn.deinit();
+
+    ctx.ready.open();
+
+    var received: [small_request_len]u8 = undefined;
+    try conn.reader().readSliceAll(&received);
+    ctx.received_len = received.len;
+    for (received, 0..) |byte, i| {
+        if (byte != smallRequestByte(i)) {
+            ctx.corrupt_at = i;
+            break;
+        }
+    }
+
+    // Acknowledge even a corrupted request so the client can finish cleanly
+    // and inspect `corrupt_at` rather than failing on the transport read.
+    const w = conn.writer();
+    try w.writeAll(rebase_server_ack);
+    try w.flush();
+    conn.close();
+}
+
+const RebaseWriteMode = enum { byte, slice };
+
+fn writeRebasedRequest(
+    w: *Io.Writer,
+    request: []const u8,
+    preserve: usize,
+    mode: RebaseWriteMode,
+) Io.Writer.Error!void {
+    switch (mode) {
+        .byte => for (request) |byte| try w.writeBytePreserve(preserve, byte),
+        .slice => {
+            var rest = request;
+            while (rest.len > 0) {
+                const chunk_len = @min(rest.len, 100);
+                const dest = try w.writableSlicePreserve(preserve, chunk_len);
+                @memcpy(dest, rest[0..chunk_len]);
+                rest = rest[chunk_len..];
+            }
+        },
+    }
 }
 
 // ───────────────────────────────
@@ -886,6 +1163,171 @@ test "split halves: KeyUpdate response precedes concurrent application data" {
     try testing.expectEqualStrings("go", read_ctx.data[0..read_ctx.len]);
 
     conn.close();
+}
+
+// RFC 8446 §4.6.3, §5.2 — a reader-side KeyUpdate response uses control_out,
+// so it cannot clobber plaintext the Writer has staged in out[header_len..].
+test "split halves: KeyUpdate response leaves buffered writer plaintext intact" {
+    const io = testIo();
+    const fds = try socketPair();
+    defer _ = std.c.close(fds[0]);
+
+    var sctx: BufferedKeyUpdateServerCtx = .{ .fd = fds[1] };
+    const server_thread = try std.Thread.spawn(
+        .{},
+        bufferedKeyUpdateServerRun,
+        .{&sctx},
+    );
+    defer server_thread.join();
+
+    var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{
+        .host = test_host,
+        .verify = .insecure,
+    }, &scratch);
+    defer conn.deinit();
+    try sctx.ready.wait();
+
+    const w = conn.writer();
+    try w.writeAll(buffered_key_update_payload);
+    try testing.expectEqualStrings(buffered_key_update_payload, w.buffered());
+    try testing.expectEqualStrings(
+        buffered_key_update_payload,
+        conn.out.data[frame.header_len .. frame.header_len + buffered_key_update_payload.len],
+    );
+
+    var read_ctx: ClientReadCtx = .{ .conn = &conn };
+    const reader_thread = try std.Thread.spawn(.{}, clientReadRun, .{&read_ctx});
+    defer reader_thread.join();
+    errdefer conn.abort();
+    try waitState(&conn, state_rx_busy);
+    sctx.release.open();
+
+    try sctx.response_seen.wait();
+    // The response went out through `control_out`; the staged plaintext in
+    // `out` is untouched and still exactly what the Writer reports.
+    try testing.expectEqualStrings(buffered_key_update_payload, w.buffered());
+    try testing.expectEqualStrings(
+        buffered_key_update_payload,
+        conn.out.data[frame.header_len .. frame.header_len + buffered_key_update_payload.len],
+    );
+
+    try w.flush();
+    try testing.expectEqual(@as(usize, 0), w.buffered().len);
+
+    try read_ctx.done.wait();
+    try sctx.done.wait();
+    if (read_ctx.err) |err| return err;
+    try testing.expectEqualStrings("ok", read_ctx.data[0..read_ctx.len]);
+    if (sctx.err) |err| return err;
+    conn.close();
+}
+
+// RFC 8449 §4, RFC 8446 §5.1 — a small negotiated record_size_limit caps the
+// Writer's slice of `out`; buffered and direct writes split across records and
+// round-trip byte-exact in both directions.
+test "writer: small record_size_limit caps and preserves buffered writes" {
+    const io = testIo();
+    const fds = try socketPair();
+    defer _ = std.c.close(fds[0]);
+
+    var sctx: RecordLimitServerCtx = .{ .fd = fds[1] };
+    const server_thread = try std.Thread.spawn(.{}, recordLimitServerRun, .{&sctx});
+    defer server_thread.join();
+
+    // An oversized `write_buffer` adds no storage and is capped at the
+    // negotiated outbound fragment once connected.
+    const CappedClient = tls.ClientWith(.{
+        .write_buffer = frame.max_plaintext_len * 2,
+    });
+    var conn: CappedClient = undefined;
+    var scratch: CappedClient.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{
+        .host = test_host,
+        .verify = .insecure,
+        .record_size_limit = small_record_limit,
+    }, &scratch);
+    defer conn.deinit();
+    try sctx.ready.wait();
+
+    try testing.expectEqual(small_max_plaintext, conn.hs.maxOutboundPlaintext());
+    try testing.expectEqual(conn.hs.maxOutboundPlaintext(), conn.writer().buffer.len);
+    try testing.expectEqual(small_max_plaintext, sctx.writer_buffer_len);
+
+    var request: [small_request_len]u8 = undefined;
+    for (&request, 0..) |*byte, i| byte.* = smallRequestByte(i);
+    const w = conn.writer();
+    // Stage a partial buffer, then overflow it: drain encrypts the staged
+    // plaintext in place before sending the remaining chunks.
+    const buffered = small_max_plaintext / 2;
+    try w.writeAll(request[0..buffered]);
+    try testing.expectEqual(@as(usize, buffered), w.buffered().len);
+    try w.writeAll(request[buffered..]);
+    try w.flush();
+
+    var response: [small_response_len]u8 = undefined;
+    try conn.reader().readSliceAll(&response);
+    for (response, 0..) |byte, i| {
+        try testing.expectEqual(smallResponseByte(i), byte);
+    }
+
+    conn.close();
+    try sctx.done.wait();
+    if (sctx.err) |err| return err;
+}
+
+// RFC 8446 §5.2 — the Writer rebases by draining staged plaintext in place.
+// Encryption writes the content-type byte and 16-byte tag immediately past
+// the drained plaintext, where defaultRebase keeps the preserved tail. The
+// preserved bytes must reach the peer intact for preserve below, at, and
+// above the 17-byte trailer.
+test "writer: rebase preserves staged plaintext across a record boundary" {
+    const io = testIo();
+    const cases = [_]struct { preserve: usize, mode: RebaseWriteMode }{
+        .{ .preserve = 8, .mode = .byte },
+        .{ .preserve = 17, .mode = .byte },
+        .{ .preserve = 32, .mode = .byte },
+        .{ .preserve = 8, .mode = .slice },
+        .{ .preserve = 17, .mode = .slice },
+        .{ .preserve = 32, .mode = .slice },
+    };
+    for (cases) |case| {
+        const fds = try socketPair();
+        defer _ = std.c.close(fds[0]);
+
+        var sctx: RebaseServerCtx = .{ .fd = fds[1] };
+        const server_thread = try std.Thread.spawn(.{}, rebaseServerRun, .{&sctx});
+        defer server_thread.join();
+
+        var conn: tls.Client = undefined;
+        var scratch: tls.Client.Scratch = .init;
+        try conn.connect(io, streamFor(fds[0]), .{
+            .host = test_host,
+            .verify = .insecure,
+            .record_size_limit = small_record_limit,
+        }, &scratch);
+        defer conn.deinit();
+        try sctx.ready.wait();
+
+        try testing.expectEqual(small_max_plaintext, conn.writer().buffer.len);
+
+        var request: [small_request_len]u8 = undefined;
+        for (&request, 0..) |*byte, i| byte.* = smallRequestByte(i);
+        const w = conn.writer();
+        try writeRebasedRequest(w, &request, case.preserve, case.mode);
+        try w.flush();
+
+        var ack: [rebase_server_ack.len]u8 = undefined;
+        try conn.reader().readSliceAll(&ack);
+        try testing.expectEqualStrings(rebase_server_ack, &ack);
+
+        conn.close();
+        try sctx.done.wait();
+        try testing.expectEqual(@as(?usize, null), sctx.corrupt_at);
+        try testing.expectEqual(small_request_len, sctx.received_len);
+        if (sctx.err) |err| return err;
+    }
 }
 
 // RFC 8446 §4.6.3 — every application-data boundary drains a KeyUpdate
@@ -1053,7 +1495,12 @@ test "split halves: torn TX poisons later writes" {
     try testing.expectEqual(TearWriteState.idle, tear_write_state);
     try testing.expect(conn.state.load(.acquire) & state_tx_poisoned != 0);
     try testing.expect(conn.hs.established.session.hasPendingWrite());
+    // The staged plaintext was consumed before encryption, so `buffered()`
+    // never exposes the ciphertext the failed record left in `out`.
+    try testing.expectEqual(@as(usize, 0), w.buffered().len);
 
+    // A later record drain still reports TxPoisoned, not a reused sequence.
+    try w.writeAll("second");
     try testing.expectError(error.WriteFailed, w.flush());
     try testing.expectEqual(error.TxPoisoned, conn.writeError().?);
 
@@ -1206,11 +1653,19 @@ test "deinit zeroes the wrapper's own buffers, including the retained chain" {
     try testing.expect(mem.find(u8, &conn.peer_chain_storage.data, test_cert_der) != null);
     try testing.expect(mem.find(u8, &conn.read_storage.data, "secret-payload") != null);
 
+    // close_notify populates `control_out`, while handshake records remain in
+    // `out`; teardown must wipe both.
+    conn.closeWrite();
+    try testing.expect(!mem.allEqual(u8, &conn.out.data, 0));
+    try testing.expect(!mem.allEqual(u8, &conn.control_out, 0));
+
     conn.deinit();
 
     try testing.expect(mem.allEqual(u8, &conn.peer_chain_storage.data, 0));
     try testing.expect(mem.allEqual(u8, &conn.read_storage.data, 0));
     try testing.expect(mem.allEqual(u8, &conn.storage.data, 0));
+    try testing.expect(mem.allEqual(u8, &conn.out.data, 0));
+    try testing.expect(mem.allEqual(u8, &conn.control_out, 0));
     try testing.expect(mem.allEqual(u8, &scratch.reassembly.data, 0));
 
     server.join();

@@ -169,6 +169,16 @@ pub fn sendApplicationData(
     return handshake.sendApplicationData(self, plaintext, out);
 }
 
+/// Serialize and encrypt prepared plaintext already staged in `out` under the
+/// current TX key. Refuses while a KeyUpdate response is owed (RFC 8446 §4.6.3).
+pub fn sendPreparedApplicationData(
+    self: *EstablishedSession,
+    plaintext_len: usize,
+    out: []u8,
+) SendError![]u8 {
+    return handshake.sendPreparedApplicationData(self, plaintext_len, out);
+}
+
 /// Send an alert through the established record path (encrypted).
 /// close_notify is a warning-level alert; everything else is fatal
 /// (RFC 8446 §6.1, §6.2).
