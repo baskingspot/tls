@@ -800,12 +800,14 @@ test "tls-to-tls TCP KeyUpdate round trip with ChaCha20-Poly1305" {
 
     var random: tls.Random = .empty;
     entropy.fill(&random.data);
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var hs: tls.ClientHandshake = .init(.{
         .keypairs = try .init(client_keypair),
         .host_name = "ztls.server.test",
         .now_sec = 0,
         .random = random,
         .insecure_no_chain_anchor = true,
+        .leaf_key_storage = &leaf_key_storage,
     });
     defer hs.deinit();
 
@@ -1154,6 +1156,7 @@ fn clientInteropConfigured(
         null;
     const groups = [_]tls.kex.NamedGroup{hybrid_group orelse .x25519_mlkem768};
     const kem_groups = [_]tls.kex.NamedGroup{kem_group orelse .mlkem768};
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var hs_config: tls.ClientHandshake.Config = .{
         .keypairs = keypairs,
         .host_name = policy.host_name,
@@ -1162,6 +1165,7 @@ fn clientInteropConfigured(
         .insecure_no_chain_anchor = true,
         .alpn_protocols = &.{alpn_protocol},
         .record_size_limit = policy.record_size_limit,
+        .leaf_key_storage = &leaf_key_storage,
     };
     if (source == .configured) {
         hs_config.hybrid = if (hybrid_group != null) .{
@@ -1274,6 +1278,7 @@ fn clientInteropCaptureTicket(stream: Stream) !tls.ClientHandshake.SessionTicket
     var random: tls.Random = .empty;
     entropy.fill(&random.data);
 
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var hs: tls.ClientHandshake = .init(.{
         .keypairs = try .init(kp),
         .host_name = "localhost",
@@ -1281,6 +1286,7 @@ fn clientInteropCaptureTicket(stream: Stream) !tls.ClientHandshake.SessionTicket
         .random = random,
         .insecure_no_chain_anchor = true,
         .alpn_protocols = &.{alpn_protocol},
+        .leaf_key_storage = &leaf_key_storage,
     });
     defer hs.deinit();
 
@@ -1358,6 +1364,7 @@ fn clientInteropResume(stream: Stream, ticket: *const tls.ClientHandshake.Sessio
     var random: tls.Random = .empty;
     entropy.fill(&random.data);
 
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var hs: tls.ClientHandshake = .init(.{
         .keypairs = try .init(kp),
         .host_name = "localhost",
@@ -1365,6 +1372,7 @@ fn clientInteropResume(stream: Stream, ticket: *const tls.ClientHandshake.Sessio
         .random = random,
         .insecure_no_chain_anchor = true,
         .alpn_protocols = &.{alpn_protocol},
+        .leaf_key_storage = &leaf_key_storage,
     });
     defer hs.deinit();
 
@@ -1437,6 +1445,7 @@ fn clientEarlyDataInterop(
     var random: tls.Random = .empty;
     entropy.fill(&random.data);
 
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var hs: tls.ClientHandshake = .init(.{
         .keypairs = try .init(kp),
         .host_name = "localhost",
@@ -1444,6 +1453,7 @@ fn clientEarlyDataInterop(
         .random = random,
         .insecure_no_chain_anchor = true,
         .alpn_protocols = &.{alpn_protocol},
+        .leaf_key_storage = &leaf_key_storage,
     });
     defer hs.deinit();
 
@@ -2101,6 +2111,7 @@ fn serveClientAuth(stream: Stream) !void {
     const supported = [_]tls.CipherSuite{.aes_128_gcm_sha256};
     var signer = try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]);
     defer signer.deinit();
+    var leaf_key_storage: [tls.ServerHandshake.leaf_key_storage_len]u8 = undefined;
     var hs: tls.ServerHandshake = .init(
         .{
             .supported_suites = &supported,
@@ -2112,6 +2123,7 @@ fn serveClientAuth(stream: Stream) !void {
         .{
             .keypairs = try .init(server_keypair),
             .random = server_random,
+            .leaf_key_storage = &leaf_key_storage,
         },
     );
     defer hs.deinit();
@@ -2285,6 +2297,7 @@ fn clientInteropWithCreds(stream: Stream, credential: ServerCredential) !void {
         .mldsa65 => &fixtures.mldsa65_client_der,
         .ed25519 => return error.UnsupportedCredential,
     };
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var hs: tls.ClientHandshake = .init(.{
         .keypairs = try .init(kp),
         .host_name = "localhost",
@@ -2293,6 +2306,7 @@ fn clientInteropWithCreds(stream: Stream, credential: ServerCredential) !void {
         .insecure_no_chain_anchor = true,
         .alpn_protocols = &.{alpn_protocol},
         .credentials = try .init(.init(&.{client_cert_der}), client_signer.signer()),
+        .leaf_key_storage = &leaf_key_storage,
     });
     defer hs.deinit();
 

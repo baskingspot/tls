@@ -46,7 +46,7 @@ pub const ClientKeyPair = struct {
 
     /// Encode the draft-ietf-tls-mlkem §4.1 ClientHello key_exchange value.
     pub fn publicKey(self: *const ClientKeyPair, out: []u8) Error![]u8 {
-        return mlkem.publicKey(&self.mlkem_key, out);
+        return mlkem.publicKey(&self.mlkem_key, try parameterSet(self.group), out);
     }
 };
 
@@ -86,11 +86,25 @@ pub fn decapsulate(
     const parameter_set = try parameterSet(client_key.group);
     if (server_share.len != parameter_set.ciphertextLen())
         return error.MalformedKeyShare;
-    return mlkem.decapsulate(&client_key.mlkem_key, server_share, shared_secret_out);
+    return mlkem.decapsulate(
+        &client_key.mlkem_key,
+        parameter_set,
+        server_share,
+        shared_secret_out,
+    );
 }
 
 fn parameterSet(group: NamedGroup) Error!ParameterSet {
     return group.kemParameterSet() orelse error.UnsupportedGroup;
+}
+
+// #269 — `group` alone determines the parameter set, so the client keypair
+// must not carry a second copy. On libcrypto the raw key is an 8-byte pointer
+// and the pair fits in 16 bytes (was 24).
+test "standalone ClientKeyPair does not duplicate the parameter set" {
+    try testing.expectEqual(@sizeOf(mlkem.RawKey), @sizeOf(mlkem.KeyHandle));
+    if (comptime @sizeOf(mlkem.RawKey) == @sizeOf(usize))
+        try testing.expectEqual(@as(usize, 16), @sizeOf(ClientKeyPair));
 }
 
 // draft-ietf-tls-mlkem §4.1-§4.2 — both parameter sets exchange exact-size

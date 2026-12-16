@@ -103,6 +103,7 @@ pub fn main(init: std.process.Init) !void {
     if (selected_group == .secp384r1 or selected_group == .secp384r1_mlkem1024)
         keypairs.useP384(try .generate());
     const hybrid_groups = [_]tls.kex.NamedGroup{selected_group orelse .x25519_mlkem768};
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var config: tls.ClientHandshake.Config = .{
         .keypairs = keypairs,
         .host_name = cert_host_name,
@@ -111,6 +112,7 @@ pub fn main(init: std.process.Init) !void {
         .bundle = if (trust_path != null) &bundle else null,
         .insecure_no_chain_anchor = insecure_no_chain_anchor,
         .alpn_protocols = &.{ "h2", "http/1.1" },
+        .leaf_key_storage = &leaf_key_storage,
     };
     if (selected_group) |group| {
         if (group.hybridSpec() != null) config.hybrid = .{

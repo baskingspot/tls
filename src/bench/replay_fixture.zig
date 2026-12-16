@@ -26,6 +26,7 @@ const rfc8448 = @import("rfc8448.zig");
 /// hold one ClientHello record. The error set is inferred: this is a test and
 /// benchmark helper, not public API.
 pub fn replayHandshake(records: []const u8, out: []u8) !void {
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var hs: tls.ClientHandshake = .init(.{
         .keypairs = .initWithP256(
             rfc8448.client_keypair,
@@ -39,6 +40,7 @@ pub fn replayHandshake(records: []const u8, out: []u8) !void {
         // The capture replays bytes; its self-signed server certificate has no
         // anchor in any store. The generator uses the same setting.
         .insecure_no_chain_anchor = true,
+        .leaf_key_storage = &leaf_key_storage,
     });
     defer hs.deinit();
     _ = try hs.start(out);

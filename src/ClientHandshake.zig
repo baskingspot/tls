@@ -184,7 +184,7 @@ test "start validates hybrid policy before key generation and output" {
 
     var out: [max_out_len]u8 = @splat(0xaa);
     try testing.expectError(error.InvalidHybridPolicy, client.start(&out));
-    try testing.expect(client.core.kem_key == null);
+    try testing.expectEqual(ClientHandshake.State.start, client.state());
     try testing.expect(mem.allEqual(u8, &out, 0xaa));
 }
 
@@ -458,6 +458,10 @@ pub const ClientCredentials = handshake_core.Credentials;
 /// Comfortable default for handshake-message reassembly across records.
 pub const recommended_handshake_storage = 4 * frame.max_plaintext_len;
 pub const Storage = buffer.Array(u8, recommended_handshake_storage);
+/// Caller-owned storage for the verified leaf public key between Certificate
+/// and CertificateVerify. Certificated handshakes require at least this many
+/// bytes in `Config.leaf_key_storage` or `StorageBinding.leaf_key_storage`.
+pub const leaf_key_storage_len = handshake_core.leaf_key_storage_len;
 pub const KeyPairs = handshake_key_pairs.KeyPairs;
 pub const HybridPolicyError = capabilities.HybridPolicyError;
 pub const HybridPolicy = capabilities.HybridPolicy;
@@ -517,6 +521,11 @@ pub const Config = struct {
     key_share_groups: ?[]const NamedGroup = null,
     /// Caller-owned storage for handshake messages spanning records.
     reassembly: ?[]u8 = null,
+    /// Caller-owned storage for the verified leaf public key between
+    /// Certificate and CertificateVerify (`leaf_key_storage_len` bytes).
+    /// Required when the server authenticates with a certificate; a PSK-only
+    /// handshake needs none.
+    leaf_key_storage: ?[]u8 = null,
     /// Optional retention of the verified peer chain, leaf first.
     peer_cert_buffer: ?[]u8 = null,
     /// Chain and signer used only when the server requests client authentication.
@@ -648,6 +657,7 @@ pub const PskStart = union(enum) {
 /// Buffers whose addresses are stable only after an enclosing wrapper is pinned.
 pub const StorageBinding = struct {
     reassembly: ?[]u8 = null,
+    leaf_key_storage: ?[]u8 = null,
     peer_certificate: ?[]u8 = null,
 };
 
@@ -710,6 +720,7 @@ pub fn init(config: Config) ClientHandshake {
     core.allowed_extensions = config.extra_extensions;
     core.required_extensions = config.required_extensions;
     core.traffic_secret_storage = config.traffic_secrets;
+    if (config.leaf_key_storage) |buf| core.useLeafKeyStorage(buf);
     if (config.peer_extensions) |sink| core.extension_sink = sink.*;
     return .{
         .core = core,
@@ -740,6 +751,10 @@ pub fn bindStorage(self: *ClientHandshake, storage: StorageBinding) void {
     if (storage.reassembly) |buf| {
         assert(self.handshake_buf.len == 0);
         self.handshake_buf = .init(buf);
+    }
+    if (storage.leaf_key_storage) |buf| {
+        assert(self.state() == .start);
+        self.core.useLeafKeyStorage(buf);
     }
     if (storage.peer_certificate) |buf| {
         assert(self.state() == .start);
@@ -910,7 +925,6 @@ fn frameClientHello(self: *ClientHandshake, out: []u8, msg: []const u8) StartErr
 
 pub fn start(self: *ClientHandshake, out: []u8) StartError![]const u8 {
     assert(self.state() == .start);
-    assert(self.core.kem_key == null);
     if (out.len < frame.header_len) return error.BufferTooShort;
     try validateHybridPolicy(self.core.hybrid, &self.core.keypairs.?);
     var staged = self.*;
@@ -918,8 +932,7 @@ pub fn start(self: *ClientHandshake, out: []u8) StartError![]const u8 {
     staged.core.queue = .init(&slots);
     errdefer {
         staged.core.queue = .init(&.{});
-        if (staged.core.kem_key) |*key| key.deinit();
-        staged.core.deinitStandaloneKemKeys();
+        staged.core.deinit();
     }
     const msg = try staged.core.startEncoded(
         out[frame.header_len..],
@@ -940,7 +953,6 @@ pub fn startWithPsk(
     offer: PskStart,
 ) StartError![]const u8 {
     assert(self.state() == .start);
-    assert(self.core.kem_key == null);
     assert(self.early_tx == null);
     if (out.len < frame.header_len) return error.BufferTooShort;
     var staged = self.*;
@@ -949,8 +961,7 @@ pub fn startWithPsk(
     errdefer {
         staged.core.queue = .init(&.{});
         if (staged.early_tx) |*early| early.deinit();
-        if (staged.core.kem_key) |*key| key.deinit();
-        staged.core.deinitStandaloneKemKeys();
+        staged.core.deinit();
     }
     const msg = switch (offer) {
         .resumption => |resumption| try staged.startResumption(out, resumption),
@@ -1109,18 +1120,25 @@ fn makeRecordLayers(
 pub fn processServerHello(self: *ClientHandshake, msg: []const u8) ServerHelloError!void {
     assert(self.state() == .wait_sh);
     var staged = self.*;
-    try staged.processServerHelloInPlace(msg);
+    var retired: RetiredLayers = .{};
+    errdefer retired.secureZeroMovedFrom();
+    try staged.processServerHelloInPlace(msg, &retired);
+    retired.deinit();
     self.* = staged;
 }
 
 /// Accept ServerHello on an already-staged engine. The caller owns rollback:
 /// `handleHandshakeRecord` staged once, and public `processServerHello` stages
 /// once around this call.
-fn processServerHelloInPlace(self: *ClientHandshake, msg: []const u8) ServerHelloError!void {
+fn processServerHelloInPlace(
+    self: *ClientHandshake,
+    msg: []const u8,
+    retired: *RetiredLayers,
+) ServerHelloError!void {
     assert(self.state() == .wait_sh);
     var slots: [8]level.Output = undefined;
     self.core.queue = .init(&slots);
-    try self.core.provide(.plaintext, msg);
+    try self.core.provideRetiringKemKeys(.plaintext, msg, &retired.kem);
     const secrets = self.core.handshakeSecrets().?;
     const layers = try makeRecordLayers(
         self.core.selectedSuite().?,
@@ -1154,11 +1172,12 @@ fn processHelloRetryRequestInPlace(
     const group = try self.core.acceptHelloRetryRequest(.plaintext, msg);
     const available = out.len - frame.header_len;
     const limited = out[frame.header_len..][0..@min(available, frame.max_plaintext_len)];
-    const encoded = self.core.sendClientHello2(
+    const encoded = self.core.sendClientHello2RetiringKemKeys(
         group,
         self.random,
         self.core.keypairs.?,
         limited,
+        &retired.kem,
     ) catch |err| switch (err) {
         error.BufferTooShort => if (available > frame.max_plaintext_len)
             return error.ClientHelloTooLarge
@@ -1193,11 +1212,13 @@ const RetiredLayers = struct {
     rx: ?RecordLayer.Rx = null,
     tx: ?RecordLayer.Tx = null,
     early: ?RecordLayer.Tx = null,
+    kem: handshake_core.KemKeys = .empty,
 
     fn deinit(self: *RetiredLayers) void {
         if (self.rx) |*layer| layer.deinit();
         if (self.tx) |*layer| layer.deinit();
         if (self.early) |*layer| layer.deinit();
+        self.kem.deinit();
         self.* = undefined;
     }
 
@@ -1205,6 +1226,9 @@ const RetiredLayers = struct {
         if (self.rx) |*layer| layer.secureZeroMovedFrom();
         if (self.tx) |*layer| layer.secureZeroMovedFrom();
         if (self.early) |*layer| layer.secureZeroMovedFrom();
+        // On rollback the outer staged copy still owns the same backend
+        // handles; zero this transaction's copy without freeing them.
+        crypto.secureZero(u8, mem.asBytes(&self.kem));
     }
 };
 
@@ -1386,7 +1410,7 @@ fn processHandshakeRecord(
             if (hdr.length() == 0) return error.UnexpectedRecord;
             const msg = record[frame.header_len..][0..hdr.length()];
             if (try self.processHelloRetryRequestInPlace(msg, out, retired)) |ch2| return ch2;
-            try self.processServerHelloInPlace(msg);
+            try self.processServerHelloInPlace(msg, retired);
             return null;
         },
         .application_data => {
@@ -1429,7 +1453,7 @@ fn processHandshakeAlert(
 }
 
 fn validateHrrOffer(self: *const ClientHandshake, msg: []const u8) HelloRetryRequestError!void {
-    const waiting = self.core.phase.wait_server_hello;
+    const waiting = &self.core.phase.wait_server_hello;
     const parsed = try server_hello.parseHelloRetryRequestWithSessionIdEcho(
         msg,
         waiting.offer.legacy_session_id.constSlice(),
@@ -1913,10 +1937,21 @@ test "deriveHandshakeKeys: RFC 8448 §3 server handshake key/iv/finished" {
     }, &hs.core.suite.sha256.server_finished_key.data);
 }
 
+// Shared by tests that hold at most one certificate-verifying client at a
+// time; the runner executes tests sequentially and the caller owns wiping
+// this lent storage.
+var test_leaf_key_storage: [leaf_key_storage_len]u8 = undefined;
+
 // RFC 8448 §3 client ephemeral X25519 keypair (secret + the public from the
 // ClientHello key_share).
 fn testConfig(keypair: x25519.KeyPair) !Config {
-    return .{ .keypairs = try .init(keypair), .host_name = null, .now_sec = 0, .random = .zero };
+    return .{
+        .keypairs = try .init(keypair),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .leaf_key_storage = &test_leaf_key_storage,
+    };
 }
 
 const p256_client_seed: p256.SecretKey = .init(.{
@@ -1974,6 +2009,7 @@ test "processServerHello: accepts secp256r1 key_share" {
     const client_p256 = try p256.KeyPair.generateDeterministic(p256_client_seed);
     const server_p256 = try p256.KeyPair.generateDeterministic(p256_server_seed);
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = .initWithP256(rfc8448_client_keypair, client_p256),
         .host_name = null,
         .now_sec = 0,
@@ -2010,6 +2046,7 @@ test "processServerHello: rejects invalid secp256r1 point" {
     var bad_p256: p256.PublicKey = .init(@splat(0));
     bad_p256.data[0] = 0x04;
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = .initWithP256(rfc8448_client_keypair, client_p256),
         .host_name = null,
         .now_sec = 0,
@@ -3871,6 +3908,7 @@ test "processHelloRetryRequest rejects an oversized ClientHello2" {
     const identity: [16000]u8 = @splat(0x61);
     const psk: [32]u8 = @splat(0x42);
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -4014,6 +4052,7 @@ test "processServerHello rejects selected PSK with incompatible cipher suite has
     const client_keypair: x25519.KeyPair = .generate();
     const server_keypair: x25519.KeyPair = .generate();
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(client_keypair),
         .host_name = null,
         .now_sec = 0,
@@ -4074,6 +4113,7 @@ test "handleRecord: PSK-offering client rejects bare Finished unless server sele
 
     // ---- Adversarial case: server declines the PSK but tries a bare Finished. ----
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(client_kp),
         .host_name = null,
         .now_sec = 0,
@@ -4128,6 +4168,7 @@ test "handleRecord: PSK-offering client rejects bare Finished unless server sele
 
     // ---- Legitimate case: server selects the PSK and sends a valid bare Finished. ----
     var client2: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(client_kp),
         .host_name = null,
         .now_sec = 0,
@@ -4574,6 +4615,7 @@ fn setupZeroRttClientForFuzz(
     alpn_protocols: AlpnProtocols,
 ) !ClientHandshake {
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = .initWithP256(
             rfc8448_client_keypair,
             try p256.KeyPair.generateDeterministic(p256_client_seed),
@@ -4833,6 +4875,7 @@ fn hrrTestKeyPairs() !KeyPairs {
 // KeyShareEntry in ClientHello1.
 test "processHelloRetryRequest: rejects already-offered key_share group" {
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try hrrTestKeyPairs(),
         .host_name = null,
         .now_sec = 0,
@@ -4865,6 +4908,7 @@ test "processHelloRetryRequest: rejects already-offered key_share group" {
 test "processHelloRetryRequest: secp256r1 selected produces ClientHello2" {
     const client_p256 = try p256.KeyPair.generateDeterministic(p256_client_seed);
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = .initWithP256(rfc8448_client_keypair, client_p256),
         .host_name = null,
         .now_sec = 0,
@@ -4893,6 +4937,7 @@ test "processHelloRetryRequest: secp256r1 selected produces ClientHello2" {
 // Verify the collapse by computing the expected transcript independently.
 test "processHelloRetryRequest: transcript collapse matches §4.4.1" {
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try hrrTestKeyPairs(),
         .host_name = null,
         .now_sec = 0,
@@ -4932,6 +4977,7 @@ test "processHelloRetryRequest: removes PSK with incompatible hash" {
     if (!capabilities.supportsHybridGroup(.client, group)) return error.SkipZigTest;
 
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try hrrTestKeyPairs(),
         .host_name = null,
         .now_sec = 0,
@@ -4963,6 +5009,7 @@ test "processHelloRetryRequest: removes PSK with incompatible hash" {
 // abort with unexpected_message.
 test "processHelloRetryRequest: rejects second HRR" {
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try hrrTestKeyPairs(),
         .host_name = null,
         .now_sec = 0,
@@ -4989,6 +5036,7 @@ test "processHelloRetryRequest: rejects second HRR" {
 // RFC 8446 §4.1.4 — HRR selected_group must be one the client offered.
 test "processHelloRetryRequest: rejects unoffered selected_group" {
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try hrrTestKeyPairs(),
         .host_name = null,
         .now_sec = 0,
@@ -5013,6 +5061,7 @@ test "processHelloRetryRequest: rejects unoffered selected_group" {
 // RFC 8446 §4.1.3 — after HRR, the ServerHello cipher suite must match the HRR.
 test "processServerHello: post-HRR rejects mismatched cipher suite" {
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try hrrTestKeyPairs(),
         .host_name = null,
         .now_sec = 0,
@@ -5045,6 +5094,7 @@ test "processServerHello: post-HRR rejects mismatched cipher suite" {
 // HRR selected_group.
 test "processServerHello: post-HRR rejects mismatched key_share group" {
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try hrrTestKeyPairs(),
         .host_name = null,
         .now_sec = 0,
@@ -5079,6 +5129,7 @@ test "processServerHello: post-HRR rejects mismatched key_share group" {
 test "processServerHello: post-HRR accepts matching ServerHello" {
     const server_p256 = try p256.KeyPair.generateDeterministic(p256_server_seed);
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try hrrTestKeyPairs(),
         .host_name = null,
         .now_sec = 0,
@@ -5119,6 +5170,7 @@ test "processServerHello: post-HRR accepts matching ServerHello" {
 // SNI when the caller reuses the ClientHello1 output buffer for the retry.
 test "handleRecord: HRR preserves SNI when reusing the ClientHello buffer" {
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try hrrTestKeyPairs(),
         .host_name = "localhost",
         .now_sec = 0,
@@ -5176,6 +5228,7 @@ test "processHelloRetryRequest: returns null for normal ServerHello" {
 // cookie verbatim in the cookie extension.
 test "processHelloRetryRequest: HRR with cookie echoes cookie in CH2" {
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try hrrTestKeyPairs(),
         .host_name = null,
         .now_sec = 0,
@@ -5351,6 +5404,7 @@ test "processServerHello: failed key exchange rolls back the transcript union" {
 test "processHelloRetryRequest: BufferTooShort rolls back; retry succeeds" {
     const client_p256 = try p256.KeyPair.generateDeterministic(p256_client_seed);
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = .initWithP256(rfc8448_client_keypair, client_p256),
         .host_name = null,
         .now_sec = 0,
@@ -5563,13 +5617,14 @@ fn expectSameSessionTicket(expected: SessionTicket, actual: SessionTicket) !void
 
 // #271 — the client established session must stay compact: a client slot keeps
 // one ClientHandshake per worker and one EstablishedClientSession per live
-// connection. 224 B on OpenSSL (vs 4,720 B ClientHandshake, 21x smaller),
-// 1,376 B on AWS-LC, 1,360 B on BoringSSL, and 1,152 B on native.
+// connection. 224 B on OpenSSL (vs 4,720 B ClientHandshake before #269, 2,104 B
+// after the inline leaf key and KEM keys left the fixed struct), 1,376 / 3,832
+// on AWS-LC, 1,360 / 3,800 on BoringSSL, and 1,152 / 3,696 on native.
 test "EstablishedClientSession: struct stays compact against the handshake engine" {
     const ratio = switch (backend.active) {
-        .openssl, .@"openssl-approved" => 20,
-        .@"aws-lc", .@"aws-lc-approved", .boringssl => 4,
-        .native => 5,
+        .openssl, .@"openssl-approved" => 8,
+        .@"aws-lc", .@"aws-lc-approved", .boringssl => 2,
+        .native => 3,
     };
     try testing.expect(@sizeOf(EstablishedClientSession) * ratio < @sizeOf(ClientHandshake));
     // The #271 OpenSSL target is <= 240 bytes; other lanes track the inline

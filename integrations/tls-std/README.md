@@ -644,8 +644,9 @@ pub fn serveOne(io: std.Io, listener: *std.Io.net.Server,
 `accept` builds the handshake engine and the handshake reassembly buffer
 inside `scratch`, drives the handshake there, and replaces the engine with the
 compact established session before it returns. `connect` does the same on the
-client side: the worker scratch holds `ClientHandshake` and reassembly, and
-the finished connection stores only `EstablishedClientSession`. On aarch64 with
+client side: the worker scratch holds `ClientHandshake`, reassembly, and the
+leaf public key storage, and the finished connection stores only
+`EstablishedClientSession`. On aarch64 with
 default buffers, a finished `tls.Server` is 83,128 bytes (OpenSSL) / 84,080
 (native) and a finished `tls.Client` is 83,160 / 84,112 — the engine and its
 reassembly are one per worker, not one per connection.

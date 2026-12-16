@@ -35,6 +35,7 @@ const Pair = struct {
     client_record: [tls.RecordBuffer.min_storage]u8,
     client_out: [frame.max_wire_record_len]u8,
     client_reassembly: [tls.ClientHandshake.recommended_handshake_storage]u8,
+    client_leaf_key: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined,
     client_rb: tls.RecordBuffer,
     client_pending: []const u8,
 
@@ -98,6 +99,7 @@ const Pair = struct {
             .insecure_no_chain_anchor = true,
             .alpn_protocols = alpn,
             .reassembly = &self.client_reassembly,
+            .leaf_key_storage = &self.client_leaf_key,
         });
         self.client_rb = .init(&self.client_record);
         self.client_pending = &.{};
@@ -113,6 +115,7 @@ const Pair = struct {
             .alpn_protocols = &.{ "http/1.1", "h2" },
             .record_size_limit = limit,
             .reassembly = &self.client_reassembly,
+            .leaf_key_storage = &self.client_leaf_key,
         });
         self.client_rb = .init(&self.client_record);
         self.client_pending = &.{};
@@ -284,14 +287,23 @@ test "server storage: established slots exclude handshake scratch" {
     try testing.expect(@sizeOf(Server) <= @sizeOf(tls.EstablishedSession) + 144);
     try testing.expectEqual(@as(usize, 24), @sizeOf(tls.RecordBuffer));
     // #270 shrank ServerHandshake below its old 4x headroom; the live slot is
-    // still less than half the handshake engine on every backend.
+    // still less than half the handshake engine on every backend. #269 removed
+    // the inline 2,594-byte leaf public key: ServerHandshake 4,760 -> 2,416
+    // OpenSSL, 4,144 AWS-LC, 4,112 BoringSSL, and 3,872 native.
+    const server_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
+        .openssl, .@"openssl-approved" => 2416,
+        .@"aws-lc", .@"aws-lc-approved" => 4144,
+        .boringssl => 4112,
+        .native => 3872,
+    };
+    try testing.expect(@sizeOf(tls.ServerHandshake) <= server_handshake_ceiling);
     try testing.expect(@sizeOf(Server) * 2 < @sizeOf(tls.ServerHandshake));
     try testing.expect(@sizeOf(Server.HandshakeScratch) > @sizeOf(tls.ServerHandshake));
     // #270 shares one 34,544-byte storage array for ClientHello reassembly and
     // the ServerHello response; splitting it back into separate reassembly and
-    // flight-output arrays adds 20,354 bytes, pushing the OpenSSL scratch from
-    // 39,528 to 59,882 bytes.
-    try testing.expect(@sizeOf(Server.HandshakeScratch) < 48 * 1024);
+    // flight-output arrays adds 20,354 bytes. #269 adds the 2,592-byte leaf
+    // key storage to the scratch: OpenSSL 39,608 B, native 41,072 B.
+    try testing.expect(@sizeOf(Server.HandshakeScratch) < 42 * 1024);
 }
 
 // #271 — a live client owns only its compact established session; the client
@@ -301,9 +313,20 @@ test "client storage: established slots exclude handshake scratch" {
     // OpenSSL 368 B, native 1,296 B: exactly 144 B over the embedded
     // EstablishedClientSession, mirroring Server.
     try testing.expect(@sizeOf(TransportClient) <= @sizeOf(tls.EstablishedClientSession) + 144);
+    // #269 removed the inline 2,594-byte leaf public key and phase-scoped the
+    // client KEM keys: ClientHandshake 4,720 -> 2,104 OpenSSL, 3,832 AWS-LC,
+    // 3,800 BoringSSL, and 3,696 native.
+    const client_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
+        .openssl, .@"openssl-approved" => 2104,
+        .@"aws-lc", .@"aws-lc-approved" => 3832,
+        .boringssl => 3800,
+        .native => 3696,
+    };
+    try testing.expect(@sizeOf(tls.ClientHandshake) <= client_handshake_ceiling);
     try testing.expect(@sizeOf(TransportClient) * 2 < @sizeOf(tls.ClientHandshake));
     try testing.expect(@sizeOf(TransportClient.HandshakeScratch) > @sizeOf(tls.ClientHandshake));
-    // OpenSSL 70,256 B, native 71,808 B: the engine plus 64 KiB reassembly.
+    // OpenSSL 70,232 B, native 71,824 B: the engine plus 64 KiB reassembly
+    // and the 2,592-byte leaf key storage.
     try testing.expect(@sizeOf(TransportClient.HandshakeScratch) < 73 * 1024);
     // OpenSSL 33,936 B, native 34,864 B: compact client, record, and out.
     try testing.expect(@sizeOf(SocketClient) < 36 * 1024);

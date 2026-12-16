@@ -109,12 +109,14 @@ pub fn main(init: std.process.Init) !void {
     var flight_buf: [1024]u8 = undefined;
     const server_flight_record = fixture("server_flight_record.b64", &flight_buf);
 
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var hs: tls.ClientHandshake = .init(.{
         .keypairs = try .init(client_keypair),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
         .insecure_no_chain_anchor = true,
+        .leaf_key_storage = &leaf_key_storage,
     });
     defer hs.deinit();
     // We replay the fixed §3 ClientHello (so the transcript matches the trace),

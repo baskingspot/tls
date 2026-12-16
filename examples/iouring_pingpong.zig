@@ -167,6 +167,7 @@ fn clientRun(io: Io, client_keypair: tls.x25519.KeyPair, actual_port: u16) !void
     var random: tls.Random = undefined;
     io.random(&random.data);
 
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var hs: tls.ClientHandshake = .init(.{
         .keypairs = try .init(client_keypair),
         .host_name = server_name,
@@ -174,6 +175,7 @@ fn clientRun(io: Io, client_keypair: tls.x25519.KeyPair, actual_port: u16) !void
         .random = random,
         .insecure_no_chain_anchor = true,
         .alpn_protocols = &.{alpn},
+        .leaf_key_storage = &leaf_key_storage,
     });
     defer hs.deinit();
 

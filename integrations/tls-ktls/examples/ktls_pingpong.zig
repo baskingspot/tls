@@ -456,6 +456,7 @@ fn runClient(
 
     var random: tls.Random = undefined;
     context.io.random(&random.data);
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var handshake: tls.ClientHandshake = .init(.{
         .keypairs = try .init(keypair),
         .host_name = server_name,
@@ -463,6 +464,7 @@ fn runClient(
         .random = random,
         .insecure_no_chain_anchor = true,
         .alpn_protocols = &.{"h2"},
+        .leaf_key_storage = &leaf_key_storage,
     });
     defer handshake.deinit();
 

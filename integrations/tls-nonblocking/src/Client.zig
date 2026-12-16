@@ -69,6 +69,8 @@ pub const HandshakeScratch = struct {
     /// Handshake-message reassembly for the handshake that is running now.
     /// Nothing reads it once the connection is established.
     reassembly: [Handshake.recommended_handshake_storage]u8 = undefined,
+    /// Leaf public key retained between Certificate and CertificateVerify.
+    leaf_key: [Handshake.leaf_key_storage_len]u8 = undefined,
 
     pub const init: HandshakeScratch = .{};
 };
@@ -145,6 +147,7 @@ pub fn init(
     if (buffers.record.len < RecordBuffer.min_storage) return error.BufferTooSmall;
     if (buffers.out.len < frame.max_wire_record_len) return error.BufferTooSmall;
     assert(config.reassembly == null);
+    assert(config.leaf_key_storage == null);
     var resolved = config;
     resolved.bundle = options.ca;
     resolved.insecure_no_chain_anchor = options.insecure_no_chain_anchor;
@@ -152,6 +155,7 @@ pub fn init(
     resolved.now_sec = options.now_sec;
     resolved.alpn_protocols = options.alpn;
     resolved.reassembly = &scratch.reassembly;
+    resolved.leaf_key_storage = &scratch.leaf_key;
     try resolved.validate();
     scratch.hs = .init(resolved);
     self.* = .{

@@ -119,6 +119,8 @@ fn clientAlignImpl() callconv(.c) usize {
 const CapiClient = struct {
     handshake: ClientHandshake,
     host_name_buf: [tls.client_hello.max_server_name_len]u8,
+    /// Retained leaf public key between Certificate and CertificateVerify.
+    leaf_key: [ClientHandshake.leaf_key_storage_len]u8,
 };
 
 /// Cast the opaque C pointer to the wrapper. The caller is responsible for
@@ -250,6 +252,7 @@ pub fn clientInitInsecureImpl(
         .now_sec = now_sec,
         .random = .{ .data = random_bytes },
         .insecure_no_chain_anchor = true,
+        .leaf_key_storage = &c.leaf_key,
     });
     // Copy the name into handle-owned storage so the caller may free or
     // overwrite its string as soon as init returns, exactly like the key and

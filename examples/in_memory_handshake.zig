@@ -57,6 +57,7 @@ pub fn main(init: std.process.Init) !void {
     io.random(&server_random.data);
 
     // ── Client setup ────────────────────────
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var client: tls.ClientHandshake = .init(.{
         .keypairs = try .init(client_keypair),
         .host_name = "test.local",
@@ -64,6 +65,7 @@ pub fn main(init: std.process.Init) !void {
         .random = client_random,
         .insecure_no_chain_anchor = true,
         .alpn_protocols = &.{"h2"},
+        .leaf_key_storage = &leaf_key_storage,
     });
     defer client.deinit();
 

@@ -26,6 +26,12 @@ const sizes = [_]usize{ 16, 128, 1350, 8192, frame.max_plaintext_len };
 const server_cert_der: []const u8 = &fixtures.server_ecdsa_cert_der;
 const server_scalar: []const u8 = &fixtures.server_ecdsa_scalar;
 
+// Handshake instances returned by `connectPair` outlive its stack frame, so
+// every bench client in this file borrows this module-scope buffer. Runs are
+// single-threaded and no two live clients hold a leaf between Certificate and
+// CertificateVerify at the same time.
+var bench_client_leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
+
 const Suite = enum {
     aes_128_gcm_sha256,
     aes_256_gcm_sha384,
@@ -141,6 +147,7 @@ fn deterministicClientHandshake() tls.ClientHandshake {
         .now_sec = 0,
         .random = rfc8448.client_random,
         .insecure_no_chain_anchor = true,
+        .leaf_key_storage = &bench_client_leaf_key_storage,
     });
 }
 
@@ -175,6 +182,7 @@ fn connectPair(comptime suite: Suite) !struct {
         .now_sec = 0,
         .random = rfc8448.client_random,
         .insecure_no_chain_anchor = true,
+        .leaf_key_storage = &bench_client_leaf_key_storage,
     });
     errdefer client.deinit();
     var client_out: [4096]u8 = undefined;

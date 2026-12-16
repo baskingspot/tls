@@ -85,6 +85,7 @@ fn captureSuite(io: Io, arena: Allocator, suite: []const u8, port: u16) ![]u8 {
     const stream = try connectWithRetry(io, port);
     defer stream.close(io);
 
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var hs: tls.ClientHandshake = .init(.{
         // Both halves of the hello must be reproducible: the replay rebuilds
         // this exact ClientHello to drive the captured transcript.
@@ -97,6 +98,7 @@ fn captureSuite(io: Io, arena: Allocator, suite: []const u8, port: u16) ![]u8 {
         // Keep the capture classical so its transcript stays reproducible from
         // fixed inputs: a hybrid hello draws its ML-KEM key from the RNG.
         .hybrid = .empty,
+        .leaf_key_storage = &leaf_key_storage,
     });
     defer hs.deinit();
     var out: [1024]u8 = undefined;

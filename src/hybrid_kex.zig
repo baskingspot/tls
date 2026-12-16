@@ -64,7 +64,11 @@ pub const ClientKeyPair = struct {
         const classical_len = classicalPublicLen(spec.classical_group);
         const mlkem_len = spec.parameter_set.publicKeyLen();
         if (spec.component_order == .mlkem_first) {
-            _ = try mlkem.publicKey(&self.mlkem_key, share[0..mlkem_len]);
+            _ = try mlkem.publicKey(
+                &self.mlkem_key,
+                spec.parameter_set,
+                share[0..mlkem_len],
+            );
             try writeClassicalPublic(
                 spec.classical_group,
                 keypairs,
@@ -78,6 +82,7 @@ pub const ClientKeyPair = struct {
             );
             _ = try mlkem.publicKey(
                 &self.mlkem_key,
+                spec.parameter_set,
                 share[classical_len..][0..mlkem_len],
             );
         }
@@ -193,6 +198,7 @@ pub fn decapsulate(
     defer std.crypto.secureZero(u8, &mlkem_secret);
     const kem_secret = try mlkem.decapsulate(
         &client_key.mlkem_key,
+        spec.parameter_set,
         ciphertext,
         &mlkem_secret,
     );
@@ -355,6 +361,15 @@ test "RFC 10024 hybrid groups round-trip" {
         );
         try testing.expectEqualSlices(u8, server.shared_secret, client_secret);
     }
+}
+
+// #269 — `group` alone determines the parameter set, so the client keypair
+// must not carry a second copy. On libcrypto the raw key is an 8-byte pointer
+// and the pair fits in 16 bytes (was 24).
+test "hybrid ClientKeyPair does not duplicate the parameter set" {
+    try testing.expectEqual(@sizeOf(mlkem.RawKey), @sizeOf(mlkem.KeyHandle));
+    if (comptime @sizeOf(mlkem.RawKey) == @sizeOf(usize))
+        try testing.expectEqual(@as(usize, 16), @sizeOf(ClientKeyPair));
 }
 
 // RFC 10024 §4.2 — reject a role-wrong or truncated server share before KEM or

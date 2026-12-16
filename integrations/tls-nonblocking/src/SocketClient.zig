@@ -169,6 +169,7 @@ pub fn init(
     // half.
     var scratch: Client.HandshakeScratch = .init;
     defer secureZero(u8, &scratch.reassembly);
+    defer secureZero(u8, &scratch.leaf_key);
     try self.client.init(&.{
         .ca = ca,
         .insecure_no_chain_anchor = options.insecure_no_chain_anchor,

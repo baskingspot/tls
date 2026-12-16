@@ -50,6 +50,10 @@ const ServerHandshake = @This();
 
 pub const max_out_len = frame.max_wire_record_len;
 pub const OutBuffer = frame.OutBuffer;
+/// Caller-owned storage for a verified client leaf public key between
+/// Certificate and CertificateVerify. Only mTLS servers (`client_auth != .none`)
+/// need to bind at least this many bytes.
+pub const leaf_key_storage_len = handshake_core.leaf_key_storage_len;
 /// RFC 8449 §4 permits 63 content bytes per record, so a maximum-sized flight
 /// needs one record per 63 plaintext bytes in the worst case.
 pub const max_fragmented_flight_out_len: usize = frame.max_plaintext_len +
@@ -210,6 +214,10 @@ pub const Config = struct {
     /// The two phases never overlap.
     reassembly: ?[]u8 = null,
     client_cert_buffer: ?[]u8 = null,
+    /// Caller-owned storage for the verified client leaf public key between
+    /// Certificate and CertificateVerify. Required when `ServerConfig.client_auth`
+    /// is `.optional` or `.required`; `client_auth == .none` never reads it.
+    leaf_key_storage: ?[]u8 = null,
     extra_extensions: []const extension_type.ExtraExtension = &.{},
     required_extensions: []const u16 = &.{},
     peer_extensions: ?*encrypted_extensions.ExtensionSink = null,
@@ -221,6 +229,7 @@ pub const ConfigError = ServerConfig.ValidationError;
 /// Storage whose address becomes stable only after an enclosing wrapper is pinned.
 pub const StorageBinding = struct {
     reassembly: ?[]u8 = null,
+    leaf_key_storage: ?[]u8 = null,
     client_certificate: ?[]u8 = null,
     traffic_secrets: ?*traffic_secrets.TrafficSecrets = null,
 };
@@ -294,6 +303,7 @@ pub fn init(server_config: ServerConfig, config: Config) ServerHandshake {
     core.advertised_record_size_limit = server_config.record_size_limit;
     core.required_extensions = config.required_extensions;
     core.extension_sink = config.peer_extensions;
+    if (config.leaf_key_storage) |buf| core.useLeafKeyStorage(buf);
     if (config.traffic_secrets) |storage| {
         storage.* = .init();
         core.traffic_secret_storage = storage;
@@ -328,6 +338,7 @@ pub fn bindStorage(self: *ServerHandshake, storage: StorageBinding) void {
         assert(self.ch_buf.len == 0);
         self.ch_buf = .init(buf);
     }
+    if (storage.leaf_key_storage) |buf| self.core.useLeafKeyStorage(buf);
     if (storage.client_certificate) |buf| {
         assert(self.core.client_auth.certificate_storage.buffer.len == 0);
         self.core.client_auth.certificate_storage = .init(buf);

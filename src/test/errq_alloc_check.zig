@@ -290,6 +290,110 @@ fn abortClientFinished() CheckError!void {
     return error.UnexpectedBackendResult;
 }
 
+// RFC 8446 §4.1.4, RFC 10024 §4.1 — an HRR after a first flight carrying a
+// live X25519MLKEM768 share retires that key only when ClientHello2 commits:
+// an undersized output rolls the retry back without leaking either the
+// first-flight hybrid key or the transient standalone ML-KEM-768 key the
+// aborted retry generated.
+fn hrrRetireWithKemKeys() CheckError!void {
+    const hybrid_group = tls.kex.NamedGroup.x25519_mlkem768;
+    if (!tls.capabilities.supportsHybridGroup(.client, hybrid_group) or
+        !tls.capabilities.supportsHybridGroup(.server, hybrid_group) or
+        !tls.capabilities.supportsKemGroup(.client, .mlkem768) or
+        !tls.capabilities.supportsKemGroup(.server, .mlkem768)) return;
+
+    const hybrid_groups = [_]tls.kex.NamedGroup{hybrid_group};
+    const kem_groups = [_]tls.kex.NamedGroup{.mlkem768};
+    var client_leaf_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
+    var client_keypairs: tls.ClientHandshake.KeyPairs =
+        tls.ClientHandshake.KeyPairs.init(.generate()) catch
+            return error.UnexpectedBackendResult;
+    defer client_keypairs.secureZero();
+    var client: tls.ClientHandshake = .init(.{
+        .leaf_key_storage = &client_leaf_storage,
+        .keypairs = client_keypairs,
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .insecure_no_chain_anchor = true,
+        .hybrid = .{
+            .supported_groups = &hybrid_groups,
+            .initial_key_share = hybrid_group,
+        },
+        .kem_groups = &kem_groups,
+        .key_share_groups = &hybrid_groups,
+    });
+    defer client.deinit();
+    var client_out: [4096]u8 = undefined;
+    const ch1 = client.start(&client_out) catch return error.UnexpectedBackendResult;
+    client.completeWrite();
+
+    var server_keypairs: tls.ServerHandshake.KeyPairs =
+        tls.ServerHandshake.KeyPairs.init(.generate()) catch
+            return error.UnexpectedBackendResult;
+    defer server_keypairs.secureZero();
+    server_keypairs.p256 = tls.p256.KeyPair.generateDeterministic(.init(@splat(0x54))) catch
+        return error.UnexpectedBackendResult;
+    var server: tls.ServerHandshake = .init(
+        .{ .kem_groups = &kem_groups },
+        .{ .keypairs = server_keypairs, .random = .zero },
+    );
+    defer server.deinit();
+    var server_out: [4096]u8 = undefined;
+    const hrr = server.acceptClientHello(ch1, &server_out) catch
+        return error.UnexpectedBackendResult;
+    var hrr_buf: [512]u8 = undefined;
+    if (hrr.len > hrr_buf.len) return error.UnexpectedBackendResult;
+    const hrr_len = hrr.len;
+    @memcpy(hrr_buf[0..hrr_len], hrr);
+
+    var first: [512]u8 = undefined;
+    @memcpy(first[0..hrr_len], hrr_buf[0..hrr_len]);
+    var short_out: [64]u8 = undefined;
+    if (client.handleRecord(first[0..hrr_len], &short_out)) |_| {
+        return error.UnexpectedBackendResult;
+    } else |err| {
+        if (err != error.BufferTooShort) return error.UnexpectedBackendResult;
+    }
+    if (client.state() != .wait_sh) return error.UnexpectedBackendResult;
+
+    var retry: [512]u8 = undefined;
+    @memcpy(retry[0..hrr_len], hrr_buf[0..hrr_len]);
+    const ch2_event = client.handleRecord(retry[0..hrr_len], &client_out) catch
+        return error.UnexpectedBackendResult;
+    const ch2 = switch (ch2_event) {
+        .write => |record| record,
+        else => return error.UnexpectedBackendResult,
+    };
+    client.completeWrite();
+    const sh_record = server.acceptClientHello(ch2, &server_out) catch
+        return error.UnexpectedBackendResult;
+    _ = client.handleRecord(server_out[0..sh_record.len], &client_out) catch
+        return error.UnexpectedBackendResult;
+
+    var signer = tls.signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]) catch
+        return error.UnexpectedBackendResult;
+    defer signer.deinit();
+    server.server_credentials = .{ .single = tls.ServerHandshake.Credentials.init(
+        .init(&.{&fixtures.server_ecdsa_cert_der}),
+        signer.signer(),
+    ) catch return error.UnexpectedBackendResult };
+    const flight = (server.sendServerFlight(&server_out) catch
+        return error.UnexpectedBackendResult) orelse return error.UnexpectedBackendResult;
+    server.completeWrite();
+    const flight_event = client.handleRecord(server_out[0..flight.len], &client_out) catch
+        return error.UnexpectedBackendResult;
+    const client_finished = switch (flight_event) {
+        .write => |record| record,
+        else => return error.UnexpectedBackendResult,
+    };
+    client.completeWrite();
+    server.processClientFinished(client_out[0..client_finished.len]) catch
+        return error.UnexpectedBackendResult;
+    if (!client.isConnected() or !server.isConnected())
+        return error.UnexpectedBackendResult;
+}
+
 /// One measured round of `op`: memory back to baseline first (the
 /// load-bearing axis — entries left queued hold their allocations), queue
 /// empty second.
@@ -354,6 +458,11 @@ fn runChecks() CheckError!void {
     const finished_baseline = liveCount();
     print("errq-alloc-check: client Finished abort\n", .{});
     for (0..100) |_| try checkRound(abortClientFinished, finished_baseline);
+
+    try hrrRetireWithKemKeys();
+    const hrr_baseline = liveCount();
+    print("errq-alloc-check: HRR KEM key retire\n", .{});
+    for (0..100) |_| try checkRound(hrrRetireWithKemKeys, hrr_baseline);
 }
 
 pub fn main() void {

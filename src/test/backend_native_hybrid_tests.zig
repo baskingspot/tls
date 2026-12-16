@@ -392,10 +392,7 @@ fn expectNativeHybridDifferential(
 
     var linked_client: hybrid_kex.ClientKeyPair = .{
         .group = group,
-        .mlkem_key = .{
-            .parameter_set = .mlkem768,
-            .key = try opensslKeyFromNativeSeed(seed),
-        },
+        .mlkem_key = .{ .key = try opensslKeyFromNativeSeed(seed) },
     };
     defer linked_client.deinit();
     var linked_client_share_buf: [hybrid_kex.max_client_share_len]u8 = undefined;

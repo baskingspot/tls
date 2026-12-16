@@ -580,6 +580,7 @@ fn clientRun(io: Io, arena: Allocator, args: *const Args, port: u16) !void {
     io.random(&random.data);
     var hs_storage: tls.ClientHandshake.Storage = .empty;
 
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var hs: tls.ClientHandshake = .init(.{
         .keypairs = try .init(.generate()),
         .host_name = args.host,
@@ -591,6 +592,7 @@ fn clientRun(io: Io, arena: Allocator, args: *const Args, port: u16) !void {
         // verify its hostname and CertificateVerify without a chain anchor.
         .insecure_no_chain_anchor = args.trust == null,
         .reassembly = &hs_storage.buffer,
+        .leaf_key_storage = &leaf_key_storage,
     });
     defer hs.deinit();
 

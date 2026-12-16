@@ -42,6 +42,9 @@ pub const HandshakeScratch = struct {
     ///   flight and NewSessionTicket output only while reassembly is empty.
     storage: [shared_storage_len]u8 = undefined,
     hs: Handshake = undefined,
+    /// Leaf public key retained between client Certificate and
+    /// CertificateVerify when `client_auth` is enabled.
+    leaf_key: [Handshake.leaf_key_storage_len]u8 = undefined,
     /// Remaining ticket issuance opportunities before extraction.
     tickets_remaining: u8 = 0,
     /// Prepared ticket PSK awaiting `sendSessionTicket` or `skipSessionTicket`.
@@ -230,8 +233,10 @@ pub fn init(
     if (buffers.out.len != 0 and buffers.out.len < tls.RecordLayer.overhead + 1)
         return error.BufferTooSmall;
     assert(config.reassembly == null);
+    assert(config.leaf_key_storage == null);
     var handshake_config = config;
     handshake_config.reassembly = scratch.reassembly();
+    handshake_config.leaf_key_storage = &scratch.leaf_key;
     scratch.hs = .init(options.handshake, handshake_config);
     scratch.tickets_remaining = options.issue_tickets;
     scratch.pending_ticket = null;

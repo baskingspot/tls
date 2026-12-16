@@ -33,6 +33,7 @@ const finished = @import("../finished.zig");
 const frame = @import("../frame.zig");
 const fuzz_compat = @import("../fuzz_compat.zig");
 const handshake = @import("../handshake.zig");
+const handshake_core = @import("../handshake_core.zig");
 const hkdf = @import("../hkdf.zig");
 const PskKind = hkdf.PskKind;
 const hybrid_kex = @import("../hybrid_kex.zig");
@@ -76,6 +77,9 @@ const transcript_util = @import("../transcript.zig");
 const wiremod = @import("../wire.zig");
 const x25519 = @import("../x25519.zig");
 const peer_layer = @import("peer_layer.zig");
+
+var test_client_leaf_key_storage: [ClientHandshake.leaf_key_storage_len]u8 = undefined;
+var test_server_leaf_key_storage: [ServerHandshake.leaf_key_storage_len]u8 = undefined;
 
 const compatibility_ccs_len = frame.header_len + 1;
 const handshake_header_len = 4;
@@ -927,6 +931,7 @@ test "acceptClientHello: emits ServerHello and installs handshake keys" {
     }
 
     var client_hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = .initWithP256(client_keypair, try testP256KeyPair()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -1129,6 +1134,7 @@ test "acceptClientHello: negotiates secp384r1 key share" {
     try testing.expectEqualSlices(u8, &server_p384.public_key.data, &sh.key_share.secp384r1.data);
 
     var client_hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = .initWithP256P384(client_x25519, client_p256, client_p384),
         .host_name = null,
         .now_sec = 0,
@@ -2710,6 +2716,7 @@ test "sendTestFlight: client decrypts the authenticated flight and Finished" {
     );
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = .initWithP256(client_keypair, try testP256KeyPair()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -2814,6 +2821,7 @@ test "sendServerFlight: encryption failure rolls back the whole flight" {
     const server_keypair: x25519.KeyPair = .generate();
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(client_keypair),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -2866,6 +2874,7 @@ test "sendServerFlight: encryption failure rolls back the whole flight" {
 // the caller retry the peer's valid Finished without a sequence mismatch (#242).
 test "handleRecord: bad client Finished rolls back the whole record" {
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -2965,6 +2974,7 @@ test "sendServerFlight: client decrypts authenticated server flight" {
     );
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = .initWithP256(client_keypair, try testP256KeyPair()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -3005,6 +3015,7 @@ test "sendServerFlight: optional client auth sends CertificateRequest" {
         .{
             .keypairs = try .init(server_keypair),
             .random = .zero,
+            .leaf_key_storage = &test_server_leaf_key_storage,
         },
     );
     defer server.deinit();
@@ -3027,6 +3038,7 @@ test "sendServerFlight: optional client auth sends CertificateRequest" {
     );
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = .initWithP256(client_keypair, try testP256KeyPair()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -3294,6 +3306,7 @@ test "extras: both directions carry an opaque extension end to end" {
     };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(client_keypair),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -3382,6 +3395,7 @@ test "required extension: a client that requires one rejects a server that omits
     const server_keypair: x25519.KeyPair = .generate();
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(client_keypair),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -3430,6 +3444,7 @@ fn connectedTestPairWithRecordLimit(
     const server_keypair: x25519.KeyPair = .generate();
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(client_keypair),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -3646,6 +3661,7 @@ test "record_size_limit: large flight fragmentation and short-output retry" {
 
     for ([_]u16{ 64, 512 }) |limit| {
         var client: ClientHandshake = .init(.{
+            .leaf_key_storage = &test_client_leaf_key_storage,
             .keypairs = try .init(.generate()),
             .host_name = null,
             .now_sec = 0,
@@ -3767,6 +3783,7 @@ test "record_size_limit: client enforces both directions across KeyUpdate" {
 test "record_size_limit: fragmented server flight completes and exchanges data" {
     var reassembly: [ClientHandshake.recommended_handshake_storage]u8 = undefined;
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -3927,6 +3944,7 @@ test "server-issued NewSessionTicket resumes and can be renewed" {
     initial.server.completeWrite();
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -4206,6 +4224,7 @@ test "processClientFinished: optional client auth accepts empty Certificate" {
     const server_keypair: x25519.KeyPair = .generate();
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(client_keypair),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -4225,6 +4244,7 @@ test "processClientFinished: optional client auth accepts empty Certificate" {
         .{
             .keypairs = try .init(server_keypair),
             .random = .zero,
+            .leaf_key_storage = &test_server_leaf_key_storage,
             .client_cert_buffer = &client_cert_storage,
         },
     );
@@ -4275,6 +4295,7 @@ test "processClientFinished: required client auth rejects empty Certificate" {
     const server_keypair: x25519.KeyPair = .generate();
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(client_keypair),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -4293,6 +4314,7 @@ test "processClientFinished: required client auth rejects empty Certificate" {
         .{
             .keypairs = try .init(server_keypair),
             .random = .zero,
+            .leaf_key_storage = &test_server_leaf_key_storage,
         },
     );
     defer server.deinit();
@@ -4356,6 +4378,7 @@ test "processClientFinished: required client auth verifies ML-DSA-65 client CV" 
     // ziglint-ignore: Z007 -- Fixture imports stay test-local for published packages (#66).
     const fixtures = @import("fixtures");
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(client_keypair),
         .host_name = "ztls.server.test",
         .now_sec = 1_800_000_000,
@@ -4386,6 +4409,7 @@ test "processClientFinished: required client auth verifies ML-DSA-65 client CV" 
         .{
             .keypairs = try .init(server_keypair),
             .random = .zero,
+            .leaf_key_storage = &test_server_leaf_key_storage,
             .client_cert_buffer = &client_cert_storage,
         },
     );
@@ -4432,6 +4456,7 @@ test "processClientFinished: required client auth verifies real client Certifica
     const server_keypair: x25519.KeyPair = .generate();
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(client_keypair),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -4457,6 +4482,7 @@ test "processClientFinished: required client auth verifies real client Certifica
         .{
             .keypairs = try .init(server_keypair),
             .random = .zero,
+            .leaf_key_storage = &test_server_leaf_key_storage,
             .client_cert_buffer = &client_cert_storage,
         },
     );
@@ -4558,6 +4584,7 @@ test "processClientFinished: bad client Finished does not retain identity" {
     const server_keypair: x25519.KeyPair = .generate();
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(client_keypair),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -4581,6 +4608,7 @@ test "processClientFinished: bad client Finished does not retain identity" {
         .{
             .keypairs = try .init(server_keypair),
             .random = .zero,
+            .leaf_key_storage = &test_server_leaf_key_storage,
             .client_cert_buffer = &client_cert_storage,
         },
     );
@@ -4633,6 +4661,7 @@ test "processClientFinished: client identity requires caller-owned storage" {
     const server_keypair: x25519.KeyPair = .generate();
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(client_keypair),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -4655,6 +4684,7 @@ test "processClientFinished: client identity requires caller-owned storage" {
         .{
             .keypairs = try .init(server_keypair),
             .random = .zero,
+            .leaf_key_storage = &test_server_leaf_key_storage,
         },
     );
     defer server.deinit();
@@ -4693,6 +4723,7 @@ test "processClientFinished: required client auth rejects forged CertificateVeri
     const server_keypair: x25519.KeyPair = .generate();
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(client_keypair),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -4719,6 +4750,7 @@ test "processClientFinished: required client auth rejects forged CertificateVeri
         .{
             .keypairs = try .init(server_keypair),
             .random = .zero,
+            .leaf_key_storage = &test_server_leaf_key_storage,
         },
     );
     defer server.deinit();
@@ -4749,6 +4781,90 @@ test "processClientFinished: required client auth rejects forged CertificateVeri
         error.SignatureVerificationFailed,
         server.processClientFinished(client_out[0..client_finished_record.len]),
     );
+}
+
+fn expectServerLeafStorageRejected(policy: ClientAuthPolicy, storage: ?[]u8) !void {
+    const client_keypair: x25519.KeyPair = .generate();
+    const server_keypair: x25519.KeyPair = .generate();
+
+    var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
+        .keypairs = try .init(client_keypair),
+        .host_name = "ztls.server.test",
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer client.deinit();
+    client.policy.insecure_no_chain_anchor = true;
+    var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
+    defer client_signer.deinit();
+    client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
+    var client_out: [4096]u8 = undefined;
+    const ch_record = try client.start(&client_out);
+    client.completeWrite();
+
+    var server: ServerHandshake = .init(
+        .{
+            .client_auth = policy,
+            .insecure_no_client_chain_anchor = true,
+        },
+        .{
+            .keypairs = try .init(server_keypair),
+            .random = .zero,
+            .leaf_key_storage = storage,
+        },
+    );
+    defer server.deinit();
+    var server_out: [4096]u8 = undefined;
+    const sh_record = try server.acceptClientHello(ch_record, &server_out);
+    try client.processServerHello(sh_record[frame.header_len..]);
+
+    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    defer signer.deinit();
+    var plaintext: [4096]u8 = undefined;
+    const flight_record = try sendAuthenticatedScenario(
+        &server,
+        &.{serverEcdsaCertDer()},
+        signer.signer(),
+        &plaintext,
+        &server_out,
+    );
+    const client_event = try client.handleRecord(server_out[0..flight_record.len], &client_out);
+    const client_finished_record = switch (client_event) {
+        .write => |w| w,
+        else => return error.UnexpectedEvent,
+    };
+    client.completeWrite();
+    var record_copy: [4096]u8 = undefined;
+    @memcpy(record_copy[0..client_finished_record.len], client_finished_record);
+    const core_state = server.core.state();
+    try testing.expectEqual(State.wait_client_finished, server.state());
+    for (0..2) |_| {
+        var attempt: [4096]u8 = undefined;
+        @memcpy(
+            attempt[0..client_finished_record.len],
+            record_copy[0..client_finished_record.len],
+        );
+        try testing.expectError(
+            error.CertificateKeyTooLarge,
+            server.processClientFinished(attempt[0..client_finished_record.len]),
+        );
+        try testing.expectEqual(State.wait_client_finished, server.state());
+        try testing.expectEqual(core_state, server.core.state());
+        try testing.expectEqual(@as(?[]const u8, null), server.clientCertificateDer());
+    }
+}
+
+// RFC 8446 §4.4.2 — a server retaining a client leaf public key between
+// Certificate and CertificateVerify requires caller-owned storage; missing
+// or undersized storage rejects the Certificate cleanly for optional and
+// required client authentication.
+test "processClientFinished: missing leaf key storage rejects client Certificate cleanly" {
+    var tiny = [_]u8{0xaa};
+    for ([_]ClientAuthPolicy{ .optional, .required }) |policy| {
+        try expectServerLeafStorageRejected(policy, null);
+        try expectServerLeafStorageRejected(policy, tiny[0..]);
+    }
 }
 
 // RFC 8446 §4.2.3, §4.4.2.2 — reproduce #209: a server must not send a
@@ -4877,6 +4993,7 @@ test "sendServerFlight: omitted signature_algorithms_cert falls back" {
     const flight_record = (try accepted.sendServerFlight(&flight_out)).?;
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = .initWithP256(client_keypair, try testP256KeyPair()),
         .host_name = null,
         .now_sec = 0,
@@ -4929,6 +5046,7 @@ test "sendServerFlight: permitted signature_algorithms_cert completes handshake"
     const flight_record = (try server.sendServerFlight(&flight_out)).?;
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = .initWithP256(client_keypair, try testP256KeyPair()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -5007,6 +5125,7 @@ test "sendServerFlight: two-chain server selects the chain the client can verify
         try testing.expectEqualSlices(u8, serverEcdsaCertDer(), leaf_der);
 
         var client: ClientHandshake = .init(.{
+            .leaf_key_storage = &test_client_leaf_key_storage,
             .keypairs = .initWithP256(client_keypair, try testP256KeyPair()),
             .host_name = "ztls.server.test",
             .now_sec = 0,
@@ -5058,6 +5177,7 @@ test "sendServerFlight: two-chain server selects the chain the client can verify
         try testing.expectEqualSlices(u8, serverRsaPssCertDer(), leaf_der);
 
         var client: ClientHandshake = .init(.{
+            .leaf_key_storage = &test_client_leaf_key_storage,
             .keypairs = .initWithP256(client_keypair, try testP256KeyPair()),
             .host_name = null,
             .now_sec = 0,
@@ -5171,6 +5291,7 @@ test "client accepts an RSASSA-PSS-signed server certificate by default" {
     defer signer.deinit();
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 1_800_000_000,
@@ -5234,6 +5355,7 @@ test "client rejects an excluded RSASSA-PSS-signed server certificate" {
     server.completeWrite();
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = .initWithP256(client_keypair, try testP256KeyPair()),
         .host_name = null,
         .now_sec = 1_800_000_000,
@@ -5591,6 +5713,7 @@ test "sendServerFlight: client processes CertificateVerify and Finished" {
     );
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = .initWithP256(client_keypair, try testP256KeyPair()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -6430,12 +6553,14 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
 // ServerHandshake per worker and one EstablishedSession per live connection.
 // #275 shrank the session to the two directional layers plus application
 // secrets: 176 B on OpenSSL (was 808 B), 1,328 B on AWS-LC, 1,312 B on
-// BoringSSL, and 1,104 B on native. Keep the strong ratio on every backend.
+// BoringSSL, and 1,104 B on native. #269 removed the inline 2,594-byte leaf
+// public key from `handshake_core.Server.Phase`, shrinking the engine by
+// 2,344 B on every libcrypto lane. Keep the strong ratio on every backend.
 test "EstablishedSession: struct stays compact against the handshake engine" {
     const ratio = switch (backend.active) {
-        .openssl, .@"openssl-approved" => 20,
-        .@"aws-lc", .@"aws-lc-approved", .boringssl => 4,
-        .native => 5,
+        .openssl, .@"openssl-approved" => 12,
+        .@"aws-lc", .@"aws-lc-approved", .boringssl => 3,
+        .native => 3,
     };
     try testing.expect(@sizeOf(EstablishedSession) * ratio < @sizeOf(ServerHandshake));
 }
@@ -6480,10 +6605,15 @@ fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
 // #271 moved the client's selected ALPN to the caller's offered slice,
 // dropping the 256-byte inline buffer from ClientHandshake (4,976 -> 4,720
 // OpenSSL, 6,528 -> 6,272 native), and added EstablishedClientSession (224
-// OpenSSL, 1,376 AWS-LC, 1,360 BoringSSL, 1,152 native).
+// OpenSSL, 1,376 AWS-LC, 1,360 BoringSSL, 1,152 native). #269 removed the
+// 2,594-byte LeafPublicKey from both phase unions and phase-scoped the client
+// KEM keys: ServerHandshake 4,760 -> 2,416 and ClientHandshake 4,720 -> 2,104
+// on OpenSSL (AWS-LC 4,144/3,832, BoringSSL 4,112/3,800, native 3,872/3,696),
+// and `handshake_core.Server` 4,408 -> 2,064 (native 4,448 -> 2,112).
 test "per-connection structs stay within their measured sizes" {
     const Ceiling = struct {
         server: usize,
+        core_server: usize,
         established: usize,
         client: usize,
         established_client: usize,
@@ -6493,36 +6623,40 @@ test "per-connection structs stay within their measured sizes" {
     };
     const ceiling: Ceiling = switch (backend.active) {
         .openssl, .@"openssl-approved" => .{
-            .server = 4760,
+            .server = 2416,
+            .core_server = 2064,
             .established = 176,
-            .client = 4720,
+            .client = 2104,
             .established_client = 224,
             .suite = 616,
             .record_tx = 32,
             .record_rx = 32,
         },
         .@"aws-lc", .@"aws-lc-approved" => .{
-            .server = 6488,
+            .server = 4144,
+            .core_server = 2064,
             .established = 1328,
-            .client = 6448,
+            .client = 3832,
             .established_client = 1376,
             .suite = 616,
             .record_tx = 608,
             .record_rx = 608,
         },
         .boringssl => .{
-            .server = 6456,
+            .server = 4112,
+            .core_server = 2056,
             .established = 1312,
-            .client = 6416,
+            .client = 3800,
             .established_client = 1360,
             .suite = 608,
             .record_tx = 600,
             .record_rx = 600,
         },
         .native => .{
-            .server = 6208,
+            .server = 3872,
+            .core_server = 2112,
             .established = 1104,
-            .client = 6272,
+            .client = 3696,
             .established_client = 1152,
             .suite = 656,
             .record_tx = 496,
@@ -6530,6 +6664,7 @@ test "per-connection structs stay within their measured sizes" {
         },
     };
     try testing.expect(@sizeOf(ServerHandshake) <= ceiling.server);
+    try testing.expect(@sizeOf(handshake_core.Server) <= ceiling.core_server);
     try testing.expect(@sizeOf(EstablishedSession) <= ceiling.established);
     try testing.expect(@sizeOf(ClientHandshake) <= ceiling.client);
     try testing.expect(@sizeOf(EstablishedClientSession) <= ceiling.established_client);
@@ -7139,6 +7274,7 @@ fn expectInMemoryAuthenticatedHandshake(suite: CipherSuite) !void {
     const server_keypair: x25519.KeyPair = .generate();
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(client_keypair),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -7208,6 +7344,7 @@ fn expectInMemoryKeyUpdateRoundTrip(suite: CipherSuite) !void {
     const server_keypair: x25519.KeyPair = .generate();
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(client_keypair),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -7351,11 +7488,13 @@ fn expectExternalPskFlight(rx: *RecordLayer, record: []const u8) !void {
 }
 
 // RFC 8446 §2.2, §4.2.11.1 — an external PSK authenticates both peers without
-// a server certificate, and psk_dhe_ke still permits application data.
+// a server certificate, and psk_dhe_ke still permits application data. A
+// PSK-only handshake needs no leaf public key storage.
 test "external PSK handshake needs no server credentials" {
     const identity = "nvme0n1";
     const psk: [32]u8 = @splat(0x42);
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = null,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -7426,6 +7565,7 @@ test "external PSK with a SHA-384 key completes on a SHA-384 server" {
     const identity = "nvme0n2";
     const psk: [48]u8 = @splat(0x5a);
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -7493,6 +7633,7 @@ test "external PSK with a SHA-384 key completes on a SHA-384 server" {
 test "external PSK decline falls through to certificates" {
     const psk: [32]u8 = @splat(0x42);
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -7549,6 +7690,7 @@ test "external PSK binder tamper aborts with decrypt_error" {
     const identity = "nvme0n1";
     const psk: [32]u8 = @splat(0x42);
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -7596,6 +7738,7 @@ fn expectExternalPskHrr(case: ExternalHrrBinderCase) !void {
     const identity = "nvme0n1";
     const psk: [32]u8 = @splat(0x42);
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -7684,6 +7827,7 @@ test "selectPsk: verifies the binder for a matching PSK identity" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -7726,6 +7870,7 @@ test "selectPsk: rejects a PSK binder that does not verify" {
     const wrong_psk = @as([32]u8, @splat(0x42));
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -7832,6 +7977,7 @@ test "selectPsk: oversized binders_len does not overflow" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -7882,6 +8028,7 @@ test "PSK offer without psk_key_exchange_modes aborts" {
     const psk: [32]u8 = @splat(0x42);
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -7926,6 +8073,7 @@ test "PSK offer with only psk_ke disables resumption and ticket issuance" {
     const psk: [32]u8 = @splat(0x42);
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -8011,6 +8159,7 @@ test "client authentication policy declines PSK resumption" {
     const psk: [32]u8 = @splat(0x42);
     const identity = "client-auth-ticket";
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -8056,6 +8205,7 @@ test "client authentication policy declines PSK resumption" {
         .{
             .keypairs = try .init(.generate()),
             .random = .zero,
+            .leaf_key_storage = &test_server_leaf_key_storage,
             .client_cert_buffer = &client_cert_storage,
         },
     );
@@ -8098,6 +8248,7 @@ fn expectIncompatiblePskNotSelected(
     };
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -8449,6 +8600,7 @@ test "PSK fast-path rejects bare Finished when server did NOT select PSK" {
     const identity_bytes = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -8517,6 +8669,7 @@ test "in-memory 0-RTT early data uses the resumption limit epoch" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -8664,6 +8817,7 @@ test "0-RTT: accepted early data distinguishes authentication and handshake erro
     const Fault = enum { corrupt_tag, malformed_handshake };
     for ([_]Fault{ .corrupt_tag, .malformed_handshake }) |fault| {
         var client: ClientHandshake = .init(.{
+            .leaf_key_storage = &test_client_leaf_key_storage,
             .keypairs = try .init(.generate()),
             .host_name = null,
             .now_sec = 0,
@@ -8750,6 +8904,7 @@ test "0-RTT: server rejects early data exceeding max_early_data_size" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -8860,6 +9015,7 @@ test "0-RTT: no PSK selected means early data is skipped and 1-RTT completes" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -8975,6 +9131,7 @@ test "0-RTT: failed ClientHello after PSK selection resets negotiation state" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client1: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -9045,6 +9202,7 @@ test "0-RTT: failed ClientHello after PSK selection resets negotiation state" {
     // A plain ClientHello2 without pre_shared_key negotiates from its own
     // contents: the ServerHello carries no pre_shared_key extension.
     var client2: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -9090,6 +9248,7 @@ test "0-RTT: ticket suite mismatch declines early data" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -9175,6 +9334,7 @@ test "0-RTT: ticket ALPN mismatch declines early data" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -9251,6 +9411,7 @@ test "0-RTT: matching suite, ALPN, and first identity accept early data" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -9397,6 +9558,7 @@ test "0-RTT: selected identity index above zero declines early data" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -9489,6 +9651,7 @@ test "0-RTT: declined early records in flight are skipped and 1-RTT completes" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -9624,6 +9787,7 @@ test "0-RTT: required client auth declines PSK, skips early data, completes 1-RT
     const psk: [32]u8 = @splat(0x42);
     const identity = "client-auth-ticket";
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -9675,6 +9839,7 @@ test "0-RTT: required client auth declines PSK, skips early data, completes 1-RT
         .{
             .keypairs = try .init(.generate()),
             .random = .zero,
+            .leaf_key_storage = &test_server_leaf_key_storage,
             .client_cert_buffer = &client_cert_storage,
         },
     );
@@ -9738,6 +9903,7 @@ test "0-RTT: decline skip budget exhaustion aborts the handshake" {
     const psk: [32]u8 = @splat(0x42);
     const identity = "budget-ticket";
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -9810,6 +9976,7 @@ test "0-RTT: corrupted record after the skip window aborts" {
     const psk: [32]u8 = @splat(0x42);
     const identity = "skip-window-ticket";
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -9917,6 +10084,7 @@ test "0-RTT: HRR decline skips in-flight early data and the retry handshake comp
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -10066,6 +10234,7 @@ test "0-RTT: acceptable offer forcing HRR skips in-flight early data" {
     const psk: [32]u8 = @splat(0x42);
     const identity = "accepted-hrr-ticket";
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -10115,6 +10284,7 @@ test "0-RTT: default decline-skip budget covers a full max-size early record" {
     const psk: [32]u8 = @splat(0x42);
     const identity = "max-size-ticket";
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -10247,6 +10417,7 @@ test "0-RTT: HRR decline skip budget exhaustion aborts the handshake" {
     const group = firstSupportedHrrTriggerGroup() orelse return error.SkipZigTest;
     var group_storage = [1]NamedGroup{group};
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -10317,6 +10488,7 @@ test "0-RTT: HRR decline skip rejects malformed application_data records" {
     const group = firstSupportedHrrTriggerGroup() orelse return error.SkipZigTest;
     var group_storage = [1]NamedGroup{group};
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -10396,6 +10568,7 @@ test "0-RTT: HRR skip window closes at ClientHello2" {
     const group = firstSupportedHrrTriggerGroup() orelse return error.SkipZigTest;
     var group_storage = [1]NamedGroup{group};
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -10483,6 +10656,7 @@ test "0-RTT: server declines, client sends no EndOfEarlyData" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -10592,6 +10766,7 @@ test "0-RTT: client rejects server-sent EndOfEarlyData" {
 
     // Set up a client in wait_ee state via processFlight.
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -10626,6 +10801,7 @@ test "0-RTT: processClientFinished rejects Finished before EndOfEarlyData" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -10790,6 +10966,159 @@ fn finishInMemoryHandshake(
     try testing.expectEqualStrings("pong", app_ev.application_data);
 }
 
+const HrrFirstFlight = enum { hybrid, standalone };
+
+/// RFC 8446 §4.1.4, §4.2.8 — a first flight carrying a live KEM key share
+/// survives HRR: the consumed key is retired only when ClientHello2 commits,
+/// including after an undersized output rolls the retry back.
+fn expectHrrKemHandshake(first_flight: HrrFirstFlight, short_retry: bool) !void {
+    const hybrid_groups = [_]NamedGroup{.x25519_mlkem768};
+    const kem_groups = [_]NamedGroup{.mlkem768};
+    const expected_group: NamedGroup = switch (first_flight) {
+        .hybrid => .mlkem768,
+        .standalone => firstFlightGroupForTest(),
+    };
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
+        .keypairs = keypairs,
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = switch (first_flight) {
+            .hybrid => .{
+                .supported_groups = &hybrid_groups,
+                .initial_key_share = .x25519_mlkem768,
+            },
+            .standalone => .empty,
+        },
+        .kem_groups = &kem_groups,
+        .key_share_groups = switch (first_flight) {
+            .hybrid => &hybrid_groups,
+            .standalone => &kem_groups,
+        },
+    });
+    client.policy.insecure_no_chain_anchor = true;
+    defer client.deinit();
+    var client_out: [4096]u8 = undefined;
+    const ch1_record = try client.start(&client_out);
+    client.completeWrite();
+    const ch1_header = try frame.parseHeader(ch1_record);
+    const ch1 = try client_hello.parse(
+        ch1_record[frame.header_len..][0..ch1_header.length()],
+        .{},
+    );
+    switch (first_flight) {
+        .hybrid => {
+            try testing.expectEqual(@as(usize, 1), ch1.hybrid_key_shares.len);
+            try testing.expectEqual(.x25519_mlkem768, ch1.hybrid_key_shares.get(0).group);
+            try testing.expectEqual(@as(usize, 0), ch1.kem_key_shares.len);
+        },
+        .standalone => {
+            try testing.expectEqual(@as(usize, 1), ch1.kem_key_shares.len);
+            try testing.expectEqual(.mlkem768, ch1.kem_key_shares.get(0).group);
+            try testing.expectEqual(@as(usize, 0), ch1.hybrid_key_shares.len);
+        },
+    }
+
+    const server_kem_groups: []const NamedGroup = switch (first_flight) {
+        .hybrid => &kem_groups,
+        .standalone => &.{},
+    };
+    var server: ServerHandshake = .init(
+        .{ .kem_groups = server_kem_groups },
+        try testConfig(.generate()),
+    );
+    defer server.deinit();
+    var server_out: [4096]u8 = undefined;
+    const hrr_record = try server.acceptClientHello(ch1_record, &server_out);
+    try testing.expectEqual(expected_group, try helloRetryGroupForTest(hrr_record));
+    try testing.expectEqual(State.wait_ch, server.state());
+
+    if (short_retry) {
+        var hrr_attempt: [512]u8 = undefined;
+        try testing.expect(hrr_record.len <= hrr_attempt.len);
+        @memcpy(hrr_attempt[0..hrr_record.len], hrr_record);
+        var short_out: [64]u8 = undefined;
+        try testing.expectError(
+            error.BufferTooShort,
+            client.handleRecord(hrr_attempt[0..hrr_record.len], &short_out),
+        );
+        try testing.expectEqual(ClientHandshake.State.wait_sh, client.state());
+        try testing.expectEqual(
+            handshake_core.Client.State.wait_server_hello,
+            client.core.state(),
+        );
+    }
+
+    var hrr_retry: [512]u8 = undefined;
+    try testing.expect(hrr_record.len <= hrr_retry.len);
+    @memcpy(hrr_retry[0..hrr_record.len], hrr_record);
+    const ch2_event = try client.handleRecord(hrr_retry[0..hrr_record.len], &client_out);
+    const ch2_record = switch (ch2_event) {
+        .write => |record| record,
+        else => return error.UnexpectedEvent,
+    };
+    client.completeWrite();
+    try testing.expectEqual(expected_group, client.core.retryGroup().?);
+    const ch2_header = try frame.parseHeader(ch2_record);
+    const ch2 = try client_hello.parse(
+        ch2_record[frame.header_len..][0..ch2_header.length()],
+        .{},
+    );
+    switch (expected_group) {
+        .mlkem768 => {
+            try testing.expectEqual(@as(usize, 1), ch2.kem_key_shares.len);
+            try testing.expectEqual(.mlkem768, ch2.kem_key_shares.get(0).group);
+            try testing.expectEqual(@as(usize, 0), ch2.hybrid_key_shares.len);
+        },
+        .x25519 => {
+            try testing.expect(ch2.public_key != null);
+            try testing.expectEqual(@as(usize, 0), ch2.kem_key_shares.len);
+            try testing.expectEqual(@as(usize, 0), ch2.hybrid_key_shares.len);
+        },
+        .secp256r1 => {
+            try testing.expect(ch2.public_key_p256 != null);
+            try testing.expectEqual(@as(usize, 0), ch2.kem_key_shares.len);
+            try testing.expectEqual(@as(usize, 0), ch2.hybrid_key_shares.len);
+        },
+        else => unreachable,
+    }
+
+    const sh_record = try server.acceptClientHello(ch2_record, &server_out);
+    try finishInMemoryHandshake(&client, &server, server_out[0..sh_record.len]);
+    try testing.expectEqual(expected_group, client.negotiatedGroup().?);
+    try testing.expectEqual(expected_group, server.negotiatedGroup().?);
+}
+
+// RFC 8446 §4.1.4, §4.2.8, RFC 10024 §4.1 — an HRR after a first flight
+// carrying a live X25519MLKEM768 share completes (or retries after a
+// BufferTooShort rollback), retiring the first-flight hybrid key only when
+// ClientHello2 commits.
+test "hybrid first-flight HRR retires KEM keys and completes" {
+    if (!capabilities.supportsHybridGroup(.client, .x25519_mlkem768) or
+        !capabilities.supportsHybridGroup(.server, .x25519_mlkem768) or
+        !capabilities.supportsKemGroup(.client, .mlkem768) or
+        !capabilities.supportsKemGroup(.server, .mlkem768))
+    {
+        return error.SkipZigTest;
+    }
+    try expectHrrKemHandshake(.hybrid, false);
+    try expectHrrKemHandshake(.hybrid, true);
+}
+
+// RFC 8446 §4.1.4, §4.2.8, draft-ietf-tls-mlkem §4 — an HRR after a first
+// flight carrying a live standalone ML-KEM-768 share completes (or retries
+// after a BufferTooShort rollback), retiring the standalone key at commit.
+test "standalone first-flight HRR retires KEM keys and completes" {
+    if (!capabilities.supportsKemGroup(.client, .mlkem768) or
+        !capabilities.supportsKemGroup(.server, .mlkem768))
+        return error.SkipZigTest;
+    try expectHrrKemHandshake(.standalone, false);
+    try expectHrrKemHandshake(.standalone, true);
+}
+
 // RFC 10024 §2 — neither side configures anything here: the shipped client
 // policy shares X25519MLKEM768 and the shipped server policy answers it, so a
 // default handshake reaches application data over the hybrid group.
@@ -10799,6 +11128,7 @@ test "default policies negotiate X25519MLKEM768 end to end" {
         return error.SkipZigTest;
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -10832,6 +11162,7 @@ test "default policies negotiate X25519MLKEM768 end to end" {
 // application uses to refuse a downgraded connection.
 test "client reports a classical group when the server declines the hybrid" {
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -10867,6 +11198,7 @@ test "client strict hybrid policy rejects a classical ServerHello" {
     if (!capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
         return error.SkipZigTest;
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -10905,6 +11237,7 @@ test "client strict hybrid policy rejects a classical ServerHello" {
 // client selected, and the handshake reaches application data on it.
 test "in-memory classical handshake on deferred keypairs reaches app data" {
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -10986,6 +11319,7 @@ fn expectStandaloneKemHandshake(group: NamedGroup) !void {
         !capabilities.supportsKemGroup(.server, group)) return error.SkipZigTest;
     const enabled_groups = [_]NamedGroup{group};
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -11046,6 +11380,7 @@ test "standalone ML-KEM-1024 negotiates through HRR" {
     const enabled_groups = [_]NamedGroup{group};
     const classical_share = [_]NamedGroup{.secp256r1};
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -11102,6 +11437,7 @@ test "standalone ML-KEM-1024 negotiates through HRR" {
 // shipped hybrid or classical first flight and server selection stay unchanged.
 test "empty standalone KEM policy preserves the shipped default" {
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -11144,6 +11480,7 @@ test "in-memory RFC 10024 hybrid group matrix reaches app data" {
         var client_keys: KeyPairs = try .init(.generate());
         if (group == .secp384r1_mlkem1024) client_keys.useP384(try .generate());
         var client: ClientHandshake = .init(.{
+            .leaf_key_storage = &test_client_leaf_key_storage,
             .keypairs = client_keys,
             .host_name = null,
             .now_sec = 0,
@@ -11200,6 +11537,7 @@ fn negotiatePqGroup(group: NamedGroup) !void {
     defer client_keys.secureZero();
     if (capabilities.requiresP384(&enabled_groups)) client_keys.useP384(try .generate());
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = client_keys,
         .host_name = null,
         .now_sec = 0,
@@ -11266,6 +11604,7 @@ test "RFC 10024 hybrid group matrix negotiates through HRR" {
         var client_keys: KeyPairs = try .init(.generate());
         if (group == .secp384r1_mlkem1024) client_keys.useP384(try .generate());
         var client: ClientHandshake = .init(.{
+            .leaf_key_storage = &test_client_leaf_key_storage,
             .keypairs = client_keys,
             .host_name = null,
             .now_sec = 0,
@@ -11408,6 +11747,7 @@ test "in-memory HRR round trip reaches app data" {
     var client_keypairs: KeyPairs = try .init(client_keypair);
     client_keypairs.p256 = try .generateDeterministic(.init(@splat(0x53)));
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = client_keypairs,
         .host_name = null,
         .now_sec = 0,
@@ -12143,6 +12483,7 @@ fn expectFragmentedClientAuthFlight(scenario: FragmentedClientAuthFlight) !void 
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -12165,6 +12506,7 @@ fn expectFragmentedClientAuthFlight(scenario: FragmentedClientAuthFlight) !void 
         .{
             .keypairs = try .init(.generate()),
             .random = .zero,
+            .leaf_key_storage = &test_server_leaf_key_storage,
             .reassembly = &reassembly,
             .client_cert_buffer = &client_cert_storage,
         },
@@ -12242,6 +12584,7 @@ test "handleRecord: unfragmented mTLS client flight needs no reassembly" {
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -12263,6 +12606,7 @@ test "handleRecord: unfragmented mTLS client flight needs no reassembly" {
         .{
             .keypairs = try .init(.generate()),
             .random = .zero,
+            .leaf_key_storage = &test_server_leaf_key_storage,
             .client_cert_buffer = &client_cert_storage,
         },
     );
@@ -12302,6 +12646,7 @@ test "handleRecord: fragmented mTLS client flight without reassembly is rejected
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -12323,6 +12668,7 @@ test "handleRecord: fragmented mTLS client flight without reassembly is rejected
         .{
             .keypairs = try .init(.generate()),
             .random = .zero,
+            .leaf_key_storage = &test_server_leaf_key_storage,
             .client_cert_buffer = &client_cert_storage,
         },
     );
@@ -12938,6 +13284,66 @@ test "deinit leaves caller-owned buffers to the caller" {
     try testing.expect(mem.allEqual(u8, &reassembly, 0xc7));
 }
 
+// #81 — the client leaf public key lives in caller-lent storage; server
+// deinit while waiting for CertificateVerify must leave every byte alone.
+test "deinit leaves the server's leaf key storage to the caller" {
+    var storage: [ServerHandshake.leaf_key_storage_len]u8 = @splat(0xa5);
+    var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
+        .keypairs = try .init(.generate()),
+        .host_name = "ztls.server.test",
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer client.deinit();
+    client.policy.insecure_no_chain_anchor = true;
+    var client_out: [4096]u8 = undefined;
+    const ch_record = try client.start(&client_out);
+    client.completeWrite();
+
+    var server: ServerHandshake = .init(
+        .{
+            .client_auth = .required,
+            .insecure_no_client_chain_anchor = true,
+        },
+        .{
+            .keypairs = try .init(.generate()),
+            .random = .zero,
+            .leaf_key_storage = &storage,
+        },
+    );
+    var server_out: [4096]u8 = undefined;
+    const sh_record = try server.acceptClientHello(ch_record, &server_out);
+    try client.processServerHello(sh_record[frame.header_len..]);
+
+    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    defer signer.deinit();
+    var plaintext: [4096]u8 = undefined;
+    _ = try sendAuthenticatedScenario(
+        &server,
+        &.{serverEcdsaCertDer()},
+        signer.signer(),
+        &plaintext,
+        &server_out,
+    );
+
+    var client_tx = try peer_layer.fromClientTx(&client);
+    defer client_tx.deinit();
+    var cert_buf: [2048]u8 = undefined;
+    const cert_msg = try certificate.encode(&cert_buf, &.{}, &.{clientEcdsaCertDer()});
+    var cert_record_buf: [4096]u8 = undefined;
+    const cert_record = try client_tx.encrypt(.handshake, cert_msg, &cert_record_buf);
+    try testing.expectEqual(.none, try server.handleRecord(cert_record, &server_out));
+    try testing.expectEqual(
+        handshake_core.Server.State.wait_client_verify,
+        server.core.state(),
+    );
+    const expected = storage;
+    try testing.expect(!mem.allEqual(u8, &expected, 0xa5));
+    server.deinit();
+    try testing.expectEqualSlices(u8, &expected, &storage);
+}
+
 // RFC 8446 §4.1.2, §4.2.11 — non-HRR ClientHello acceptance invokes PskLookup
 // once per matching identity (not twice via retry capture) and wipes the
 // transient PSK bytes after ServerHello derivation; extractEstablished zeroes
@@ -12951,6 +13357,7 @@ test "acceptClientHello: single PSK lookup and extractEstablished wipes handshak
     ticket.server_name.appendSliceAssumeCapacity("ztls.server.test");
 
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
@@ -13034,6 +13441,7 @@ test "external PSK: both roles report isResumed() == false" {
     const identity = "ext-not-resumed";
     const psk: [32]u8 = @splat(0x73);
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,

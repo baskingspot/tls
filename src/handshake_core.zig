@@ -167,11 +167,46 @@ const StandaloneKemShares = [capabilities.standalone_kem_slot_count]client_hello
 /// authenticates with; RSA-4096 (512) and P-521 (134) fit below it.
 const crypto_max_pub_key = 2592;
 
-/// Copy a leaf public key into phase storage, refusing a key above the
+/// Caller-owned storage the core needs to retain a peer leaf public key
+/// between Certificate and CertificateVerify. Bind it with
+/// `Client.useLeafKeyStorage` or `Server.useLeafKeyStorage`; PSK-only
+/// handshakes and servers with `client_auth == .none` need none.
+pub const leaf_key_storage_len = crypto_max_pub_key;
+
+/// Ephemeral client KEM keys consumed at ServerHello. They move out of the
+/// phase union here so a caller can release them only after the whole
+/// ServerHello transaction, including record-layer setup, has succeeded.
+pub const KemKeys = struct {
+    kem_key: ?hybrid_kex.ClientKeyPair,
+    standalone_kem_keys: StandaloneKemKeys,
+
+    pub const empty: KemKeys = .{
+        .kem_key = null,
+        .standalone_kem_keys = @splat(null),
+    };
+
+    pub fn isEmpty(self: *const KemKeys) bool {
+        if (self.kem_key != null) return false;
+        for (&self.standalone_kem_keys) |*slot| {
+            if (slot.* != null) return false;
+        }
+        return true;
+    }
+
+    pub fn deinit(self: *KemKeys) void {
+        if (self.kem_key) |*key| key.deinit();
+        self.kem_key = null;
+        deinitStandaloneKemKeyArray(&self.standalone_kem_keys);
+        self.* = undefined;
+    }
+};
+
+/// Copy a leaf public key into caller storage, refusing a key above the
 /// retention capacity. No conforming peer can present one today, so the
 /// refusal is the backstop for a mis-sized parser or a future algorithm.
-fn retainPubKey(storage: *[crypto_max_pub_key]u8, key: []const u8) Error!u16 {
-    if (key.len > crypto_max_pub_key) return error.CertificateKeyTooLarge;
+fn retainPubKey(storage: []u8, key: []const u8) Error!u16 {
+    if (key.len > crypto_max_pub_key or key.len > storage.len)
+        return error.CertificateKeyTooLarge;
     @memcpy(storage[0..key.len], key);
     return @intCast(key.len);
 }
@@ -298,8 +333,9 @@ pub const Client = struct {
     /// Replaces the first flight's key_share entries. Null shares one entry
     /// per advertised group this flight can key.
     key_share_groups: ?[]const kex.NamedGroup,
-    kem_key: ?hybrid_kex.ClientKeyPair,
-    standalone_kem_keys: StandaloneKemKeys,
+    /// Caller-owned storage for the peer leaf public key between Certificate
+    /// and CertificateVerify. Empty until `useLeafKeyStorage`.
+    leaf_key_storage: []u8,
     /// EncryptedExtensions policy and its diagnostic, borrowed from the caller.
     required_extensions: []const u16,
     missing_extension: u16,
@@ -334,6 +370,8 @@ pub const Client = struct {
         selected_group: kex.NamedGroup,
         cookie: ?[]const u8,
         psk: ?PskOffer,
+        kem_key: ?hybrid_kex.ClientKeyPair = null,
+        standalone_kem_keys: StandaloneKemKeys = @splat(null),
     };
 
     const ClientHelloOffer = struct {
@@ -347,6 +385,8 @@ pub const Client = struct {
         offer: ClientHelloOffer,
         psk: ?PskOffer,
         retry_group: ?kex.NamedGroup,
+        kem_key: ?hybrid_kex.ClientKeyPair = null,
+        standalone_kem_keys: StandaloneKemKeys = @splat(null),
     };
 
     const CertificateRequest = struct {
@@ -372,14 +412,10 @@ pub const Client = struct {
         application_transcript: TranscriptHash = .init(),
     };
 
-    const LeafPublicKey = struct {
-        bytes: [crypto_max_pub_key]u8,
-        len: u16,
-    };
-
     const CertificateVerify = struct {
         flight: ServerFlight,
-        leaf: LeafPublicKey,
+        /// Byte length of the retained leaf public key in `leaf_key_storage`.
+        leaf_len: u16,
     };
 
     const Connected = struct {
@@ -447,8 +483,7 @@ pub const Client = struct {
             .cipher_suites = capabilities.current.cipher_suites,
             .advertised_groups = null,
             .key_share_groups = null,
-            .kem_key = null,
-            .standalone_kem_keys = @splat(null),
+            .leaf_key_storage = &.{},
             .required_extensions = &.{},
             .missing_extension = 0,
             .traffic_secret_storage = null,
@@ -460,9 +495,7 @@ pub const Client = struct {
     pub fn deinit(self: *Client) void {
         if (self.keypairs) |*keypairs| keypairs.secureZero();
         self.keypairs = null;
-        if (self.kem_key) |*key| key.deinit();
-        self.kem_key = null;
-        self.deinitStandaloneKemKeys();
+        self.deinitPhaseKemKeys();
         if (self.early) |*early| crypto.secureZero(u8, &early.data);
         self.early = null;
         self.suite.secureZero();
@@ -470,18 +503,29 @@ pub const Client = struct {
         self.* = undefined;
     }
 
-    pub fn deinitStandaloneKemKeys(self: *Client) void {
-        for (&self.standalone_kem_keys) |*slot| {
-            if (slot.*) |*key| key.deinit();
-            slot.* = null;
+    fn deinitPhaseKemKeys(self: *Client) void {
+        switch (self.phase) {
+            .wait_server_hello => |*waiting| deinitKemSlots(waiting),
+            .wait_client_hello2 => |*retry| deinitKemSlots(retry),
+            else => {},
         }
+    }
+
+    fn deinitKemSlots(slots: anytype) void {
+        if (slots.kem_key) |*key| key.deinit();
+        slots.kem_key = null;
+        deinitStandaloneKemKeyArray(&slots.standalone_kem_keys);
     }
 
     fn standaloneKemKey(
         self: *const Client,
         group: kex.NamedGroup,
     ) ?*const kem_kex.ClientKeyPair {
-        for (&self.standalone_kem_keys) |*slot| {
+        const waiting = switch (self.phase) {
+            .wait_server_hello => |*value| value,
+            else => return null,
+        };
+        for (&waiting.standalone_kem_keys) |*slot| {
             if (slot.*) |*key| {
                 if (key.group == group) return key;
             }
@@ -524,6 +568,11 @@ pub const Client = struct {
 
     pub fn missingExtension(self: *const Client) u16 {
         return self.missing_extension;
+    }
+
+    pub fn useLeafKeyStorage(self: *Client, storage: []u8) void {
+        assert(self.phase == .start);
+        self.leaf_key_storage = storage;
     }
 
     pub fn useTrafficSecretStorage(
@@ -638,7 +687,7 @@ pub const Client = struct {
             .buffering => |value| value,
             inline .sha256, .sha384 => return error.UnexpectedMessage,
         };
-        const waiting = self.phase.wait_server_hello;
+        const waiting = &self.phase.wait_server_hello;
         const suite = if (waiting.psk) |offer|
             offer.cipher_suite
         else
@@ -759,6 +808,22 @@ pub const Client = struct {
         provided: level.Level,
         server_hello_msg: []const u8,
     ) Error!void {
+        var retired: KemKeys = .empty;
+        try self.provideRetiringKemKeys(provided, server_hello_msg, &retired);
+        retired.deinit();
+    }
+
+    /// Accept ServerHello and hand the consumed KEM keys to `retired` instead
+    /// of freeing them. On success the caller owns `retired` and should free
+    /// it only after any fallible work that follows (such as record-layer
+    /// setup) succeeds; on error `retired` is untouched and the client keeps
+    /// its phase keys for a retry.
+    pub fn provideRetiringKemKeys(
+        self: *Client,
+        provided: level.Level,
+        server_hello_msg: []const u8,
+        retired: *KemKeys,
+    ) Error!void {
         var staged = self.*;
         try staged.acceptServerHello(provided);
         var parsed: server_hello.ServerHello = undefined;
@@ -771,7 +836,7 @@ pub const Client = struct {
         var secret: [hybrid_kex.max_shared_secret_len]u8 = undefined;
         defer crypto.secureZero(u8, &secret);
         const shared = try staged.deriveSharedSecret(parsed, &secret);
-        try staged.provideServerHelloParsed(server_hello_msg, parsed, shared);
+        try staged.provideServerHelloParsed(server_hello_msg, parsed, shared, retired);
         self.* = staged;
     }
 
@@ -791,8 +856,10 @@ pub const Client = struct {
             &parsed,
         );
         try staged.validateServerHelloOffer(parsed);
-        try staged.provideServerHelloParsed(server_hello_msg, parsed, dhe);
+        var retired: KemKeys = .empty;
+        try staged.provideServerHelloParsed(server_hello_msg, parsed, dhe, &retired);
         self.* = staged;
+        retired.deinit();
     }
 
     fn acceptServerHello(self: *Client, provided: level.Level) Error!void {
@@ -830,7 +897,11 @@ pub const Client = struct {
                         out,
                     );
                 }
-                const key = if (self.kem_key) |*kem| kem else return error.UnexpectedMessage;
+                const waiting = switch (self.phase) {
+                    .wait_server_hello => |*value| value,
+                    else => return error.UnexpectedMessage,
+                };
+                const key = if (waiting.kem_key) |*kem| kem else return error.UnexpectedMessage;
                 if (key.group != share.group) return error.UnexpectedMessage;
                 break :blk try hybrid_kex.decapsulate(
                     key,
@@ -843,7 +914,7 @@ pub const Client = struct {
     }
 
     fn validateServerHelloOffer(self: *const Client, parsed: server_hello.ServerHello) Error!void {
-        const waiting = self.phase.wait_server_hello;
+        const waiting = &self.phase.wait_server_hello;
         if (mem.findScalar(
             CipherSuite,
             waiting.offer.suites.constSlice(),
@@ -866,9 +937,12 @@ pub const Client = struct {
         msg: []const u8,
         parsed: server_hello.ServerHello,
         dhe: []const u8,
+        retired: *KemKeys,
     ) Error!void {
-        const waiting = self.phase.wait_server_hello;
-        if (waiting.retry_group) |group| {
+        const waiting = &self.phase.wait_server_hello;
+        assert(retired.isEmpty());
+        const retry_group = waiting.retry_group;
+        if (retry_group) |group| {
             assert(self.selectedSuite() == parsed.cipher_suite);
             assert(parsed.key_share.group() == group);
         } else {
@@ -880,10 +954,12 @@ pub const Client = struct {
         try self.queue.push(.{ .read_level = .handshake });
         try self.queue.push(.{ .write_level = .handshake });
         try self.queue.push(.{ .key_available = .handshake });
+        retired.kem_key = waiting.kem_key;
+        retired.standalone_kem_keys = waiting.standalone_kem_keys;
         self.phase = .{ .wait_encrypted_extensions = .{
             .psk = selected_psk,
             .group = parsed.key_share.group(),
-            .retry_group = waiting.retry_group,
+            .retry_group = retry_group,
         } };
         self.captureHandshakeSecrets();
     }
@@ -1010,12 +1086,12 @@ pub const Client = struct {
                 &effective_schemes,
             );
         const leaf = try certificate.parse(msg, effective_policy);
-        var retained: LeafPublicKey = .{ .bytes = undefined, .len = 0 };
-        retained.len = try retainPubKey(&retained.bytes, leaf);
+        const leaf_len = try retainPubKey(self.leaf_key_storage, leaf);
         self.suite.update(msg);
+        const saved_flight = flight.*;
         self.phase = .{ .wait_certificate_verify = .{
-            .flight = flight.*,
-            .leaf = retained,
+            .flight = saved_flight,
+            .leaf_len = leaf_len,
         } };
     }
 
@@ -1034,16 +1110,19 @@ pub const Client = struct {
         verified: *CertificateVerify,
         msg: []const u8,
     ) Error!void {
+        assert(verified.leaf_len <= self.leaf_key_storage.len);
+        const leaf = self.leaf_key_storage[0..verified.leaf_len];
         const transcript = self.transcriptHash();
         try certificate.verifyCertificateVerify(
             .server,
             msg,
-            verified.leaf.bytes[0..verified.leaf.len],
+            leaf,
             transcript.slice(),
             self.offered_client_signature_schemes.constSlice(),
         );
         self.suite.update(msg);
-        self.phase = .{ .wait_finished = verified.flight };
+        const saved_flight = verified.flight;
+        self.phase = .{ .wait_finished = saved_flight };
     }
 
     fn acceptServerFinished(self: *Client, flight: *ServerFlight, msg: []const u8) Error!void {
@@ -1051,7 +1130,8 @@ pub const Client = struct {
         try self.verifyFinished(msg, transcript.slice());
         self.suite.update(msg);
         flight.application_transcript = self.transcriptHash();
-        self.phase = .{ .server_finished_verified = flight.* };
+        const saved_flight = flight.*;
+        self.phase = .{ .server_finished_verified = saved_flight };
     }
 
     pub fn startEncoded(
@@ -1064,10 +1144,12 @@ pub const Client = struct {
         extras: []const extension_type.ExtraExtension,
     ) Error![]const u8 {
         if (self.phase != .start) return error.UnexpectedMessage;
+        var new_kem: ?hybrid_kex.ClientKeyPair = null;
+        errdefer if (new_kem) |*key| key.deinit();
         var new_standalone: StandaloneKemKeys = @splat(null);
         errdefer deinitStandaloneKemKeyArray(&new_standalone);
         var share_buffer: [hybrid_kex.max_client_share_len]u8 = undefined;
-        const share = try self.prepareHybrid(&keypairs, &share_buffer);
+        const share = try self.prepareHybrid(&keypairs, &share_buffer, &new_kem);
         var kem_buffers: StandaloneKemPublicBuffers = undefined;
         var kem_share_storage: StandaloneKemShares = undefined;
         const kem_shares = try self.prepareStandaloneKem(
@@ -1096,7 +1178,7 @@ pub const Client = struct {
             .extra_extensions = extras,
         });
         try self.start(encoded);
-        self.publishStandaloneKemKeys(&new_standalone);
+        self.installServerHelloKemKeys(&new_kem, &new_standalone);
         return encoded;
     }
 
@@ -1126,20 +1208,24 @@ pub const Client = struct {
         return shares[0..count];
     }
 
-    fn publishStandaloneKemKeys(
+    fn installServerHelloKemKeys(
         self: *Client,
-        new_keys: *StandaloneKemKeys,
+        new_kem: *?hybrid_kex.ClientKeyPair,
+        new_standalone: *StandaloneKemKeys,
     ) void {
-        var old_keys = self.standalone_kem_keys;
-        self.standalone_kem_keys = new_keys.*;
-        new_keys.* = @splat(null);
-        deinitStandaloneKemKeyArray(&old_keys);
+        assert(self.phase == .wait_server_hello);
+        assert(self.phase.wait_server_hello.kem_key == null);
+        self.phase.wait_server_hello.kem_key = new_kem.*;
+        new_kem.* = null;
+        self.phase.wait_server_hello.standalone_kem_keys = new_standalone.*;
+        new_standalone.* = @splat(null);
     }
 
     fn prepareHybrid(
-        self: *Client,
+        self: *const Client,
         keypairs: *const KeyPairs,
         out: *[hybrid_kex.max_client_share_len]u8,
+        key_out: *?hybrid_kex.ClientKeyPair,
     ) Error!?client_hello.KemShare {
         try self.hybrid.validate();
         if (self.hybrid.requiresP384() and keypairs.p384 == null)
@@ -1156,14 +1242,9 @@ pub const Client = struct {
             // HelloRetryRequest, which generates the key then.
             if (mem.findScalar(kex.NamedGroup, groups, group) == null) return null;
         }
-        if (self.kem_key == null or self.kem_key.?.group != group) {
-            // Stage the replacement before freeing the old handle, so a failed
-            // generation cannot leave a deinitialized payload in the slot.
-            const replacement: hybrid_kex.ClientKeyPair = try .generate(group);
-            if (self.kem_key) |*old| old.deinit();
-            self.kem_key = replacement;
-        }
-        const public_key = try self.kem_key.?.publicKey(keypairs, out);
+        assert(key_out.* == null);
+        key_out.* = try .generate(group);
+        const public_key = try key_out.*.?.publicKey(keypairs, out);
         return .{ .group = group, .data = public_key };
     }
 
@@ -1266,10 +1347,12 @@ pub const Client = struct {
     ) Error![]const u8 {
         if (self.phase != .start) return error.UnexpectedMessage;
         if (identity.len == 0) return error.EmptyIdentity;
+        var new_kem: ?hybrid_kex.ClientKeyPair = null;
+        errdefer if (new_kem) |*key| key.deinit();
         var new_standalone: StandaloneKemKeys = @splat(null);
         errdefer deinitStandaloneKemKeyArray(&new_standalone);
         var share_buffer: [hybrid_kex.max_client_share_len]u8 = undefined;
-        const share = try self.prepareHybrid(&keypairs, &share_buffer);
+        const share = try self.prepareHybrid(&keypairs, &share_buffer, &new_kem);
         var kem_buffers: StandaloneKemPublicBuffers = undefined;
         var kem_share_storage: StandaloneKemShares = undefined;
         const kem_shares = try self.prepareStandaloneKem(
@@ -1312,7 +1395,7 @@ pub const Client = struct {
             .kind = kind,
             .alpn = if (kind == .resumption) self.psk_alpn else "",
         };
-        self.publishStandaloneKemKeys(&new_standalone);
+        self.installServerHelloKemKeys(&new_kem, &new_standalone);
         return result.msg;
     }
 
@@ -1335,7 +1418,7 @@ pub const Client = struct {
     ) Error!kex.NamedGroup {
         if (self.phase != .wait_server_hello) return error.UnexpectedMessage;
         try level.check(.server_hello, provided);
-        const waiting = self.phase.wait_server_hello;
+        const waiting = &self.phase.wait_server_hello;
         if (waiting.retry_group != null) return error.UnexpectedMessage;
         const parsed = try server_hello.parseHelloRetryRequestWithSessionIdEcho(
             hrr,
@@ -1379,11 +1462,18 @@ pub const Client = struct {
             if (offer.cipher_suite.hash() == parsed.cipher_suite.hash()) offer else null
         else
             null;
+        // Copy out of `waiting` before writing `self.phase`: result location
+        // semantics may construct the new variant in place over `waiting`.
+        const offer = waiting.offer;
+        const kem_key = waiting.kem_key;
+        const standalone_kem_keys = waiting.standalone_kem_keys;
         self.phase = .{ .wait_client_hello2 = .{
-            .offer = waiting.offer,
+            .offer = offer,
             .selected_group = selected_group,
             .cookie = parsed.cookie,
             .psk = psk,
+            .kem_key = kem_key,
+            .standalone_kem_keys = standalone_kem_keys,
         } };
         return selected_group;
     }
@@ -1417,6 +1507,33 @@ pub const Client = struct {
         keypairs: KeyPairs,
         out: []u8,
     ) Error![]const u8 {
+        var retired: KemKeys = .empty;
+        const encoded = try self.sendClientHello2RetiringKemKeys(
+            group,
+            random,
+            keypairs,
+            out,
+            &retired,
+        );
+        retired.deinit();
+        return encoded;
+    }
+
+    /// Encode ClientHello2 and hand the first-flight KEM keys to `retired`
+    /// instead of freeing them. On success the caller owns `retired`; on error
+    /// `retired` is untouched and the retry phase keeps its keys.
+    pub fn sendClientHello2RetiringKemKeys(
+        self: *Client,
+        group: kex.NamedGroup,
+        random: Random,
+        keypairs: KeyPairs,
+        out: []u8,
+        retired: *KemKeys,
+    ) Error![]const u8 {
+        if (self.phase != .wait_client_hello2) return error.UnexpectedMessage;
+        assert(retired.isEmpty());
+        const old_kem = self.phase.wait_client_hello2.kem_key;
+        const old_standalone = self.phase.wait_client_hello2.standalone_kem_keys;
         var staged = self.*;
         var new_kem: ?hybrid_kex.ClientKeyPair = null;
         var new_standalone: StandaloneKemKeys = @splat(null);
@@ -1432,15 +1549,9 @@ pub const Client = struct {
             &new_kem,
             &new_standalone,
         );
-        var old_kem = self.kem_key;
-        var old_standalone = self.standalone_kem_keys;
         self.* = staged;
-        self.kem_key = new_kem;
-        self.standalone_kem_keys = new_standalone;
-        new_kem = null;
-        new_standalone = @splat(null);
-        if (old_kem) |*key| key.deinit();
-        deinitStandaloneKemKeyArray(&old_standalone);
+        retired.kem_key = old_kem;
+        retired.standalone_kem_keys = old_standalone;
         return encoded;
     }
 
@@ -1454,12 +1565,14 @@ pub const Client = struct {
         new_standalone: *StandaloneKemKeys,
     ) Error![]const u8 {
         if (self.phase != .wait_client_hello2) return error.UnexpectedMessage;
-        const retry = self.phase.wait_client_hello2;
+        const retry = &self.phase.wait_client_hello2;
         if (retry.selected_group != group) return error.IllegalParameter;
+        const retry_offer = retry.offer;
+        const retry_psk_offer = retry.psk;
         var share_buffer: [hybrid_kex.max_client_share_len]u8 = undefined;
         const share = try prepareRetryHybrid(group, &keypairs, &share_buffer, new_kem);
         const kem_share = try prepareRetryStandaloneKem(group, &share_buffer, new_standalone);
-        const retry_psk = retryPskOffer(retry.psk);
+        const retry_psk = retryPskOffer(retry_psk_offer);
         const result = try client_hello.encodeRetry(out, .{
             .random = random,
             .cipher_suites = self.cipher_suites,
@@ -1478,17 +1591,21 @@ pub const Client = struct {
             .record_size_limit = self.record_size_limit,
             .psk = retry_psk,
         });
-        if (retry.psk) |offer| self.patchRetryPskBinder(offer, result);
+        if (retry_psk_offer) |offer| self.patchRetryPskBinder(offer, result);
         self.suite.update(result.msg);
         try self.queue.push(.{ .message = .{ .level = .plaintext, .bytes = result.msg } });
         self.keypairs = keypairs;
         if (self.early) |*early| crypto.secureZero(u8, &early.data);
         self.early = null;
         self.phase = .{ .wait_server_hello = .{
-            .offer = retry.offer,
-            .psk = retry.psk,
+            .offer = retry_offer,
+            .psk = retry_psk_offer,
             .retry_group = group,
+            .kem_key = new_kem.*,
+            .standalone_kem_keys = new_standalone.*,
         } };
+        new_kem.* = null;
+        new_standalone.* = @splat(null);
         return result.msg;
     }
 
@@ -1994,6 +2111,9 @@ fn patchRetryBinderSha(
     @memcpy(encoded.msg[encoded.binder_offset..][0..encoded.binder_len], &binder);
 }
 
+var test_client_leaf_key_storage: [leaf_key_storage_len]u8 = undefined;
+var test_server_leaf_key_storage: [leaf_key_storage_len]u8 = undefined;
+
 // RFC 8448 §3, the plaintext half of the trace, driven through the core with no
 // engine underneath. Every assertion is a value the RFC records: the message
 // the core queues, the level events it emits, and the two handshake traffic
@@ -2093,6 +2213,10 @@ test "retainPubKey: accepts the capacity and refuses one byte more" {
         error.CertificateKeyTooLarge,
         retainPubKey(&storage, &over_capacity),
     );
+    try testing.expectError(
+        error.CertificateKeyTooLarge,
+        retainPubKey(storage[0 .. crypto_max_pub_key - 1], &at_capacity),
+    );
 }
 
 test "core client: RFC 8448 §3 plaintext half" {
@@ -2175,6 +2299,10 @@ pub const Server = struct {
     alpn: []const []const u8,
     keypairs: ?KeyPairs,
     peer_share_storage: []u8,
+    /// Caller-owned storage for a verified client leaf public key between
+    /// Certificate and CertificateVerify. Empty until `useLeafKeyStorage`;
+    /// only needed when `client_auth != .none`.
+    leaf_key_storage: []u8,
     peer_shares: [8]PeerShare,
     peer_share_count: u8,
     allowed_extensions: []const extension_type.ExtraExtension,
@@ -2390,14 +2518,10 @@ pub const Server = struct {
         }
     };
 
-    const LeafPublicKey = struct {
-        bytes: [crypto_max_pub_key]u8,
-        len: u16,
-    };
-
     const ClientVerify = struct {
         flight: ClientFlight,
-        leaf: LeafPublicKey,
+        /// Byte length of the retained leaf public key in `leaf_key_storage`.
+        leaf_len: u16,
     };
 
     const Connected = struct {
@@ -2448,6 +2572,7 @@ pub const Server = struct {
             .alpn = &.{},
             .keypairs = null,
             .peer_share_storage = &.{},
+            .leaf_key_storage = &.{},
             .peer_shares = undefined,
             .peer_share_count = 0,
             .allowed_extensions = &.{},
@@ -2509,6 +2634,11 @@ pub const Server = struct {
     pub fn usePeerShareStorage(self: *Server, storage: []u8) void {
         assert(self.phase == .wait_client_hello);
         self.peer_share_storage = storage;
+    }
+
+    pub fn useLeafKeyStorage(self: *Server, storage: []u8) void {
+        assert(self.phase == .wait_client_hello);
+        self.leaf_key_storage = storage;
     }
 
     pub fn usePskLookup(self: *Server, lookup: PskLookup) void {
@@ -3811,10 +3941,11 @@ pub const Server = struct {
             flight.early_data.accepted.end = .received;
             crypto.secureZero(u8, &flight.early_data.accepted.secret);
             flight.early_data.accepted.len = 0;
+            const saved_flight = flight.*;
             if (self.client_auth.policy == .none)
-                self.phase = .{ .wait_client_finished = flight.* }
+                self.phase = .{ .wait_client_finished = saved_flight }
             else
-                self.phase = .{ .wait_client_certificate = flight.* };
+                self.phase = .{ .wait_client_certificate = saved_flight };
             return;
         }
         if (msg_type == .end_of_early_data) return error.UnexpectedMessage;
@@ -3836,7 +3967,8 @@ pub const Server = struct {
             .empty => {
                 if (self.client_auth.policy == .required) return error.ClientCertificateRequired;
                 self.suite.update(msg);
-                self.phase = .{ .wait_client_finished = flight.* };
+                const saved_flight = flight.*;
+                self.phase = .{ .wait_client_finished = saved_flight };
             },
             .present => {
                 const verified = try certificate.parseClientChain(
@@ -3847,14 +3979,17 @@ pub const Server = struct {
                 if (self.client_auth.certificate_storage.buffer.len != 0 and
                     verified.leaf_der.len > self.client_auth.certificate_storage.buffer.len)
                     return error.ClientCertificateTooLarge;
-                var leaf: LeafPublicKey = .{ .bytes = undefined, .len = 0 };
-                leaf.len = try retainPubKey(&leaf.bytes, verified.pub_key);
+                const leaf_len = try retainPubKey(self.leaf_key_storage, verified.pub_key);
                 if (self.client_auth.certificate_storage.buffer.len != 0)
                     self.client_auth.certificate_storage.retainFrom(
                         verified.leaf_der,
                     ) catch unreachable;
                 self.suite.update(msg);
-                self.phase = .{ .wait_client_verify = .{ .flight = flight.*, .leaf = leaf } };
+                const saved_flight = flight.*;
+                self.phase = .{ .wait_client_verify = .{
+                    .flight = saved_flight,
+                    .leaf_len = leaf_len,
+                } };
             },
         }
     }
@@ -3864,16 +3999,19 @@ pub const Server = struct {
         verify: *ClientVerify,
         msg: []const u8,
     ) Error!void {
+        assert(verify.leaf_len <= self.leaf_key_storage.len);
+        const leaf = self.leaf_key_storage[0..verify.leaf_len];
         const transcript = self.transcriptHash();
         try certificate.verifyCertificateVerify(
             .client,
             msg,
-            verify.leaf.bytes[0..verify.leaf.len],
+            leaf,
             transcript.slice(),
             capabilities.current.certificate_verify_schemes,
         );
         self.suite.update(msg);
-        self.phase = .{ .wait_client_finished = verify.flight };
+        const saved_flight = verify.flight;
+        self.phase = .{ .wait_client_finished = saved_flight };
     }
 
     fn acceptClientFinished(self: *Server, flight: *ClientFlight, msg: []const u8) Error!void {
@@ -4241,8 +4379,10 @@ test "core: client and server derive the same handshake secrets" {
     var client_slots: [8]level.Output = undefined;
     var server_slots: [8]level.Output = undefined;
     var client: Client = .init(&client_slots, .init);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
 
     try client.start(&rfc8448_client_hello);
@@ -4269,6 +4409,7 @@ test "core: client and server derive the same handshake secrets" {
 test "core: the server queues its ServerHello at plaintext" {
     var slots: [8]level.Output = undefined;
     var server: Server = .init(&slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     try server.provideWithSecret(
         .plaintext,
@@ -4296,6 +4437,7 @@ test "core client: RFC 8448 §3 encrypted flight verifies in order" {
 
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     // The RFC 8448 ClientHello offers SNI and record_size_limit, so the trace's
     // EncryptedExtensions answers both.
@@ -4327,6 +4469,7 @@ test "core client: the flight is refused at the wrong level" {
     policy.insecure_no_chain_anchor = true;
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     try client.start(&rfc8448_client_hello);
     _ = client.next().?;
@@ -4353,6 +4496,7 @@ fn clientAwaitingEncryptedExtensions(slots: []level.Output) !Client {
     policy.now_sec = 0;
     policy.insecure_no_chain_anchor = true;
     var client: Client = .init(slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     errdefer client.deinit();
     try client.start(&rfc8448_client_hello);
     _ = client.next().?;
@@ -4369,6 +4513,7 @@ fn clientWithCertificateRequestForTest(
     policy.now_sec = 0;
     policy.insecure_no_chain_anchor = true;
     var client: Client = .init(slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     errdefer client.deinit();
     client.offered.insert(.server_name);
     client.offered.insert(.record_size_limit);
@@ -4394,7 +4539,8 @@ fn clientWithCertificateRequestForTest(
     // of the flight without re-verifying it. These tests exercise the client's
     // outbound scheme choice, not server-flight verification.
     while (try reader.next()) |msg| client.suite.update(msg.raw);
-    client.phase = .{ .server_finished_verified = client.serverFlight().?.* };
+    const saved_flight = client.serverFlight().?.*;
+    client.phase = .{ .server_finished_verified = saved_flight };
     return client;
 }
 
@@ -4549,6 +4695,7 @@ test "core client: RFC 8448 §3 full replay closes the gate" {
 
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.offered.insert(.server_name);
     client.offered.insert(.record_size_limit);
@@ -4594,12 +4741,13 @@ test "core client: rejected standalone start preserves live key ownership" {
     defer keypairs.secureZero();
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     const both_groups = [_]kex.NamedGroup{ .mlkem768, .mlkem1024 };
     client.kem_groups = &both_groups;
     var ch_buf: [4096]u8 = undefined;
     _ = try client.startEncoded(&ch_buf, .zero, keypairs, null, &.{}, &.{});
-    var original_key = client.standalone_kem_keys[0].?.mlkem_key.key;
+    var original_key = client.phase.wait_server_hello.standalone_kem_keys[0].?.mlkem_key.key;
     defer crypto.secureZero(u8, mem.asBytes(&original_key));
 
     const replacement_groups = [_]kex.NamedGroup{.mlkem1024};
@@ -4609,8 +4757,9 @@ test "core client: rejected standalone start preserves live key ownership" {
         client.startEncoded(&ch_buf, .zero, keypairs, null, &.{}, &.{}),
     );
     try testing.expectEqual(Client.State.wait_server_hello, client.state());
-    try testing.expectEqual(.mlkem768, client.standalone_kem_keys[0].?.group);
-    const current_key = client.standalone_kem_keys[0].?.mlkem_key.key;
+    const waiting = &client.phase.wait_server_hello;
+    try testing.expectEqual(.mlkem768, waiting.standalone_kem_keys[0].?.group);
+    const current_key = waiting.standalone_kem_keys[0].?.mlkem_key.key;
     try testing.expectEqualSlices(u8, mem.asBytes(&original_key), mem.asBytes(&current_key));
 }
 
@@ -4622,6 +4771,7 @@ test "core client: failed standalone starts release staged keys" {
     defer keypairs.secureZero();
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.kem_groups = &.{.mlkem768};
     var short_out: [1]u8 = undefined;
@@ -4629,7 +4779,6 @@ test "core client: failed standalone starts release staged keys" {
         error.BufferTooShort,
         client.startEncoded(&short_out, .zero, keypairs, null, &.{}, &.{}),
     );
-    for (client.standalone_kem_keys) |slot| try testing.expect(slot == null);
     try testing.expectEqual(Client.State.start, client.state());
 
     const psk: [32]u8 = @splat(0x42);
@@ -4646,12 +4795,11 @@ test "core client: failed standalone starts release staged keys" {
             0,
         ),
     );
-    for (client.standalone_kem_keys) |slot| try testing.expect(slot == null);
     try testing.expectEqual(Client.State.start, client.state());
 
     var ch_buf: [4096]u8 = undefined;
     _ = try client.startEncoded(&ch_buf, .zero, keypairs, null, &.{}, &.{});
-    try testing.expect(client.standalone_kem_keys[0] != null);
+    try testing.expect(client.phase.wait_server_hello.standalone_kem_keys[0] != null);
 }
 
 // The core talking to itself: no engine, both roles, a real certificate and a
@@ -4666,6 +4814,7 @@ test "client hybrid: the core retains the KEM key and decapsulates the server sh
 
     var slots: [8]level.Output = undefined;
     var client: Client = .init(&slots, .init);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     // This profile advertises no hybrid group, so a hybrid policy is refused
     // when a flight is built.
@@ -4690,7 +4839,7 @@ test "client hybrid: the core retains the KEM key and decapsulates the server sh
         &.{"h2"},
         &.{},
     );
-    try testing.expect(client.kem_key != null);
+    try testing.expect(client.phase.wait_server_hello.kem_key != null);
 
     const parsed = try client_hello.parse(ch, .{});
     try testing.expectEqual(@as(usize, 1), parsed.hybrid_key_shares.len);
@@ -4712,7 +4861,7 @@ test "client hybrid: the core retains the KEM key and decapsulates the server sh
     var client_secret: [hybrid_kex.max_shared_secret_len]u8 = undefined;
     defer crypto.secureZero(u8, &client_secret);
     const decapsulated = try hybrid_kex.decapsulate(
-        &client.kem_key.?,
+        &client.phase.wait_server_hello.kem_key.?,
         encapsulated.server_share,
         &keypairs,
         &client_secret,
@@ -4747,6 +4896,7 @@ test "client: provide derives the classical shared secret" {
 
     var slots: [8]level.Output = undefined;
     var client: Client = .init(&slots, .init);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
 
     var ch_buf: [2048]u8 = undefined;
@@ -4802,6 +4952,7 @@ test "client hybrid: policy and group mismatches are caught" {
 
     {
         var client: Client = .init(&slots, .init);
+        client.useLeafKeyStorage(&test_client_leaf_key_storage);
         defer client.deinit();
         // This profile advertises no hybrid group, so a hybrid policy is
         // refused when a flight is built.
@@ -4824,11 +4975,12 @@ test "client hybrid: policy and group mismatches are caught" {
             &.{"h2"},
             &.{},
         ));
-        try testing.expect(client.kem_key == null);
+        try testing.expectEqual(Client.State.start, client.state());
     }
 
     {
         var client: Client = .init(&slots, .init);
+        client.useLeafKeyStorage(&test_client_leaf_key_storage);
         defer client.deinit();
         client.offerHybrid(.{
             .supported_groups = &.{.x25519_mlkem768},
@@ -4885,6 +5037,7 @@ test "core: both roles derive the same secret, and neither is given one" {
     policy.insecure_no_chain_anchor = true;
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
 
     var ch_buf: [2048]u8 = undefined;
@@ -4901,6 +5054,7 @@ test "core: both roles derive the same secret, and neither is given one" {
     var share_storage: [peer_share_storage_len]u8 = undefined;
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     server.useKeypairs(server_keys);
     server.usePeerShareStorage(&share_storage);
@@ -4947,6 +5101,7 @@ test "server: a group the client never offered is refused" {
     var slots: [16]level.Output = undefined;
     const policy: certificate.Policy = .init;
     var client: Client = .init(&slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     var ch_buf: [2048]u8 = undefined;
     const ch = try client.startEncoded(
@@ -4961,6 +5116,7 @@ test "server: a group the client never offered is refused" {
     var share_storage: [peer_share_storage_len]u8 = undefined;
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     server.useKeypairs(server_keys);
     server.usePeerShareStorage(&share_storage);
@@ -4993,6 +5149,7 @@ test "server: deriving without retained shares is its own error" {
     var slots: [16]level.Output = undefined;
     const policy: certificate.Policy = .init;
     var client: Client = .init(&slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     var ch_buf: [2048]u8 = undefined;
     const ch = try client.startEncoded(
@@ -5006,6 +5163,7 @@ test "server: deriving without retained shares is its own error" {
 
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     server.useKeypairs(server_keys);
     // No usePeerShareStorage: nothing is retained.
@@ -5038,6 +5196,7 @@ test "server: a hybrid offer is skipped, and short storage is a named error" {
     var slots: [16]level.Output = undefined;
     const policy: certificate.Policy = .init;
     var client: Client = .init(&slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     if (comptime !root.capabilities.supportsHybridGroup(.client, .x25519_mlkem768)) {
         try testing.expectError(
@@ -5063,6 +5222,7 @@ test "server: a hybrid offer is skipped, and short storage is a named error" {
     var big_storage: [peer_share_storage_len]u8 = undefined;
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     server.useKeypairs(server_keys);
     server.usePeerShareStorage(&big_storage);
@@ -5071,6 +5231,7 @@ test "server: a hybrid offer is skipped, and short storage is a named error" {
 
     var small_storage: [8]u8 = undefined;
     var plain: Client = .init(&slots, policy);
+    plain.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer plain.deinit();
     var plain_buf: [2048]u8 = undefined;
     const ch = try plain.startEncoded(
@@ -5083,6 +5244,7 @@ test "server: a hybrid offer is skipped, and short storage is a named error" {
     );
     var other_slots: [16]level.Output = undefined;
     var small: Server = .init(&other_slots);
+    small.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer small.deinit();
     small.useKeypairs(server_keys);
     small.usePeerShareStorage(&small_storage);
@@ -5157,6 +5319,7 @@ test "core server: classical_groups cannot select or retry a hybrid group" {
     var share_storage: [peer_share_storage_len]u8 = undefined;
     var slots: [16]level.Output = undefined;
     var server: Server = .init(&slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     server.useKeypairs(server_keys);
     server.usePeerShareStorage(&share_storage);
@@ -5191,6 +5354,7 @@ test "server: a hybrid share before the classical share selects the classical gr
     });
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, .init);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.useKeypairs(client_keys);
     try client.start(ch);
@@ -5198,6 +5362,7 @@ test "server: a hybrid share before the classical share selects the classical gr
     var share_storage: [peer_share_storage_len]u8 = undefined;
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     server.useKeypairs(server_keys);
     server.usePeerShareStorage(&share_storage);
@@ -5243,6 +5408,7 @@ test "server: a hybrid-only key_share is no usable share, answered by HelloRetry
         var share_storage: [peer_share_storage_len]u8 = undefined;
         var slots: [16]level.Output = undefined;
         var server: Server = .init(&slots);
+        server.useLeafKeyStorage(&test_server_leaf_key_storage);
         defer server.deinit();
         server.useKeypairs(server_keys);
         server.usePeerShareStorage(&share_storage);
@@ -5280,6 +5446,7 @@ test "server: a malformed or duplicate key_share entry is still refused" {
         var share_storage: [peer_share_storage_len]u8 = undefined;
         var slots: [16]level.Output = undefined;
         var server: Server = .init(&slots);
+        server.useLeafKeyStorage(&test_server_leaf_key_storage);
         defer server.deinit();
         server.useKeypairs(server_keys);
         server.usePeerShareStorage(&share_storage);
@@ -5297,6 +5464,7 @@ fn selectedFor(server_keys: KeyPairs, shares: []const RawShare) !?kex.NamedGroup
     var share_storage: [peer_share_storage_len]u8 = undefined;
     var slots: [16]level.Output = undefined;
     var server: Server = .init(&slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     server.useKeypairs(server_keys);
     server.usePeerShareStorage(&share_storage);
@@ -5372,6 +5540,7 @@ test "core server: ClientHello parse failures preserve the no-common-scheme aler
 
     var no_common_slots: [16]level.Output = undefined;
     var no_common: Server = .init(&no_common_slots);
+    no_common.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer no_common.deinit();
     try testing.expectError(
         error.NoCommonSignatureScheme,
@@ -5386,6 +5555,7 @@ test "core server: ClientHello parse failures preserve the no-common-scheme aler
     malformed_buf[3] +%= 1;
     var malformed_slots: [16]level.Output = undefined;
     var malformed: Server = .init(&malformed_slots);
+    malformed.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer malformed.deinit();
     try testing.expectError(
         error.UnexpectedMessage,
@@ -5418,6 +5588,7 @@ test "core server: signature_algorithms_cert excludes chain and selects matching
 
     var slots: [16]level.Output = undefined;
     var server: Server = .init(&slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     try server.provideWithSecret(
         .plaintext,
@@ -5470,6 +5641,7 @@ test "core server: signature_algorithms_cert excludes chain and selects matching
     }
     var fb_slots: [16]level.Output = undefined;
     var fb_server: Server = .init(&fb_slots);
+    fb_server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer fb_server.deinit();
     try fb_server.provideWithSecret(
         .plaintext,
@@ -5543,6 +5715,7 @@ test "core client: signature_algorithms_cert and fallback reject excluded server
 
     var slots_a: [16]level.Output = undefined;
     var client_a: Client = .init(&slots_a, policy);
+    client_a.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client_a.deinit();
     client_a.offered.insert(.server_name);
     client_a.offered.insert(.record_size_limit);
@@ -5573,6 +5746,7 @@ test "core client: signature_algorithms_cert and fallback reject excluded server
     }
     var slots_b: [16]level.Output = undefined;
     var client_b: Client = .init(&slots_b, policy);
+    client_b.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client_b.deinit();
     client_b.offered.insert(.server_name);
     client_b.offered.insert(.record_size_limit);
@@ -5592,6 +5766,7 @@ test "core client: signature_algorithms_cert and fallback reject excluded server
     ch_allow[ch_allow.len - 1] = 0x03;
     var slots_c: [16]level.Output = undefined;
     var client_c: Client = .init(&slots_c, policy);
+    client_c.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client_c.deinit();
     client_c.offered.insert(.server_name);
     client_c.offered.insert(.record_size_limit);
@@ -5615,6 +5790,7 @@ test "core client: signature_algorithms_cert and fallback reject excluded server
     pss_policy.now_sec = 1_800_000_000;
     var slots_d: [16]level.Output = undefined;
     var client_d: Client = .init(&slots_d, pss_policy);
+    client_d.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client_d.deinit();
     client_d.offered.insert(.server_name);
     client_d.offered.insert(.record_size_limit);
@@ -5645,6 +5821,7 @@ test "core server: unusable signature offer emits no authentication flight" {
 
     var slots: [16]level.Output = undefined;
     var server: Server = .init(&slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     try server.provideWithSecret(
         .plaintext,
@@ -5691,6 +5868,7 @@ test "core: client and server complete a handshake with each other" {
 
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     try server.provideWithSecret(
         .plaintext,
@@ -5719,6 +5897,7 @@ test "core: client and server complete a handshake with each other" {
     policy.insecure_no_chain_anchor = true;
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     try client.start(&rfc8448_client_hello);
     _ = client.next().?;
@@ -5792,6 +5971,7 @@ test "core: both roles carry 0x0039 and agree on application secrets" {
     policy.insecure_no_chain_anchor = true;
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     var client_received: [4]extension_type.ExtraExtension = undefined;
     client.receiveExtensions(&allowed, &client_received);
@@ -5810,6 +5990,7 @@ test "core: both roles carry 0x0039 and agree on application secrets" {
     var share_storage: [peer_share_storage_len]u8 = undefined;
     var server_out: [16]level.Output = undefined;
     var server: Server = .init(&server_out);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     var server_received: [4]extension_type.ExtraExtension = undefined;
     var server_sink: extension_type.ExtensionSink = .init(&server_received);
@@ -5846,6 +6027,7 @@ test "core: both roles carry 0x0039 and agree on application secrets" {
     // The flight bound counts the extensions the server will send.
     var bare_slots: [1]level.Output = undefined;
     var bare: Server = .init(&bare_slots);
+    bare.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer bare.deinit();
     try testing.expectEqual(
         bare.flightBufferLen(creds, null) + 4 + server_bytes.len,
@@ -5892,6 +6074,7 @@ test "core: both roles carry 0x0039 and agree on application secrets" {
     // ClientHello, so the server's flight is the one it would have seen.
     var denied_slots: [16]level.Output = undefined;
     var denied: Client = .init(&denied_slots, policy);
+    denied.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer denied.deinit();
     _ = try denied.startEncoded(
         &ch_buf,
@@ -5922,6 +6105,7 @@ test "server: extension misuse is refused, an unlisted extension ignored" {
     var policy: certificate.Policy = .init;
     policy.now_sec = 0;
     var client: Client = .init(&client_slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     var ch_buf: [2048]u8 = undefined;
     const ch = try client.startEncoded(&ch_buf, .zero, client_keys, null, &.{}, &sent);
@@ -5929,6 +6113,7 @@ test "server: extension misuse is refused, an unlisted extension ignored" {
     // Unlisted: the handshake proceeds and nothing is kept.
     var slots_a: [16]level.Output = undefined;
     var ignoring: Server = .init(&slots_a);
+    ignoring.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer ignoring.deinit();
     try ignoring.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
     try testing.expectEqual(@as(usize, 0), ignoring.peerExtensions().len);
@@ -5939,6 +6124,7 @@ test "server: extension misuse is refused, an unlisted extension ignored" {
     };
     var slots_b: [16]level.Output = undefined;
     var full: Server = .init(&slots_b);
+    full.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer full.deinit();
     var no_extensions: [0]extension_type.ExtraExtension = undefined;
     var full_sink: extension_type.ExtensionSink = .init(&no_extensions);
@@ -5951,6 +6137,7 @@ test "server: extension misuse is refused, an unlisted extension ignored" {
     // Sending the same type twice would put a repeated extension on the wire.
     var slots_c: [16]level.Output = undefined;
     var repeating: Server = .init(&slots_c);
+    repeating.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer repeating.deinit();
     try repeating.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
     const twice = [_]extension_type.ExtraExtension{
@@ -6004,6 +6191,7 @@ test "core: client authentication completes both ways" {
 
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     var client_cert_storage: [2048]u8 = undefined;
     server.useClientCertificateBuffer(&client_cert_storage);
@@ -6025,6 +6213,7 @@ test "core: client authentication completes both ways" {
     client_policy.insecure_no_chain_anchor = true;
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, client_policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.credentials = try .init(
         .{ .single = &fixtures.client_ecdsa_cert_der },
@@ -6091,6 +6280,7 @@ test "core client: resumption_master_secret and PSK match RFC 8448 §4" {
     policy.insecure_no_chain_anchor = true;
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.offered.insert(.server_name);
     client.offered.insert(.record_size_limit);
@@ -6260,6 +6450,7 @@ test "hrr: both roles reset the transcript to message_hash(ClientHello1) || HRR"
 
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.offerHybrid(core_hrr_policy);
 
@@ -6275,6 +6466,7 @@ test "hrr: both roles reset the transcript to message_hash(ClientHello1) || HRR"
 
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     try server.provideClientHello(.plaintext, ch1, .aes_128_gcm_sha256);
 
@@ -6312,6 +6504,7 @@ fn rfc8448ConnectedClientCapturing(
     policy.now_sec = 0;
     policy.insecure_no_chain_anchor = true;
     var client: Client = .init(slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     if (capture) |store| client.useTrafficSecretStorage(store);
     client.offered.insert(.server_name);
     client.offered.insert(.record_size_limit);
@@ -6438,6 +6631,7 @@ test "psk offer: encoded by the core, accepted by the core's verifier" {
     policy.insecure_no_chain_anchor = true;
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.psk_suite = .aes_128_gcm_sha256;
 
@@ -6474,6 +6668,7 @@ test "startEncoded: the core encodes what it then absorbs" {
     policy.insecure_no_chain_anchor = true;
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
 
     var buf: [1024]u8 = undefined;
@@ -6508,6 +6703,7 @@ test "tickets: server issues one and both sides derive the same PSK" {
 
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     try server.provideWithSecret(.plaintext, &rfc8448_client_hello, .aes_128_gcm_sha256, sh, &dhe);
     while (server.next()) |_| {}
@@ -6523,6 +6719,7 @@ test "tickets: server issues one and both sides derive the same PSK" {
     policy.insecure_no_chain_anchor = true;
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     try client.start(&rfc8448_client_hello);
     _ = client.next().?;
@@ -6581,6 +6778,7 @@ test "early data: the client early secret matches RFC 8448 §4" {
     policy.insecure_no_chain_anchor = true;
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.psk_suite = .aes_128_gcm_sha256;
 
@@ -6646,6 +6844,7 @@ test "early data: the server derives the same early secret, and demands EndOfEar
     policy.insecure_no_chain_anchor = true;
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.psk_suite = .aes_128_gcm_sha256;
 
@@ -6665,6 +6864,7 @@ test "early data: the server derives the same early secret, and demands EndOfEar
 
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     try server.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
     try server.admitEarlyData(&psk);
@@ -6718,6 +6918,7 @@ test "early data: skipping EndOfEarlyData is refused" {
     policy.insecure_no_chain_anchor = true;
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     var ch_buf: [1024]u8 = undefined;
     const ch = try client.startEncodedWithPskEarlyData(
@@ -6734,6 +6935,7 @@ test "early data: skipping EndOfEarlyData is refused" {
 
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     try server.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
     try server.admitEarlyData(&psk);
@@ -6775,6 +6977,7 @@ test "alpn: server preference wins and both roles see the selection" {
     policy.insecure_no_chain_anchor = true;
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.offerAlpn(&.{ "h2", "http/1.1" });
 
@@ -6791,6 +6994,7 @@ test "alpn: server preference wins and both roles see the selection" {
 
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     // Server preference puts http/1.1 first even though the client prefers h2.
     server.supportAlpn(&.{ "http/1.1", "h2" });
@@ -6834,6 +7038,7 @@ test "alpn: a server with no overlap refuses the handshake" {
     policy.insecure_no_chain_anchor = true;
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     var ch_buf: [1024]u8 = undefined;
     const ch = try client.startEncoded(&ch_buf, .zero, keypairs, null, &.{"h2"}, &.{});
@@ -6841,6 +7046,7 @@ test "alpn: a server with no overlap refuses the handshake" {
 
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     server.supportAlpn(&.{"acme"});
     try testing.expectError(
@@ -6854,6 +7060,7 @@ test "alpn: a server with no overlap refuses the handshake" {
 test "prepared flight: flightBufferLen bounds what sendFlight writes" {
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     // A real ClientHello: absorbing one now parses it, so the retained shares
     // can be looked up when the ServerHello arrives.
@@ -6933,6 +7140,7 @@ test "core client: CertificateVerify rejects a scheme the client did not offer" 
     const ch = coreSplitSchemeClientHello(&ch_buf);
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     try client.start(ch);
     while (client.next()) |_| {}
@@ -6964,6 +7172,7 @@ test "core client: CertificateVerify rejects a scheme the client did not offer" 
 test "core client: required EncryptedExtensions are enforced transactionally" {
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.requireExtensions(&.{0x0039});
     try client.start(&rfc8448_client_hello);
@@ -7036,6 +7245,7 @@ test "core client: external PSK binder and PSK-only server flight" {
     defer keypairs.secureZero();
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     var ch_buf: [2048]u8 = undefined;
     const ch = try client.startEncodedWithExternalPsk(
@@ -7083,6 +7293,7 @@ test "core client: external PSK input bounds are enforced" {
     defer keypairs.secureZero();
     var slots: [8]level.Output = undefined;
     var client: Client = .init(&slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     var out: [2048]u8 = undefined;
     const short_psk: [15]u8 = @splat(0x42);
@@ -7189,6 +7400,7 @@ test "core client: HRR cookie echo and PSK rebinder" {
     defer keypairs.secureZero();
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.offerHybrid(core_hrr_policy);
     var ch1_buf: [2048]u8 = undefined;
@@ -7225,6 +7437,7 @@ test "core client: accepted early data requires EndOfEarlyData before Finished" 
     defer keypairs.secureZero();
     var slots: [16]level.Output = undefined;
     var client: Client = .init(&slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     var ch_buf: [2048]u8 = undefined;
     _ = try client.startEncodedWithPskEarlyData(
@@ -7347,6 +7560,7 @@ test "core server: RFC 10024 hybrid key exchange completes without a synthetic s
         defer server_keys.secureZero();
         var client_slots: [16]level.Output = undefined;
         var client: Client = .init(&client_slots, coreTestPolicy());
+        client.useLeafKeyStorage(&test_client_leaf_key_storage);
         defer client.deinit();
         client.offerHybrid(.{ .supported_groups = &.{group}, .initial_key_share = group });
         var ch_buf: [4096]u8 = undefined;
@@ -7356,6 +7570,7 @@ test "core server: RFC 10024 hybrid key exchange completes without a synthetic s
         var shares: [peer_share_storage_len]u8 = undefined;
         var server_slots: [16]level.Output = undefined;
         var server: Server = .init(&server_slots);
+        server.useLeafKeyStorage(&test_server_leaf_key_storage);
         defer server.deinit();
         server.useKeypairs(server_keys);
         server.usePeerShareStorage(&shares);
@@ -7397,6 +7612,7 @@ test "core server: PSK resumption selects a binder and sends a resumed flight" {
     defer server_keys.secureZero();
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     var ch_buf: [2048]u8 = undefined;
     const ch = try client.startEncodedWithPsk(
@@ -7416,6 +7632,7 @@ test "core server: PSK resumption selects a binder and sends a resumed flight" {
     var shares: [peer_share_storage_len]u8 = undefined;
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     server.useKeypairs(server_keys);
     server.usePeerShareStorage(&shares);
@@ -7464,6 +7681,7 @@ test "core server: external PSK selection verifies the external binder" {
     defer keypairs.secureZero();
     var slots: [8]level.Output = undefined;
     var client: Client = .init(&slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     var ch_buf: [2048]u8 = undefined;
     const ch = try client.startEncodedWithExternalPsk(
@@ -7503,6 +7721,7 @@ test "core server: HRR PSK continuity and retry binder verify" {
     defer keypairs.secureZero();
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.offerHybrid(core_hrr_policy);
     var ch1_buf: [2048]u8 = undefined;
@@ -7520,6 +7739,7 @@ test "core server: HRR PSK continuity and retry binder verify" {
     var shares: [peer_share_storage_len]u8 = undefined;
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     server.useKeypairs(keypairs);
     server.usePeerShareStorage(&shares);
@@ -7542,6 +7762,7 @@ test "core server: early-data accounting bounds accepted and declined bytes" {
     defer keypairs.secureZero();
     var client_slots: [8]level.Output = undefined;
     var client: Client = .init(&client_slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     var ch_buf: [2048]u8 = undefined;
     const ch = try client.startEncodedWithPskEarlyData(
@@ -7558,6 +7779,7 @@ test "core server: early-data accounting bounds accepted and declined bytes" {
     entry.max_early_data_size = 5;
     var accepted_slots: [8]level.Output = undefined;
     var accepted: Server = .init(&accepted_slots);
+    accepted.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer accepted.deinit();
     accepted.usePskLookup(.{ .context = &entry, .lookup = coreResumptionLookup });
     try accepted.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
@@ -7566,6 +7788,7 @@ test "core server: early-data accounting bounds accepted and declined bytes" {
 
     var declined_slots: [8]level.Output = undefined;
     var declined: Server = .init(&declined_slots);
+    declined.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer declined.deinit();
     declined.setEarlyDataSkipLimit(3);
     try declined.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
@@ -7584,6 +7807,7 @@ test "core server: early-data accounting bounds accepted and declined bytes" {
 test "core server: required ClientHello extension failure is transactional" {
     var slots: [8]level.Output = undefined;
     var server: Server = .init(&slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     server.requireExtensions(&.{0x0039});
     try testing.expectError(error.MissingRequiredExtension, server.provideClientHello(
@@ -7608,6 +7832,7 @@ test "core server: hybrid preference drives HRR and ClientHello2 encapsulation" 
     defer server_keys.secureZero();
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.offerHybrid(.{ .supported_groups = &.{group}, .initial_key_share = null });
     var ch1_buf: [2048]u8 = undefined;
@@ -7617,6 +7842,7 @@ test "core server: hybrid preference drives HRR and ClientHello2 encapsulation" 
     var shares: [peer_share_storage_len]u8 = undefined;
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     server.useKeypairs(server_keys);
     server.usePeerShareStorage(&shares);
@@ -7649,6 +7875,7 @@ fn fuzzClientProvide(_: void, input: []const u8) !void {
     defer keypairs.secureZero();
     var slots: [8]level.Output = undefined;
     var client: Client = .init(&slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
     client.useKeypairs(keypairs);
     try client.start(&rfc8448_client_hello);
@@ -7685,6 +7912,7 @@ test "fuzz: core Client.provideHandshake handles arbitrary messages" {
 fn fuzzServerProvideClientHello(_: void, input: []const u8) !void {
     var slots: [16]level.Output = undefined;
     var server: Server = .init(&slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     server.provideClientHello(.plaintext, input, .aes_128_gcm_sha256) catch return;
 }

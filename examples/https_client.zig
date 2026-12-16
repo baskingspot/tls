@@ -44,12 +44,14 @@ pub fn main(init: std.process.Init) !void {
     var random: tls.Random = .empty;
     io.random(&random.data);
 
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var hs: tls.ClientHandshake = .init(.{
         .keypairs = try .init(client_keypair),
         .host_name = server_name,
         .now_sec = Io.Timestamp.now(io, .real).toSeconds(),
         .random = random,
         .alpn_protocols = &.{"http/1.1"},
+        .leaf_key_storage = &leaf_key_storage,
     });
     defer hs.deinit();
 

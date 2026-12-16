@@ -627,6 +627,9 @@ pub fn HandshakeScratch(comptime reassembly_storage: usize) type {
         /// Sized by `Config.reassembly_storage` on the connection it serves;
         /// nothing reads it once the connection is established.
         reassembly: tls.Array(reassembly_storage) = .empty,
+        /// Client leaf public key retained between Certificate and
+        /// CertificateVerify when client authentication is configured.
+        leaf_key: tls.Array(tls.ServerHandshake.leaf_key_storage_len) = .empty,
 
         pub const init: Self = .{};
     };
@@ -653,6 +656,8 @@ pub fn ClientHandshakeScratch(comptime reassembly_storage: usize) type {
         /// Sized by `Config.reassembly_storage` on the connection it serves;
         /// nothing reads it once the connection is established.
         reassembly: tls.Array(reassembly_storage) = .empty,
+        /// Leaf public key retained between Certificate and CertificateVerify.
+        leaf_key: tls.Array(tls.ClientHandshake.leaf_key_storage_len) = .empty,
 
         pub const init: Self = .{};
     };
@@ -1929,8 +1934,12 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     // empty husk whose deinit only wipes the duplicate secret
                     // bytes it still holds.
                     defer scratch.reassembly.secureZero();
+                    defer scratch.leaf_key.secureZero();
                     defer scratch.hs.deinit();
-                    scratch.hs.bindStorage(.{ .reassembly = &scratch.reassembly.data });
+                    scratch.hs.bindStorage(.{
+                        .reassembly = &scratch.reassembly.data,
+                        .leaf_key_storage = &scratch.leaf_key.data,
+                    });
 
                     // In-place init before the next fallible step, so no
                     // error path past this point leaves `s` undefined.
@@ -2038,9 +2047,13 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     // empty husk whose deinit only wipes the duplicate secret
                     // bytes it still holds.
                     defer scratch.reassembly.secureZero();
+                    defer scratch.leaf_key.secureZero();
                     defer scratch.hs.deinit();
 
-                    scratch.hs.bindStorage(.{ .reassembly = &scratch.reassembly.data });
+                    scratch.hs.bindStorage(.{
+                        .reassembly = &scratch.reassembly.data,
+                        .leaf_key_storage = &scratch.leaf_key.data,
+                    });
                     s.* = .init(io, sock, .{ .handshaking = &scratch.hs });
                     s.finishInit();
                     errdefer s.deinit();
@@ -2257,6 +2270,12 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // connection into `Client.Scratch` and extracts
     // `EstablishedClientSession` at `connect`: aarch64 OpenSSL Client
     // 83_160 / Scratch 70_256, native 84_112 / 71_808.
+    // #269 removed the inline 2,594-byte LeafPublicKey from both phase unions
+    // and phase-scoped the client KEM keys: ServerHandshake 4,760 -> 2,416
+    // OpenSSL (AWS-LC 4,144, BoringSSL 4,112, native 3,872); ClientHandshake
+    // 4,720 -> 2,104 OpenSSL (AWS-LC 3,832, BoringSSL 3,800, native 3,696).
+    // The worker scratch gains the 2,592-byte leaf key storage, so Server.Scratch
+    // grows 248 B while the connection-side engine shrinks 2,344 B.
     try testing.expect(@sizeOf(Client) <= 84_440);
     try testing.expect(@sizeOf(Server) <= 84_408);
 
@@ -2264,19 +2283,27 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // handshake engine or its handshake reassembly buffer. Both live in the
     // worker's `Scratch` now, so the slot pays for the session instead of the
     // engine and its reassembly (#275 shrank the engine to 4,760 bytes on
-    // OpenSSL and 6,208 native).
+    // OpenSSL and 6,208 native; #269 shrank it to 2,416 and 3,872).
     // Slot plus scratch must not exceed what one slot used to cost, or the
     // buffer did not move out so much as get duplicated. #236's bounded SNI
     // ownership adds 128 bytes; native measured 136,384 before #245's 1,568.
-    // With #275 and crypto a6b830f, Server plus Scratch measures at most
-    // 123_544 on aarch64 (AWS-LC); 123_704 leaves 64 bytes of headroom over
-    // the larger x86_64 layout.
-    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 123_704);
+    // With #275 and crypto a6b830f, Server plus Scratch measured 123_544 on
+    // aarch64 (AWS-LC). #269 adds the 2,592-byte leaf key storage to the
+    // scratch while shrinking ServerHandshake by 2,344 B, measuring 123_792 on
+    // aarch64 AWS-LC; 124_000 leaves headroom for the larger x86_64 layout.
+    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 124_000);
     // One scratch per worker, and it is the engine plus the handshake
-    // reassembly buffer. #275 measures 39,264 on aarch64 AWS-LC; 39_360
-    // leaves 64 bytes of headroom over the larger x86_64 layout.
+    // reassembly buffer and the 2,592-byte leaf key storage. #269 measures
+    // 39,512 on aarch64 AWS-LC; 39_600 leaves headroom for x86_64.
+    const server_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
+        .openssl, .@"openssl-approved" => 2416,
+        .@"aws-lc", .@"aws-lc-approved" => 4144,
+        .boringssl => 4112,
+        .native => 3872,
+    };
+    try testing.expect(@sizeOf(tls.ServerHandshake) <= server_handshake_ceiling);
     try testing.expect(@sizeOf(Server.Scratch) >= @sizeOf(tls.ServerHandshake));
-    try testing.expect(@sizeOf(Server.Scratch) <= 39_360);
+    try testing.expect(@sizeOf(Server.Scratch) <= 39_600);
     // #270 shrank the engine below the old 8x-over-ServerEngine ratio; the
     // compact switch target still stays smaller than the handshake engine it
     // replaces.
@@ -2284,13 +2311,21 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
 
     // #271 — the client connection carries the compact session, not the
     // handshake engine or its reassembly buffer; both live in `Client.Scratch`.
+    const client_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
+        .openssl, .@"openssl-approved" => 2104,
+        .@"aws-lc", .@"aws-lc-approved" => 3832,
+        .boringssl => 3800,
+        .native => 3696,
+    };
+    try testing.expect(@sizeOf(tls.ClientHandshake) <= client_handshake_ceiling);
     try testing.expect(@sizeOf(ClientEngine(false)) < @sizeOf(tls.ClientHandshake));
     try testing.expect(@sizeOf(Client.Scratch) >= @sizeOf(tls.ClientHandshake));
     try testing.expect(@sizeOf(Client.Scratch) <= 72 * 1024);
     // Client plus its worker scratch must not exceed what one client slot used
     // to cost: OpenSSL 83_160 + 70_256 = 153_416, native 84_112 + 71_808 =
-    // 155_920; the ceilings leave headroom for the larger AWS-LC/BoringSSL and
-    // x86_64 layouts.
+    // 155_920; #269 keeps the sum at 153_392 OpenSSL and 155_936 native, and
+    // the ceilings leave headroom for the larger AWS-LC/BoringSSL and x86_64
+    // layouts.
     try testing.expect(@sizeOf(Client) + @sizeOf(Client.Scratch) <= 156_600);
 
     // Retaining the peer chain for `info()` costs the handshake-sized buffer

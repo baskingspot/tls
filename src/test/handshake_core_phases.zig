@@ -47,6 +47,7 @@ fn startHrrClient(slots: []level.Output, ch_out: []u8, ch_len: *u32) !Client {
     defer keypairs.secureZero();
     var client: Client = .init(slots, testPolicy());
     errdefer client.deinit();
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     client.offerHybrid(hrr_policy);
     const ch = try client.startEncoded(ch_out, .zero, keypairs, null, &.{}, &.{});
     ch_len.* = @intCast(ch.len);
@@ -59,6 +60,7 @@ fn startClient(slots: []level.Output, ch_out: []u8, ch_len: *u32) !Client {
     defer keypairs.secureZero();
     var client: Client = .init(slots, testPolicy());
     errdefer client.deinit();
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     const ch = try client.startEncoded(ch_out, .zero, keypairs, null, &.{}, &.{});
     ch_len.* = @intCast(ch.len);
     while (client.next()) |_| {}
@@ -338,6 +340,9 @@ const ServerPair = struct {
     server: Server,
 };
 
+var test_client_leaf_key_storage: [core.leaf_key_storage_len]u8 = undefined;
+var test_server_leaf_key_storage: [core.leaf_key_storage_len]u8 = undefined;
+
 const server_pair_psk: [32]u8 = @splat(0x42);
 
 const ServerScenario = enum {
@@ -372,8 +377,10 @@ fn serverPair(
     defer server_keys.secureZero();
     var client: Client = .init(client_slots, testPolicy());
     errdefer client.deinit();
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
     var server: Server = .init(server_slots);
     errdefer server.deinit();
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
     var shares: [core.peer_share_storage_len]u8 = undefined;
     server.useKeypairs(server_keys);
     server.usePeerShareStorage(&shares);
@@ -596,6 +603,24 @@ test "handshake core phases: rejected server client CertificateVerify is retry-s
     var private_key = try signature.PrivateKey.fromP256Scalar(fixtures.client_ecdsa_scalar[0..32]);
     defer private_key.deinit();
     try completeClientAuth(&pair, &private_key, 1);
+}
+
+// #81 — the client leaf public key is public wire material in caller-lent
+// storage; deinit while holding it must leave the caller's bytes alone.
+test "handshake core phases: deinit leaves caller leaf key storage untouched" {
+    @memset(&test_server_leaf_key_storage, 0xa5);
+    var client_slots: [16]level.Output = undefined;
+    var server_slots: [16]level.Output = undefined;
+    var pair = try serverPair(&client_slots, &server_slots, .client_auth);
+    defer pair.client.deinit();
+    var cert_buf: [2048]u8 = undefined;
+    const cert = try certificate.encode(&cert_buf, &.{}, &.{&fixtures.client_ecdsa_cert_der});
+    try pair.server.provideClientFlight(.handshake, cert);
+    try testing.expectEqual(Server.State.wait_client_verify, pair.server.state());
+    const expected = test_server_leaf_key_storage;
+    try testing.expect(!mem.allEqual(u8, &expected, 0xa5));
+    pair.server.deinit();
+    try testing.expectEqualSlices(u8, &expected, &test_server_leaf_key_storage);
 }
 
 // RFC 8446 §4.5 — malformed EndOfEarlyData neither closes the accepted early

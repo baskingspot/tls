@@ -278,8 +278,8 @@ storage and decide how bytes move.
 
 At handshake completion a server can hand the connection's remaining life to a
 compact `EstablishedSession` via `ServerHandshake.extractEstablished()` (#115,
-#275): 176 bytes on the OpenSSL lane against the handshake engine's 4,760
-(1,328 / 6,488 on AWS-LC, 1,312 / 6,456 on BoringSSL, and 1,104 / 6,208 on
+#275): 176 bytes on the OpenSSL lane against the handshake engine's 2,416
+(1,328 / 4,144 on AWS-LC, 1,312 / 4,112 on BoringSSL, and 1,104 / 3,872 on
 native; Zig 0.17.1 aarch64-linux, crypto a6b830f), carrying only the
 directional traffic record layers, the two application traffic secrets,
 KeyUpdate fragment/counter, peer alert, response obligation, and TX latch. The connected record paths are shared
@@ -291,7 +291,8 @@ kTLS paths stay on the handshake engine.
 A connected client has the same split through
 `ClientHandshake.extractEstablished()` (#271): the compact
 `EstablishedClientSession` (224 bytes on OpenSSL against the handshake engine's
-4,720; 1,152 / 6,272 on native) carries the directional traffic layers, both
+2,104 after #269; 1,152 / 3,696 on native) carries the directional traffic
+layers, both
 application traffic secrets plus the RFC 8446 §7.5 resumption master secret,
 negotiated group, post-handshake KeyUpdate and NewSessionTicket flood counters,
 peer alert, response obligation, and TX latch. The client connected record path

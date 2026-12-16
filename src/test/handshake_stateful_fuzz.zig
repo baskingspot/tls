@@ -767,6 +767,8 @@ const Harness = struct {
     server_out: [max_wire_len]u8,
     client_reassembly: [ClientHandshake.recommended_handshake_storage]u8,
     server_reassembly: [ServerHandshake.ch_reassembly_buffer_size]u8,
+    client_leaf_key: [ClientHandshake.leaf_key_storage_len]u8 = undefined,
+    server_leaf_key: [ServerHandshake.leaf_key_storage_len]u8 = undefined,
     client_certificate: [1024]u8,
 
     fn init(self: *Harness, scenario: Scenario) !void {
@@ -790,6 +792,7 @@ const Harness = struct {
             .keypairs = try deterministicKeyPairs(0x52),
             .random = .zero,
             .reassembly = &self.server_reassembly,
+            .leaf_key_storage = &self.server_leaf_key,
             .client_cert_buffer = &self.client_certificate,
         });
     }
@@ -819,6 +822,8 @@ const Harness = struct {
     }
 
     fn establishTicket(self: *Harness) !void {
+        var client_leaf_key: [ClientHandshake.leaf_key_storage_len]u8 = undefined;
+        var server_leaf_key: [ServerHandshake.leaf_key_storage_len]u8 = undefined;
         var client: ClientHandshake = .init(.{
             .keypairs = try deterministicKeyPairs(0x61),
             .host_name = null,
@@ -826,6 +831,7 @@ const Harness = struct {
             .random = .zero,
             .insecure_no_chain_anchor = true,
             .alpn_protocols = &.{ticket_alpn},
+            .leaf_key_storage = &client_leaf_key,
         });
         defer client.deinit();
         var server: ServerHandshake = .init(.{
@@ -837,6 +843,7 @@ const Harness = struct {
         }, .{
             .keypairs = try deterministicKeyPairs(0x71),
             .random = .zero,
+            .leaf_key_storage = &server_leaf_key,
         });
         defer server.deinit();
         var client_out: [max_wire_len]u8 = undefined;
@@ -897,6 +904,7 @@ const Harness = struct {
             else
                 .empty,
             .reassembly = &self.client_reassembly,
+            .leaf_key_storage = &self.client_leaf_key,
             .credentials = if (client_auth)
                 try .init(
                     .init(&.{&fixtures.client_ecdsa_cert_der}),

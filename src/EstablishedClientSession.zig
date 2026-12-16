@@ -4,7 +4,7 @@
 //!
 //! Constructed only by `ClientHandshake.extractEstablished` at handshake
 //! completion; there is no other way to make one. 224 bytes against
-//! ClientHandshake's 4,720 (21x smaller, Zig 0.17.1 aarch64-linux, OpenSSL
+//! ClientHandshake's 2,104 (9x smaller, Zig 0.17.1 aarch64-linux, OpenSSL
 //! lane), so a client slot keeps the handshake engine in worker scratch and
 //! one of these per live connection. The record layers embed backend AEAD
 //! contexts, so the absolute size is lane-dependent (larger with the inline

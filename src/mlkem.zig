@@ -30,9 +30,12 @@ pub const max_shared_secret_len = ParameterSet.mlkem1024.sharedSecretLen();
 const coefficient_modulus = 3329;
 const public_seed_len = 32;
 
+/// Backend-owned key material for one ML-KEM keypair. The TLS group already
+/// carries the parameter set, so the handle does not duplicate it.
+pub const RawKey = kem_impl.KemKey;
+
 pub const KeyHandle = struct {
-    parameter_set: ParameterSet,
-    key: kem_impl.KemKey,
+    key: RawKey,
 
     pub fn deinit(self: *KeyHandle) void {
         kem_impl.freeKey(&self.key);
@@ -53,14 +56,15 @@ pub const PeerHandle = struct {
 };
 
 pub fn generate(parameter_set: ParameterSet) Error!KeyHandle {
-    return .{
-        .parameter_set = parameter_set,
-        .key = try kem_impl.kemKeygen(parameter_set),
-    };
+    return .{ .key = try kem_impl.kemKeygen(parameter_set) };
 }
 
-pub fn publicKey(key: *const KeyHandle, out: []u8) Error![]u8 {
-    const expected = key.parameter_set.publicKeyLen();
+pub fn publicKey(
+    key: *const KeyHandle,
+    parameter_set: ParameterSet,
+    out: []u8,
+) Error![]u8 {
+    const expected = parameter_set.publicKeyLen();
     if (out.len < expected) return error.BufferTooShort;
     const public_key = try kem_impl.kemPublic(&key.key, out[0..expected]);
     if (public_key.len != expected) return error.LibcryptoFailed;
@@ -127,16 +131,17 @@ pub fn encapsulate(
 
 pub fn decapsulate(
     key: *const KeyHandle,
+    parameter_set: ParameterSet,
     ciphertext: []const u8,
     secret_out: []u8,
 ) Error![]u8 {
-    const expected_ciphertext_len = key.parameter_set.ciphertextLen();
-    const expected_secret_len = key.parameter_set.sharedSecretLen();
+    const expected_ciphertext_len = parameter_set.ciphertextLen();
+    const expected_secret_len = parameter_set.sharedSecretLen();
     if (ciphertext.len != expected_ciphertext_len) return error.MalformedKeyShare;
     if (secret_out.len < expected_secret_len) return error.BufferTooShort;
     errdefer std.crypto.secureZero(u8, secret_out[0..expected_secret_len]);
     const secret = try kem_impl.kemDecapsulate(
-        key.parameter_set,
+        parameter_set,
         &key.key,
         ciphertext,
         secret_out[0..expected_secret_len],
@@ -165,7 +170,7 @@ fn testRoundTrip(parameter_set: ParameterSet) !void {
     defer client_key.deinit();
 
     var public_key_buf: [max_public_key_len]u8 = undefined;
-    const client_public = try publicKey(&client_key, &public_key_buf);
+    const client_public = try publicKey(&client_key, parameter_set, &public_key_buf);
     try testing.expectEqual(@as(usize, parameter_set.publicKeyLen()), client_public.len);
 
     var peer: PeerHandle = undefined;
@@ -183,6 +188,7 @@ fn testRoundTrip(parameter_set: ParameterSet) !void {
     defer std.crypto.secureZero(u8, &client_secret_buf);
     const client_secret = try decapsulate(
         &client_key,
+        parameter_set,
         result.ciphertext,
         &client_secret_buf,
     );
@@ -247,6 +253,7 @@ test "ML-KEM rejects a wrong-length ciphertext" {
     var secret: [max_shared_secret_len]u8 = undefined;
     try testing.expectError(error.MalformedKeyShare, decapsulate(
         &key,
+        .mlkem768,
         &@as([(ParameterSet.mlkem768.ciphertextLen() - 1)]u8, @splat(0)),
         &secret,
     ));
@@ -261,7 +268,7 @@ test "ML-KEM tampering and a wrong recipient derive different secrets" {
     var key = try generate(.mlkem768);
     defer key.deinit();
     var public_buf: [ParameterSet.mlkem768.publicKeyLen()]u8 = undefined;
-    const public = try publicKey(&key, &public_buf);
+    const public = try publicKey(&key, .mlkem768, &public_buf);
     var peer: PeerHandle = undefined;
     try loadPeerPublic(.mlkem768, public, &peer);
     defer peer.deinit();
@@ -273,6 +280,7 @@ test "ML-KEM tampering and a wrong recipient derive different secrets" {
     var tampered_secret_buf: [32]u8 = undefined;
     const tampered_secret = try decapsulate(
         &key,
+        .mlkem768,
         server.ciphertext,
         &tampered_secret_buf,
     );
@@ -281,7 +289,7 @@ test "ML-KEM tampering and a wrong recipient derive different secrets" {
     var wrong_key = try generate(.mlkem768);
     defer wrong_key.deinit();
     var wrong_public_buf: [ParameterSet.mlkem768.publicKeyLen()]u8 = undefined;
-    const wrong_public = try publicKey(&wrong_key, &wrong_public_buf);
+    const wrong_public = try publicKey(&wrong_key, .mlkem768, &wrong_public_buf);
     var wrong_peer: PeerHandle = undefined;
     try loadPeerPublic(.mlkem768, wrong_public, &wrong_peer);
     defer wrong_peer.deinit();
@@ -295,6 +303,7 @@ test "ML-KEM tampering and a wrong recipient derive different secrets" {
     var wrong_recipient_secret_buf: [32]u8 = undefined;
     const wrong_recipient_secret = try decapsulate(
         &key,
+        .mlkem768,
         wrong_server.ciphertext,
         &wrong_recipient_secret_buf,
     );

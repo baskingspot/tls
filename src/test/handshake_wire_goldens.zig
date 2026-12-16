@@ -205,12 +205,15 @@ fn goldenServerConfig() !tls.ServerHandshake.Config {
     return .{ .keypairs = keypairs, .random = .zero };
 }
 
+var golden_leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
+
 fn goldenClient(keypairs: tls.KeyPairs) tls.ClientHandshake {
     var client: tls.ClientHandshake = .init(.{
         .keypairs = keypairs,
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
+        .leaf_key_storage = &golden_leaf_key_storage,
         // The pinned bytes need a keypair the test can reproduce. The
         // default hybrid policy generates its ML-KEM key from the backend
         // RNG inside `start`, so a post-quantum first flight is not

@@ -22,12 +22,14 @@ fn loadEd25519Key(loader: Loader) !tls.signature.PrivateKey {
 fn expectEd25519Handshake(loader: Loader) !void {
     const client_keypair = try tls.x25519.KeyPair.generateDeterministic(.init(@splat(0x61)));
     const server_keypair = try tls.x25519.KeyPair.generateDeterministic(.init(@splat(0x62)));
+    var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var client: tls.ClientHandshake = .init(.{
         .keypairs = try .init(client_keypair),
         .host_name = "ed25519.server.test",
         .now_sec = 1_796_300_000,
         .random = .zero,
         .insecure_no_chain_anchor = true,
+        .leaf_key_storage = &leaf_key_storage,
     });
     defer client.deinit();
 

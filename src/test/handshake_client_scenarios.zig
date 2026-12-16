@@ -33,6 +33,8 @@ const SignatureScheme = tls.SignatureScheme;
 const x25519 = tls.x25519;
 const peer_layer = @import("peer_layer.zig");
 
+var test_leaf_key_storage: [ClientHandshake.leaf_key_storage_len]u8 = undefined;
+
 test "SessionTicket.secureZero erases identity, PSK, and metadata" {
     var ticket: SessionTicket = .init(0x11111111, 0x22222222, .aes_256_gcm_sha384, 0x33333333);
     ticket.identity.appendSliceAssumeCapacity(&(@as([256]u8, @splat(0xaa))));
@@ -111,6 +113,7 @@ test "Config.validate reports unavailable groups and missing P-384 material" {
 // the binder matches an independent HMAC over the same prefix.
 test "startWithPsk: binder matches an independent HMAC over the prefix" {
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -168,6 +171,7 @@ test "startWithExternalPsk: shares the resumption ClientHello path" {
     // draws an ML-KEM keypair from the RNG per client. This test is about the
     // PSK encoding path, so it pins the classical flight.
     var resumption: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = keypairs,
         .host_name = null,
         .now_sec = 0,
@@ -176,6 +180,7 @@ test "startWithExternalPsk: shares the resumption ClientHello path" {
     });
     defer resumption.deinit();
     var external: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = keypairs,
         .host_name = null,
         .now_sec = 0,
@@ -241,6 +246,7 @@ test "startWithExternalPsk: accepts an identity longer than ticket storage" {
     const identity: [512]u8 = @splat(0x61);
     const psk: [32]u8 = @splat(0x42);
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -263,6 +269,7 @@ test "startWithExternalPsk: accepts an identity longer than ticket storage" {
 test "startWithExternalPsk: rejects an empty identity and a short key" {
     const psk: [32]u8 = @splat(0x42);
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -290,6 +297,7 @@ test "startWithExternalPsk: rejects an empty identity and a short key" {
 
 fn startExternalForTest(identity: []const u8, psk: []const u8, out: []u8) StartError![]const u8 {
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -317,6 +325,7 @@ test "startWithExternalPsk: bounds the encoded ClientHello" {
     const exact = try startExternalForTest(identity[0..exact_identity_len], &psk, &out);
     try testing.expectEqual(frame.max_plaintext_len + frame.header_len, exact.len);
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -403,6 +412,7 @@ test "startWithPsk: advertises configured RFC 10024 key share" {
     ticket.psk.appendSliceAssumeCapacity(&psk);
 
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -439,6 +449,7 @@ test "startWithPsk: ticket without early-data permission omits early_data" {
     ticket.psk.appendSliceAssumeCapacity(&psk);
 
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(x25519.KeyPair.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -485,6 +496,7 @@ fn hasServerNameExtension(record: []const u8) bool {
 // (server_name extension) and certificate SAN validation.
 test "start: uses Config host_name for SNI and policy" {
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = "example.com",
         .now_sec = 0,
@@ -509,6 +521,7 @@ test "start: an address-literal host sends no SNI" {
     };
     for (literals) |literal| {
         var hs: ClientHandshake = .init(.{
+            .leaf_key_storage = &test_leaf_key_storage,
             .keypairs = try .init(.generate()),
             .host_name = literal,
             .now_sec = 0,
@@ -533,6 +546,7 @@ test "deinit leaves caller-owned buffers to the caller" {
     var retained: [ClientHandshake.recommended_handshake_storage]u8 = @splat(0xd8);
 
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -550,6 +564,7 @@ test "deinit leaves caller-owned buffers to the caller" {
 // RFC 8446 §6 — alerts before handshake protection are plaintext records.
 test "sendAlert: plaintext fatal alert before ServerHello" {
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -566,6 +581,7 @@ test "sendAlert: plaintext fatal alert before ServerHello" {
 // must be rejected rather than decrypted with an undefined key.
 test "handleRecord: application_data before ServerHello is rejected" {
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -624,6 +640,7 @@ test "fuzz: HandshakeReader handles arbitrary input" {
 // ordinary P-256 path.
 test "handleRecord: ML-DSA-65 root authenticates an ECDSA server leaf" {
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = "localhost",
         .now_sec = 1_800_000_000,
@@ -666,6 +683,7 @@ test "handleRecord: ML-DSA-65 root authenticates an ECDSA server leaf" {
 // 3,309-byte signature exercise the grown retention and signing buffers.
 test "handleRecord: ML-DSA-65 server credential completes the handshake" {
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = "localhost",
         .now_sec = 1_800_000_000,
@@ -720,6 +738,7 @@ test "handleRecord: ML-DSA-65 server credential completes the handshake" {
 // emit the client Finished leaves every protocol and record-key input unchanged.
 test "handleRecord: client Finished failure rolls back the whole server flight" {
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -811,6 +830,232 @@ fn peerFlight(
     return tx.encryptPrepared(.handshake, flight_len, out);
 }
 
+const SplitPeerFlight = struct {
+    first: []const u8,
+    second: []const u8,
+};
+
+/// Same authenticated server flight as `peerFlight`, split across two records:
+/// record 1 carries EncryptedExtensions + Certificate, record 2 carries
+/// CertificateVerify + Finished. Returns slices into the caller's buffers.
+fn peerFlightSplit(
+    hello_msg: []const u8,
+    server_hello_msg: []const u8,
+    suite: CipherSuite,
+    peer_keypairs: KeyPairs,
+    signer: signature.Signer,
+    out_first: []u8,
+    out_second: []u8,
+) !SplitPeerFlight {
+    assert(suite == .aes_128_gcm_sha256);
+    var slots: [16]tls.level.Output = undefined;
+    var peer: tls.handshake_core.Server = .init(&slots);
+    defer peer.deinit();
+    peer.useKeypairs(peer_keypairs);
+    var peer_shares: [tls.handshake_core.peer_share_storage_len]u8 = undefined;
+    peer.usePeerShareStorage(&peer_shares);
+    try peer.provide(.plaintext, hello_msg, suite, server_hello_msg);
+    while (peer.next()) |_| {}
+    const secrets = peer.handshakeSecrets().?;
+    var secret: hkdf.HkdfSha256.TrafficSecret =
+        .init(secrets.server[0..hkdf.HkdfSha256.prk_len].*);
+    defer secret.secureZero();
+    var tx = try hkdf.HkdfSha256.makeRecordLayer(suite, secret);
+    defer tx.deinit();
+
+    const credentials = try tls.handshake_core.Credentials.init(
+        .init(&.{&fixtures.server_ecdsa_cert_der}),
+        signer,
+    );
+    var plain: [4096]u8 = undefined;
+    try peer.sendFlight(credentials, null, &plain);
+    var messages: [4][]const u8 = undefined;
+    var count: usize = 0;
+    while (peer.next()) |output| switch (output) {
+        .message => |msg| {
+            assert(count < messages.len);
+            messages[count] = msg.bytes;
+            count += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 4), count);
+
+    var content: [4096]u8 = undefined;
+    var first_len: usize = 0;
+    for (messages[0..2]) |msg| {
+        @memcpy(content[first_len..][0..msg.len], msg);
+        first_len += msg.len;
+    }
+    const first = try tx.encrypt(.handshake, content[0..first_len], out_first);
+    var second_len: usize = 0;
+    for (messages[2..4]) |msg| {
+        @memcpy(content[second_len..][0..msg.len], msg);
+        second_len += msg.len;
+    }
+    const second = try tx.encrypt(.handshake, content[0..second_len], out_second);
+    return .{ .first = first, .second = second };
+}
+
+/// Start `client`, answer with a hand-built ServerHello, and return the
+/// authenticated server flight split at the CertificateVerify boundary.
+fn startClientToCertificateFlight(
+    client: *ClientHandshake,
+    out_first: []u8,
+    out_second: []u8,
+) !SplitPeerFlight {
+    const suite: CipherSuite = .aes_128_gcm_sha256;
+    var client_out: [4096]u8 = undefined;
+    const hello = try client.start(&client_out);
+    client.completeWrite();
+    const hello_msg = hello[frame.header_len..];
+    const parsed_hello = try client_hello.parse(hello_msg, .{});
+    var signer: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    defer signer.deinit();
+    var peer_keypairs: KeyPairs = try .init(.generate());
+    defer peer_keypairs.secureZero();
+    var sh_buf: [256]u8 = undefined;
+    const key_share: server_hello.KeyShare = if (comptime capabilities.supportsGroup(
+        .client,
+        .x25519,
+    ))
+        .{ .x25519 = peer_keypairs.x25519.public_key }
+    else
+        .{ .secp256r1 = peer_keypairs.p256.public_key };
+    const server_hello_msg = try server_hello.encodeWithKeyShare(
+        &sh_buf,
+        @splat(0x33),
+        parsed_hello.legacy_session_id,
+        suite,
+        &key_share,
+    );
+    const split = try peerFlightSplit(
+        hello_msg,
+        server_hello_msg,
+        suite,
+        peer_keypairs,
+        signer.signer(),
+        out_first,
+        out_second,
+    );
+    try client.processServerHello(server_hello_msg);
+    return split;
+}
+
+fn expectMissingClientLeafStorage(storage: ?[]u8) !void {
+    var client: ClientHandshake = .init(.{
+        .leaf_key_storage = storage,
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .insecure_no_chain_anchor = true,
+    });
+    defer client.deinit();
+    var out: [4096]u8 = undefined;
+    var first_buf: [8192]u8 = undefined;
+    var second_buf: [8192]u8 = undefined;
+    const split = try startClientToCertificateFlight(&client, &first_buf, &second_buf);
+    for (0..2) |_| {
+        var attempt: [8192]u8 = undefined;
+        @memcpy(attempt[0..split.first.len], split.first);
+        try testing.expectError(
+            error.CertificateKeyTooLarge,
+            client.handleRecord(attempt[0..split.first.len], &out),
+        );
+        try testing.expectEqual(ClientHandshake.State.wait_ee, client.state());
+        try testing.expectEqual(
+            tls.handshake_core.Client.State.wait_encrypted_extensions,
+            client.core.state(),
+        );
+    }
+}
+
+// RFC 8446 §4.1.3, §4.4.2 — the client retains the server leaf public key in
+// caller-owned storage between Certificate and CertificateVerify; missing or
+// undersized storage rejects the Certificate transaction cleanly.
+test "handleRecord: missing leaf key storage rejects Certificate cleanly" {
+    try expectMissingClientLeafStorage(null);
+    var tiny = [_]u8{0xaa};
+    try expectMissingClientLeafStorage(tiny[0..]);
+}
+
+// RFC 8446 §4.4.2-§4.4.4, §5.2 — Certificate commits into
+// wait_certificate_verify; a later record coalescing CertificateVerify and
+// Finished that fails with BufferTooShort rolls back without clearing the
+// caller's lent leaf key storage, so retrying the record still verifies.
+test "handleRecord: rolled-back CertificateVerify keeps caller leaf storage" {
+    var storage: [ClientHandshake.leaf_key_storage_len]u8 = @splat(0xa5);
+    var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &storage,
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .insecure_no_chain_anchor = true,
+    });
+    defer client.deinit();
+    var out: [4096]u8 = undefined;
+    var first_buf: [8192]u8 = undefined;
+    var second_buf: [8192]u8 = undefined;
+    const split = try startClientToCertificateFlight(&client, &first_buf, &second_buf);
+
+    var first: [8192]u8 = undefined;
+    @memcpy(first[0..split.first.len], split.first);
+    const first_event = try client.handleRecord(first[0..split.first.len], &out);
+    try testing.expect(first_event == .none);
+    try testing.expectEqual(ClientHandshake.State.wait_cv, client.state());
+    const leaf_len = client.core.phase.wait_certificate_verify.leaf_len;
+    try testing.expect(leaf_len != 0);
+    const before = storage;
+    try testing.expect(!mem.allEqual(u8, before[0..leaf_len], 0));
+
+    var attempt: [8192]u8 = undefined;
+    @memcpy(attempt[0..split.second.len], split.second);
+    try testing.expectError(
+        error.BufferTooShort,
+        client.handleRecord(attempt[0..split.second.len], &.{}),
+    );
+    try testing.expectEqual(ClientHandshake.State.wait_cv, client.state());
+    try testing.expectEqual(
+        tls.handshake_core.Client.State.wait_certificate_verify,
+        client.core.state(),
+    );
+    try testing.expectEqualSlices(u8, &before, &storage);
+
+    var retry: [8192]u8 = undefined;
+    @memcpy(retry[0..split.second.len], split.second);
+    const event = try client.handleRecord(retry[0..split.second.len], &out);
+    try testing.expect(event == .write);
+    try testing.expect(client.isConnected());
+}
+
+// #81 — the leaf public key lives in caller-lent storage; deinit must leave
+// every byte exactly as the caller left it.
+test "deinit leaves the caller's leaf key storage to the caller" {
+    var storage: [ClientHandshake.leaf_key_storage_len]u8 = @splat(0xa5);
+    var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &storage,
+        .keypairs = try .init(.generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .insecure_no_chain_anchor = true,
+    });
+    var out: [4096]u8 = undefined;
+    var first_buf: [8192]u8 = undefined;
+    var second_buf: [8192]u8 = undefined;
+    const split = try startClientToCertificateFlight(&client, &first_buf, &second_buf);
+    var first: [8192]u8 = undefined;
+    @memcpy(first[0..split.first.len], split.first);
+    const event = try client.handleRecord(first[0..split.first.len], &out);
+    try testing.expect(event == .none);
+    try testing.expectEqual(ClientHandshake.State.wait_cv, client.state());
+    const expected = storage;
+    client.deinit();
+    try testing.expectEqualSlices(u8, &expected, &storage);
+}
+
 // RFC 8446 §4.2.1 — "If this extension is present, clients MUST ignore the
 // ServerHello.legacy_version value and MUST use only the supported_versions
 // extension to determine the selected version." The doctored field sits inside
@@ -821,6 +1066,7 @@ fn peerFlight(
 test "handleRecord: ServerHello legacy_version 0x0301 still completes the handshake" {
     const suite: CipherSuite = .aes_128_gcm_sha256;
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -884,6 +1130,7 @@ test "handleRecord: unknown NewSessionTicket extension is ignored midstream" {
     var retained: tls.traffic_secrets.TrafficSecrets = .init();
     defer retained.secureZero();
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -984,6 +1231,7 @@ test "startWithPsk: encodes wrapping obfuscated_ticket_age" {
     ticket.psk.appendSliceAssumeCapacity(&psk);
 
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(x25519.KeyPair.generate()),
         .host_name = null,
         .now_sec = 0,
@@ -1011,6 +1259,7 @@ test "startWithPsk: rejects ticket whose server_name disagrees with host_name" {
     ticket.server_name.appendSliceAssumeCapacity("a.example.test");
 
     var hs: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(x25519.KeyPair.generate()),
         .host_name = "b.example.test",
         .now_sec = 0,
@@ -1042,6 +1291,7 @@ fn completeDeterministicPair(
     suite: CipherSuite,
 ) !DeterministicPair {
     var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = .initWithP256(
             try x25519.KeyPair.generateDeterministic(.init(@splat(0x31))),
             try p256.KeyPair.generateDeterministic(p256.SecretKey.init(@splat(0x32))),
@@ -1268,4 +1518,44 @@ test "extractEstablished: ticket matches the handshake engine with SNI and ALPN"
     try testing.expectEqualStrings("ztls.server.test", actual.server_name.constSlice());
     try testing.expectEqualStrings("h2", actual.alpn_protocol.constSlice());
     try testing.expectEqualStrings("opaque-ticket", actual.identity.constSlice());
+}
+
+// #269 — the client phase union no longer embeds a 2,594-byte leaf public key
+// and its ephemeral KEM keys live only in the pre-ServerHello phases. The
+// ceilings are the aarch64-linux measurements at that change.
+//   OpenSSL    Client 1,712 / Phase 216 / ClientHandshake 2,104
+//   AWS-LC     Client 1,712 / Phase 216 / ClientHandshake 3,832
+//   BoringSSL  Client 1,704 / Phase 216 / ClientHandshake 3,800
+//   native     Client 1,904 / Phase 360 / ClientHandshake 3,696
+test "client core and record engine stay within their measured sizes" {
+    const Ceiling = struct {
+        core_client: usize,
+        client_phase: usize,
+        client_handshake: usize,
+    };
+    const ceiling: Ceiling = switch (capabilities.active_backend) {
+        .openssl, .@"openssl-approved" => .{
+            .core_client = 1712,
+            .client_phase = 216,
+            .client_handshake = 2104,
+        },
+        .@"aws-lc", .@"aws-lc-approved" => .{
+            .core_client = 1712,
+            .client_phase = 216,
+            .client_handshake = 3832,
+        },
+        .boringssl => .{
+            .core_client = 1704,
+            .client_phase = 216,
+            .client_handshake = 3800,
+        },
+        .native => .{
+            .core_client = 1904,
+            .client_phase = 360,
+            .client_handshake = 3696,
+        },
+    };
+    try testing.expect(@sizeOf(tls.handshake_core.Client) <= ceiling.core_client);
+    try testing.expect(@sizeOf(tls.handshake_core.Client.Phase) <= ceiling.client_phase);
+    try testing.expect(@sizeOf(ClientHandshake) <= ceiling.client_handshake);
 }

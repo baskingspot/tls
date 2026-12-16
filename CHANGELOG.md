@@ -13,9 +13,9 @@ All notable changes to tls are recorded here. The format follows
   post-handshake flood counters, alerts, and the TX latch, with the same
   KeyUpdate, `NewSessionTicket`/`deriveSessionTicket(nst, server_name, alpn)`,
   alert, and alert-rollback behavior as the handshake engine. 224 bytes on
-  OpenSSL (4,720 for `ClientHandshake`, 21x smaller), 1,152 on native. The
-  handshake engine's moved-from record layers and suite are wiped and
-  `deinit()` no longer frees them.
+  OpenSSL (2,104 for `ClientHandshake` after #269, 9x smaller), 1,152 on
+  native. The handshake engine's moved-from record layers and suite are wiped
+  and `deinit()` no longer frees them.
 - `tls_std.ClientOptions.advertised_groups` and `key_share_groups`: forward
   group-offer and key-share pinning to `ClientHandshake.Config` and validate
   both in `ClientOptions.validate()`, so a `tls_std` client can emit a
@@ -23,6 +23,22 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `ClientHandshake` and `ServerHandshake` no longer embed a
+  2,594-byte leaf public key in their phase union. Certificate-authenticated
+  callers bind `Config.leaf_key_storage` (or `StorageBinding.leaf_key_storage`)
+  with at least `ClientHandshake.leaf_key_storage_len` /
+  `ServerHandshake.leaf_key_storage_len` bytes; mTLS servers need it only when
+  `client_auth != .none`, and PSK-only handshakes need none. Direct
+  `handshake_core.Client` / `Server` callers call `useLeafKeyStorage` and can
+  use the exported `handshake_core.leaf_key_storage_len`. Client ephemeral
+  KEM keys now live only in the pre-ServerHello phases, and KEM keypairs no
+  longer duplicate their parameter set (`mlkem.KeyHandle` holds only the
+  backend key, and `mlkem.publicKey` / `mlkem.decapsulate` take the
+  `ParameterSet` explicitly). `handshake_core.Client` drops 4,328 -> 1,712
+  bytes and `Server` 4,408 -> 2,064 on OpenSSL, `ClientHandshake` 4,720 ->
+  2,104 and `ServerHandshake` 4,760 -> 2,416; `tls_nonblocking` and `tls_std`
+  `HandshakeScratch` supply the leaf storage automatically (nb server scratch
+  39,528 -> 39,608 bytes) (#269).
 - **Breaking:** `tls_nonblocking.Client.init()` now takes a
   `*Client.HandshakeScratch` (holding the `ClientHandshake` and its 64 KiB
   reassembly buffer) and `Config.reassembly` must be null. At
