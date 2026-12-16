@@ -38,7 +38,7 @@ const Context = struct {
         var out: [tls.frame.max_wire_record_len]u8 = undefined;
         defer std.crypto.secureZero(u8, &out);
         var scratch: Server.HandshakeScratch = .init;
-        defer std.crypto.secureZero(u8, &scratch.reassembly);
+        defer std.crypto.secureZero(u8, &scratch.storage);
         var server: Server = undefined;
         try server.init(&.{ .handshake = .{
             .alpn_protocols = &.{"h2"},

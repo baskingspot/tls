@@ -29,6 +29,7 @@ const CoreError = handshake_core.Error;
 const Core = handshake_core.Server;
 const handshake_key_pairs = @import("handshake_key_pairs.zig");
 const hkdf = @import("hkdf.zig");
+const hybrid_kex = @import("hybrid_kex.zig");
 const NamedGroup = @import("kex.zig").NamedGroup;
 const level = @import("level.zig");
 const NewSessionTicket = @import("NewSessionTicket.zig");
@@ -53,6 +54,19 @@ pub const OutBuffer = frame.OutBuffer;
 /// needs one record per 63 plaintext bytes in the worst case.
 pub const max_fragmented_flight_out_len: usize = frame.max_plaintext_len +
     (std.math.divCeil(usize, frame.max_plaintext_len, 63) catch unreachable) * RecordLayer.overhead;
+/// Largest response emitted while `wait_ch` still holds a ClientHello:
+/// a ServerHello record with a maximum-size KEM key_share (RFC 10024 §4),
+/// a 32-byte legacy_session_id echo, optional pre_shared_key selection, and
+/// the optional compatibility ChangeCipherSpec (RFC 8446 §4.1.3, §4.2.8,
+/// §4.2.11, Appendix D.4). A shared buffer places this response after the
+/// ClientHello reassembly region because the handler reads the ClientHello
+/// while writing the response.
+pub const max_server_hello_out_len: usize = frame.header_len +
+    4 + 2 + 32 + 1 + 32 + 2 + 1 + 2 +
+    (4 + 2 + 2 + hybrid_kex.max_server_share_len) +
+    (4 + 2) +
+    (4 + 2) +
+    compatibility_ccs_len;
 /// Prepared flights stage handshake plaintext in the record payload and encrypt
 /// it in place, so the caller needs only one buffer.
 pub const FlightBuffer = buffer.Array(u8, max_fragmented_flight_out_len);
@@ -84,7 +98,14 @@ pub const max_ticket_identity_len = 256;
 pub const ch_reassembly_buffer_size = handshake_header_len + 2 * frame.max_plaintext_len;
 pub const Storage = buffer.Array(u8, ch_reassembly_buffer_size);
 
-const FinishedFragmentBuffer = buffer.Array(u8, frame.max_plaintext_len);
+/// Inline fallback for a fragmented client flight when no reassembly storage
+/// was supplied. An empty client `Certificate` (RFC 8446 §4.4.2: 4-byte
+/// handshake header, 1-byte context length, 3-byte list length = 8 bytes)
+/// plus a SHA-384 `Finished` (§4.4.4: 4-byte header + 48-byte verify_data =
+/// 52 bytes) is 60 bytes, within 64. `EndOfEarlyData` (§4.5) is handled under
+/// `early_rx` before this buffer.
+const finished_fallback_capacity = 64;
+const FinishedFallbackBuffer = buffer.Array(u8, finished_fallback_capacity);
 const KeyUpdateFragmentBuffer = buffer.Array(u8, handshake.key_update_total_len);
 
 pub const ServerNameCredential = struct {
@@ -184,6 +205,9 @@ pub const ServerConfig = struct {
 pub const Config = struct {
     keypairs: KeyPairs,
     random: Random,
+    /// Caller storage for fragmented handshake messages: a ClientHello spanning
+    /// records in `wait_ch`, then the client flight in `wait_client_finished`.
+    /// The two phases never overlap.
     reassembly: ?[]u8 = null,
     client_cert_buffer: ?[]u8 = null,
     extra_extensions: []const extension_type.ExtraExtension = &.{},
@@ -243,7 +267,7 @@ post_handshake_count: u8,
 key_update_obligation: handshake.KeyUpdateObligation,
 ch_buf: HandshakeBuffer,
 ch_expected: u32,
-fin_frag: FinishedFragmentBuffer,
+fin_fallback: FinishedFallbackBuffer,
 ku_frag: KeyUpdateFragmentBuffer,
 
 pub fn init(server_config: ServerConfig, config: Config) ServerHandshake {
@@ -292,7 +316,7 @@ pub fn init(server_config: ServerConfig, config: Config) ServerHandshake {
         .key_update_obligation = .none,
         .ch_buf = if (config.reassembly) |buf| .init(buf) else .empty,
         .ch_expected = 0,
-        .fin_frag = .{ .buffer = undefined, .len = 0 },
+        .fin_fallback = .{ .buffer = undefined, .len = 0 },
         .ku_frag = .{ .buffer = undefined, .len = 0 },
     };
 }
@@ -318,7 +342,11 @@ pub fn deinit(self: *ServerHandshake) void {
     }
     if (self.early_rx) |*early| early.deinit();
     self.core.deinit();
-    self.fin_frag.secureClear();
+    self.fin_fallback.secureClear();
+    if (self.ch_buf.len != 0) {
+        crypto.secureZero(u8, self.ch_buf.slice());
+        self.ch_buf.clear();
+    }
     self.ku_frag.secureZero();
     self.* = undefined;
 }
@@ -992,11 +1020,17 @@ pub fn handleRecord(self: *ServerHandshake, record: []u8, out: []u8) HandleError
         if (retired.rx != null) staged.rx.deinit();
         if (retired.tx != null) staged.tx.deinit();
         retainPeerReport(self, &staged);
-        if (self.ch_buf.len != 0) {
+        // `staged.ch_buf` shares the caller's storage, so its length may have
+        // advanced beyond `self.ch_buf.len` before the record failed.
+        const ch_used = @max(self.ch_buf.len, staged.ch_buf.len);
+        if (ch_used != 0) {
+            assert(ch_used <= self.ch_buf.buffer.len);
+            crypto.secureZero(u8, self.ch_buf.buffer[0..ch_used]);
             self.ch_buf.clear();
             self.ch_expected = 0;
         }
-        if (self.fin_frag.len != 0) self.fin_frag.secureClear();
+        self.fin_fallback.secureClear();
+        staged.fin_fallback.secureClear();
         return err;
     };
     retired.deinit();
@@ -1101,10 +1135,13 @@ fn continueClientHelloFragment(
     if (remaining.len != take) return error.UnexpectedMessage;
     if (self.ch_buf.len < self.ch_expected) return .none;
     const msg = self.ch_buf.constSlice()[0..self.ch_expected];
-    const result = self.processClientHelloMessage(msg, out);
+    // Evaluate before clearing so a failed completing fragment keeps
+    // `ch_buf.len == ch_expected`; `handleRecord`'s rollback wipe uses
+    // `@max(self.ch_buf.len, staged.ch_buf.len)` to zero the whole message.
+    const response = try self.processClientHelloMessage(msg, out);
     self.ch_buf.clear();
     self.ch_expected = 0;
-    return .{ .write = try result };
+    return .{ .write = response };
 }
 
 fn finishClientHelloHeader(self: *ServerHandshake, body: []const u8) HandleError!void {
@@ -1127,7 +1164,7 @@ fn handleWaitClientFinished(
 ) HandleError!Event {
     const hdr = try frame.parseHeader(record);
     if (record.len < frame.header_len + hdr.length()) return error.IncompleteRecord;
-    if (self.fin_frag.len != 0 and hdr.content_type != .application_data)
+    if (self.clientFlightPending() and hdr.content_type != .application_data)
         return error.UnexpectedMessage;
     switch (hdr.content_type) {
         .change_cipher_spec => {
@@ -1191,7 +1228,7 @@ fn handleClientFlightRecord(
     decrypted: RecordLayer.DecryptedRecord,
     retired: *RetiredLayers,
 ) HandleError!Event {
-    if (self.fin_frag.len != 0 and decrypted.content_type != .handshake)
+    if (self.clientFlightPending() and decrypted.content_type != .handshake)
         return error.UnexpectedMessage;
     return switch (decrypted.content_type) {
         .handshake => blk: {
@@ -1209,11 +1246,16 @@ fn processClientFlightFragment(
     content: []const u8,
     retired: *RetiredLayers,
 ) ClientFinishedError!void {
-    self.fin_frag.appendSlice(content) catch return error.UnexpectedMessage;
     var slots: [8]level.Output = undefined;
     self.core.queue = .init(&slots);
+    const pending = self.clientFlightPending();
+    if (pending) try self.appendClientFlightFragment(content);
+    // Mirror `handleClientHelloRecord`'s zero-copy fast path: with no pending
+    // fragment, parse `content` in place and retain only an unfinished suffix
+    // in reassembly storage.
+    const fragment = if (pending) self.clientFlightFragment() else content;
     var consumed: u32 = 0;
-    var reader: HandshakeReader = .init(self.fin_frag.constSlice());
+    var reader: HandshakeReader = .init(fragment);
     while (true) {
         const next = reader.next() catch |err| switch (err) {
             error.UnexpectedEof => break,
@@ -1228,11 +1270,64 @@ fn processClientFlightFragment(
         }
     }
     self.discardCoreOutputs();
-    if (consumed == 0) return;
-    const fragment = self.fin_frag.constSlice();
+    if (pending) {
+        if (consumed == 0) return;
+        self.consumeClientFlightPrefix(consumed);
+        return;
+    }
+    if (consumed < content.len) try self.appendClientFlightFragment(content[consumed..]);
+}
+
+/// ClientHello reassembly storage doubles as the client-flight buffer in
+/// `wait_client_finished`; the two phases never overlap. Only when the
+/// caller supplied none does the small inline fallback take over.
+fn clientFlightUsesReassembly(self: *const ServerHandshake) bool {
+    return self.ch_buf.buffer.len != 0;
+}
+
+fn clientFlightLen(self: *const ServerHandshake) usize {
+    return if (self.clientFlightUsesReassembly())
+        self.ch_buf.len
+    else
+        @intCast(self.fin_fallback.len);
+}
+
+fn clientFlightPending(self: *const ServerHandshake) bool {
+    return self.clientFlightLen() != 0;
+}
+
+fn appendClientFlightFragment(
+    self: *ServerHandshake,
+    content: []const u8,
+) error{UnexpectedMessage}!void {
+    if (self.clientFlightUsesReassembly()) {
+        self.ch_buf.appendSlice(content) catch return error.UnexpectedMessage;
+        return;
+    }
+    self.fin_fallback.appendSlice(content) catch return error.UnexpectedMessage;
+}
+
+fn clientFlightFragment(self: *const ServerHandshake) []const u8 {
+    return if (self.clientFlightUsesReassembly())
+        self.ch_buf.constSlice()
+    else
+        self.fin_fallback.constSlice();
+}
+
+fn consumeClientFlightPrefix(self: *ServerHandshake, consumed: usize) void {
+    if (self.clientFlightUsesReassembly()) {
+        const fragment = self.ch_buf.slice();
+        const remaining = fragment[consumed..];
+        @memmove(self.ch_buf.buffer[0..remaining.len], remaining);
+        crypto.secureZero(u8, self.ch_buf.buffer[remaining.len..fragment.len]);
+        self.ch_buf.len = remaining.len;
+        return;
+    }
+    const fragment = self.fin_fallback.slice();
     const remaining = fragment[consumed..];
-    @memmove(self.fin_frag.buffer[0..remaining.len], remaining);
-    self.fin_frag.len = @intCast(remaining.len);
+    @memmove(self.fin_fallback.buffer[0..remaining.len], remaining);
+    crypto.secureZero(u8, self.fin_fallback.buffer[remaining.len..fragment.len]);
+    self.fin_fallback.len = @intCast(remaining.len);
 }
 
 fn provideClientFlight(
@@ -1259,6 +1354,7 @@ fn installApplicationReadLayer(self: *ServerHandshake, retired: *RetiredLayers) 
 
 pub fn processClientFinished(self: *ServerHandshake, record: []u8) ClientFinishedError!void {
     assert(self.state() == .wait_client_finished);
+    assert(!self.clientFlightPending());
     if (self.early_rx != null and !self.core.endOfEarlyDataReceived())
         return error.UnexpectedMessage;
     var staged = self.*;
@@ -1276,6 +1372,7 @@ pub fn processClientFinishedMessage(
     plaintext: []const u8,
 ) ClientFinishedError!void {
     assert(self.state() == .wait_client_finished);
+    assert(!self.clientFlightPending());
     var staged = self.*;
     var retired: RetiredLayers = .{};
     errdefer if (retired.rx != null) staged.rx.deinit();

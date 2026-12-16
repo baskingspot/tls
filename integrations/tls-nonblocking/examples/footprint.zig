@@ -36,7 +36,7 @@ pub fn main() void {
         \\Server RX record storage: {d} bytes
         \\Server TX record storage: {d} bytes
         \\Server established session: {d} bytes
-        \\Server handshake scratch including engine and ClientHello reassembly: {d} bytes
+        \\Server handshake scratch including engine and handshake reassembly: {d} bytes
         \\Server steady-state slot including alignment: {d} bytes
         \\Server 8 KiB RX/TX slot including alignment: {d} bytes
         \\Server 8 KiB RX slot with transient TX scratch: {d} bytes

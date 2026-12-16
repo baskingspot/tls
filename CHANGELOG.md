@@ -14,6 +14,12 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `ServerHandshake` reuses `Config.reassembly` for the fragmented
+  client flight and embeds only a 64-byte Finished fallback, so a server that
+  reassembles a client Certificate flight now needs reassembly storage.
+  `tls_nonblocking.Server.HandshakeScratch` replaces its `reassembly` and `out`
+  fields with one shared `storage` array, shrinking the OpenSSL engine from
+  21,248 to 4,928 bytes and scratch from 76,208 to 39,528 bytes (#270).
 - **Breaking:** `tls_std.ClientOptions.ValidationError` now includes the full
   `ClientHandshake.Config.ValidationError` set, so an exhaustive switch over
   the old error set stops compiling until it handles the new validation

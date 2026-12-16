@@ -33,18 +33,54 @@ pub const Options = struct {
 /// releases the engine and all flight storage at handshake_complete so the
 /// caller can reuse the slot.
 pub const HandshakeScratch = struct {
+    /// Shared handshake storage whose regions are never live together:
+    /// - `storage[0..ch_reassembly_buffer_size]`: fragmented ClientHello in
+    ///   `wait_ch`, then the client flight in `wait_client_finished`;
+    /// - `storage[ch_reassembly_buffer_size..]`: ServerHello or
+    ///   HelloRetryRequest output while the ClientHello is still being read;
+    /// - `storage[0..max_fragmented_flight_out_len]`: fragmented server
+    ///   flight and NewSessionTicket output only while reassembly is empty.
+    storage: [shared_storage_len]u8 = undefined,
     hs: Handshake = undefined,
-    reassembly: [Handshake.ch_reassembly_buffer_size]u8 = undefined,
-    /// Worst-case fragmented flight storage lives in the handshake pool, not
-    /// in an established connection's permanent TX allocation.
-    out: [Handshake.max_fragmented_flight_out_len]u8 = undefined,
     /// Remaining ticket issuance opportunities before extraction.
     tickets_remaining: u8 = 0,
     /// Prepared ticket PSK awaiting `sendSessionTicket` or `skipSessionTicket`.
     pending_ticket: ?Handshake.TicketPsk = null,
 
+    pub const shared_storage_len = Handshake.ch_reassembly_buffer_size +
+        Handshake.max_server_hello_out_len;
+
+    comptime {
+        // The flight and ticket region must not reach the ServerHello response
+        // region; the two phases are separated by draining pending_send first.
+        assert(Handshake.max_fragmented_flight_out_len <= Handshake.ch_reassembly_buffer_size);
+    }
+
     pub const init: HandshakeScratch = .{};
+
+    fn reassembly(self: *HandshakeScratch) []u8 {
+        return self.storage[0..Handshake.ch_reassembly_buffer_size];
+    }
+
+    /// ServerHello or HelloRetryRequest output region, disjoint from the
+    /// ClientHello reassembly region while the message is still being read.
+    fn clientHelloOut(self: *HandshakeScratch) []u8 {
+        return self.storage[Handshake.ch_reassembly_buffer_size..];
+    }
+
+    /// Server flight and ticket output region, valid only while reassembly
+    /// holds no buffered bytes.
+    fn flightOut(self: *HandshakeScratch) []u8 {
+        return self.storage[0..Handshake.max_fragmented_flight_out_len];
+    }
 };
+
+fn disjoint(a: []const u8, b: []const u8) bool {
+    if (a.len == 0 or b.len == 0) return true;
+    const a_start = @intFromPtr(a.ptr);
+    const b_start = @intFromPtr(b.ptr);
+    return a_start + a.len <= b_start or b_start + b.len <= a_start;
+}
 
 /// One caller-owned contiguous record slot. The pool changes only `state`;
 /// plaintext erasure remains the caller's responsibility, as with `Buffers`.
@@ -224,7 +260,7 @@ pub const Event = union(enum) {
     progress,
     /// Client Finished authenticated and `Options.issue_tickets` requested a
     /// ticket before extraction. Seal into caller storage (disjoint from
-    /// `HandshakeScratch.out`) and call `sendSessionTicket()` or
+    /// `HandshakeScratch` storage) and call `sendSessionTicket()` or
     /// `skipSessionTicket()`. Calling `next()` directly skips and wipes it.
     issue_ticket: IssueTicket,
     /// The client Finished authenticated and any requested tickets drained.
@@ -278,7 +314,7 @@ pub fn init(
         return error.BufferTooSmall;
     assert(config.reassembly == null);
     var handshake_config = config;
-    handshake_config.reassembly = &scratch.reassembly;
+    handshake_config.reassembly = scratch.reassembly();
     scratch.hs = .init(options.handshake, handshake_config);
     scratch.tickets_remaining = options.issue_tickets;
     scratch.pending_ticket = null;
@@ -414,7 +450,7 @@ pub fn isResumed(self: *const Server) bool {
 }
 
 /// Queue a sealed NewSessionTicket for the active `Event.issue_ticket`.
-/// `params.ticket` must live in caller storage disjoint from `HandshakeScratch.out`.
+/// `params.ticket` must live in caller storage disjoint from `HandshakeScratch`.
 /// On `.queued`, call `next()` to drain output before extraction completes.
 pub fn sendSessionTicket(
     self: *Server,
@@ -424,8 +460,13 @@ pub fn sendSessionTicket(
     if (self.engine != .handshaking) return error.NoPendingTicket;
     const scratch = self.engine.handshaking;
     if (scratch.pending_ticket == null) return error.NoPendingTicket;
+    assert(self.pending_send.len == 0);
+    assert(scratch.hs.ch_buf.len == 0);
+    assert(scratch.hs.fin_fallback.len == 0);
+    assert(disjoint(params.ticket, &scratch.storage));
     const prepared = &scratch.pending_ticket.?;
-    const record = scratch.hs.sendNewSessionTicket(prepared, params, &scratch.out) catch |err| {
+    const out = scratch.flightOut();
+    const record = scratch.hs.sendNewSessionTicket(prepared, params, out) catch |err| {
         if (err == error.PlaintextTooLarge) {
             scratch.hs.discardTicketPsk(prepared) catch unreachable;
             scratch.pending_ticket = null;
@@ -484,7 +525,11 @@ pub fn next(self: *Server) Error!Event {
         if (scratch.pending_ticket != null) self.skipSessionTicket();
         const hs = &scratch.hs;
         if (hs.isConnected()) return self.finishHandshake();
-        if (hs.sendServerFlight(&scratch.out) catch |err| return self.fail(err)) |bytes| {
+        if (hs.needsServerFlight()) {
+            assert(hs.ch_buf.len == 0);
+            assert(hs.fin_fallback.len == 0);
+        }
+        if (hs.sendServerFlight(scratch.flightOut()) catch |err| return self.fail(err)) |bytes| {
             self.pending_send = bytes;
             return .need_output;
         }
@@ -564,9 +609,14 @@ fn checkWrite(self: *const Server) Error!void {
 }
 
 fn handshakeRecord(self: *Server, record: []u8) Error!Event {
+    assert(self.pending_send.len == 0);
     const scratch = self.engine.handshaking;
     const hs = &scratch.hs;
-    const event = hs.handleRecord(record, &scratch.out) catch |err| return self.fail(err);
+    // `clientHelloOut()` sits after the ClientHello reassembly region, so
+    // ServerHello/HelloRetryRequest output cannot overwrite the message being
+    // parsed. `wait_client_finished` ignores this output slice.
+    const event = hs.handleRecord(record, scratch.clientHelloOut()) catch |err|
+        return self.fail(err);
     return switch (event) {
         .write => |bytes| blk: {
             self.pending_send = bytes;
@@ -712,10 +762,7 @@ fn prepareFatalAlert(self: *Server) void {
     if (self.pending_send.len != 0 or self.flags.contains(.tx_closed)) return;
     const description = self.fatal_alert orelse return;
     self.fatal_alert = null;
-    const out: []u8 = switch (self.engine) {
-        .handshaking => |scratch| &scratch.out,
-        .established => &self.control_out,
-    };
-    // The original error remains available if the backend cannot encode an alert.
-    self.pending_send = self.engine.sendAlert(description, out) catch return;
+    // A two-byte alert fits the inline control slot in every state, and the
+    // slot is disjoint from shared handshake storage.
+    self.pending_send = self.engine.sendAlert(description, &self.control_out) catch return;
 }

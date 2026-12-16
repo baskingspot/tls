@@ -632,7 +632,7 @@ pub fn serveOne(io: std.Io, listener: *std.Io.net.Server,
 }
 ```
 
-`accept` builds the handshake engine and the ClientHello reassembly buffer
+`accept` builds the handshake engine and the handshake reassembly buffer
 inside `scratch`, drives the handshake there, and replaces the engine with the
 compact established session before it returns. A finished `tls.Server` is
 85,248 bytes with the default native buffers instead of 135,184: 49,936 fewer

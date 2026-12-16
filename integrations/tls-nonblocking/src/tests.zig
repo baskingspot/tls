@@ -155,8 +155,7 @@ const Pair = struct {
         if (self.key) |*key| key.deinit();
         std.crypto.secureZero(u8, &self.record);
         std.crypto.secureZero(u8, &self.out);
-        std.crypto.secureZero(u8, &self.scratch.reassembly);
-        std.crypto.secureZero(u8, &self.scratch.out);
+        std.crypto.secureZero(u8, &self.scratch.storage);
         std.crypto.secureZero(u8, &self.certificate);
         std.crypto.secureZero(u8, &self.client_record);
         std.crypto.secureZero(u8, &self.client_out);
@@ -278,8 +277,15 @@ const suites = [_]tls.CipherSuite{
 // pooled independently by concurrent handshakes rather than by live slots.
 test "server storage: established slots exclude handshake scratch" {
     try testing.expect(@sizeOf(Server) < 4 * 1024);
-    try testing.expect(@sizeOf(Server) * 4 < @sizeOf(tls.ServerHandshake));
+    // #270 shrank ServerHandshake below its old 4x headroom; the live slot is
+    // still less than half the handshake engine on every backend.
+    try testing.expect(@sizeOf(Server) * 2 < @sizeOf(tls.ServerHandshake));
     try testing.expect(@sizeOf(Server.HandshakeScratch) > @sizeOf(tls.ServerHandshake));
+    // #270 shares one 34,544-byte storage array for ClientHello reassembly and
+    // the ServerHello response; splitting it back into separate reassembly and
+    // flight-output arrays adds 20,354 bytes, pushing the OpenSSL scratch from
+    // 39,528 to 59,882 bytes.
+    try testing.expect(@sizeOf(Server.HandshakeScratch) < 48 * 1024);
 }
 
 // RFC 8446 §4.1, §4.4.4, §5.1. ALPN follows RFC 7301 §3.2.
@@ -1826,6 +1832,13 @@ const ResumptionWire = struct {
         }
     }
 
+    fn feedServer(self: *ResumptionWire, record: []const u8) !void {
+        const dest = self.server.receiveBuffer();
+        try testing.expect(dest.len >= record.len);
+        @memcpy(dest[0..record.len], record);
+        self.server.received(record.len);
+    }
+
     fn handshakeAndCollectTicket(
         self: *ResumptionWire,
         ring: ?*const tls.ticket.KeyRing,
@@ -2244,4 +2257,121 @@ test "resumption: record_size_limit=64 skips oversized ticket cleanly" {
     try testing.expect(saw_skipped);
     try testing.expect(client_done and server_done);
     try w.exchangePingPong();
+}
+
+fn startFragmentedClientHello(w: *ResumptionWire) !void {
+    switch (try w.client.next()) {
+        .need_output => {},
+        else => return error.UnexpectedClientEvent,
+    }
+    const hello_wire = w.client.sendBuffer();
+    const hello_hdr = try frame.parseHeader(hello_wire);
+    try testing.expectEqual(frame.ContentType.handshake, hello_hdr.content_type);
+    try testing.expectEqual(frame.header_len + hello_hdr.length(), hello_wire.len);
+    const hello_msg = hello_wire[frame.header_len..][0..hello_hdr.length()];
+    const split_at = hello_msg.len / 2;
+    const remaining = hello_msg.len - split_at;
+
+    var first_buf: [8192]u8 = undefined;
+    var second_buf: [8192]u8 = undefined;
+    try testing.expect(split_at <= first_buf.len - frame.header_len);
+    try testing.expect(remaining <= second_buf.len - frame.header_len);
+    const first_header: frame.Header = .init(.handshake, @intCast(split_at));
+    first_header.write(first_buf[0..frame.header_len]);
+    @memcpy(first_buf[frame.header_len..][0..split_at], hello_msg[0..split_at]);
+    const second_header: frame.Header = .init(.handshake, @intCast(remaining));
+    second_header.write(second_buf[0..frame.header_len]);
+    @memcpy(second_buf[frame.header_len..][0..remaining], hello_msg[split_at..]);
+    w.client.sent(hello_wire.len);
+
+    try w.feedServer(first_buf[0 .. frame.header_len + split_at]);
+    try testing.expectEqual(Server.Event.progress, try w.server.next());
+    try testing.expectEqual(split_at, w.scratch.hs.ch_buf.len);
+
+    try w.feedServer(second_buf[0 .. frame.header_len + remaining]);
+    try testing.expectEqual(Server.Event.need_output, try w.server.next());
+    try testing.expectEqual(@as(usize, 0), w.scratch.hs.ch_buf.len);
+    const response = w.server.sendBuffer();
+    try testing.expect(response.len > 0);
+    try testing.expect(response.len <= tls.ServerHandshake.max_server_hello_out_len);
+    const response_storage = w.scratch.storage[tls.ServerHandshake.ch_reassembly_buffer_size..];
+    try testing.expectEqual(@intFromPtr(response_storage.ptr), @intFromPtr(response.ptr));
+    w.move();
+    try testing.expectEqual(@as(usize, 0), w.server.sendBuffer().len);
+}
+
+fn finishSharedScratchHandshake(
+    w: *ResumptionWire,
+    ring: *const tls.ticket.KeyRing,
+    expected: Server.TicketResult,
+) !void {
+    var client_done = false;
+    var server_done = false;
+    var saw_issue = false;
+    var got_ticket = false;
+    for (0..20_000) |_| {
+        w.move();
+        switch (try w.client.next()) {
+            .handshake_complete => client_done = true,
+            .new_session_ticket => |nst| {
+                var ticket = try w.client.deriveSessionTicket(nst);
+                ticket.secureZero();
+                got_ticket = true;
+            },
+            .need_input, .need_output, .progress => {},
+            else => return error.UnexpectedClientEvent,
+        }
+        if (!server_done) switch (try w.server.next()) {
+            .issue_ticket => |info| {
+                try testing.expect(!saw_issue);
+                saw_issue = true;
+                var id_buf: [tls.ticket.max_sealed_len]u8 = undefined;
+                const sealed = try ring.seal(.{
+                    .psk = info.psk,
+                    .nonce = @splat(0x42),
+                    .ticket_age_add = 1,
+                    .issued_at_ms = 1_000_000,
+                    .lifetime_sec = 600,
+                    .server_name = info.server_name,
+                    .alpn = info.alpn,
+                }, &id_buf);
+                try testing.expectEqual(expected, try w.server.sendSessionTicket(.{
+                    .ticket_lifetime = sealed.lifetime_sec,
+                    .ticket_age_add = 1,
+                    .ticket = sealed.identity,
+                }));
+            },
+            .handshake_complete => server_done = true,
+            .need_input, .need_output, .progress => {},
+            else => return error.UnexpectedServerEvent,
+        };
+        if (client_done and server_done and (expected != .queued or got_ticket)) break;
+    }
+    try testing.expect(saw_issue);
+    try testing.expect(client_done);
+    try testing.expect(server_done);
+    if (expected == .queued) try testing.expect(got_ticket);
+    try testing.expect(w.server.isConnected());
+    try testing.expectEqualStrings("h2", w.server.selectedAlpn().?);
+}
+
+// RFC 8446 §4.1, §4.4.4, §4.6.1 and RFC 8449 §4 — shared HandshakeScratch
+// storage carries a fragmented ClientHello, the ServerHello response, a
+// fragmented server flight, the client Finished, and a queued ticket in turn.
+// The 64-byte record limit fragments the flight across many records and skips
+// the oversized ticket cleanly.
+test "server scratch: fragmented ClientHello, flight, and ticket share storage" {
+    var ring: tls.ticket.KeyRing = .init(.{ .id = .{ 7, 7, 7, 7 }, .secret = @splat(0x66) });
+    defer ring.secureZero();
+    const cases = [_]struct { limit: u16, expected: Server.TicketResult }{
+        .{ .limit = 512, .expected = .queued },
+        .{ .limit = 64, .expected = .skipped_record_limit },
+    };
+    for (cases) |case| {
+        var w: ResumptionWire = undefined;
+        try w.init(.{ .issue_tickets = 1, .record_size_limit = case.limit });
+        defer w.deinit();
+        try startFragmentedClientHello(&w);
+        try finishSharedScratchHandshake(&w, &ring, case.expected);
+    }
 }

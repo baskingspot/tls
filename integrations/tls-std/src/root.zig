@@ -604,7 +604,7 @@ pub const ServerOptions = struct {
 };
 
 /// Per-worker scratch space for the server handshake: the engine and the
-/// ClientHello reassembly buffer, neither of which a finished connection needs.
+/// handshake reassembly buffer, neither of which a finished connection needs.
 ///
 /// A slot table of thousands of idle connections carries one of these per
 /// worker instead of one per slot (#169). Declare it once beside the accept
@@ -2013,16 +2013,20 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // #258 measures native Client at 153_712 with one standalone KEM slot.
     // Crypto now keeps both native ML-KEM key pairs and both standalone groups
     // are advertised. On aarch64-linux native measures Client 223_776, Server
-    // 85_248, and Server.Scratch 56_224; on x86_64-linux the same fields are
-    // Client 223_808, Server 85_312, and Server.Scratch 56_256. The ceilings
-    // keep 64 bytes of headroom over the larger layout.
+    // 85_248, and Server.Scratch 39_904; on x86_64-linux the same fields are
+    // Client 223_808, Server 85_312, and Server.Scratch 39_936 (#270 removed
+    // the engine's inline client-flight buffer, dropping Server.Scratch from
+    // 56_224/56_256). The ceilings keep 64 bytes of headroom over the larger
+    // layout.
     try testing.expect(@sizeOf(Client) <= 223_872);
     try testing.expect(@sizeOf(Server) <= 135_360);
 
     // #169 — a finished server connection carries the compact session, not the
-    // handshake engine or its ClientHello reassembly. Both live in the
+    // handshake engine or its handshake reassembly buffer. Both live in the
     // worker's `Scratch` now, so the slot pays for the session (856 bytes)
-    // instead of the engine (19,528) and its reassembly (32,772).
+    // instead of the engine and its reassembly (#270 shrank the engine to
+    // 4,928 bytes on OpenSSL and 7,120 native by removing its inline
+    // client-flight buffer).
     //
     // OpenSSL is 83,768 and native is 85,248 on aarch64 and 85,312 on x86_64.
     // Before #169 the slot was 135,184, so the compact session still saves
@@ -2033,12 +2037,18 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // buffer did not move out so much as get duplicated. #236's bounded SNI
     // ownership adds 128 bytes; native measured 136,384 before #245's 1,568.
     // Crypto's expanded ML-KEM storage measures Server plus Scratch at
-    // 141,472 on aarch64 and 141,568 on x86_64; 141_632 leaves 64 bytes of
+    // 125,152 on aarch64 and 125,248 on x86_64; 125_312 leaves 64 bytes of
     // headroom over the larger layout.
-    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 141_632);
-    // One scratch per worker, and it is the engine plus the reassembly.
+    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 125_312);
+    // One scratch per worker, and it is the engine plus the handshake
+    // reassembly buffer. #270 dropped the native scratch from 56_224/56_256 to
+    // 39_904 on aarch64 and 39_936 on x86_64.
     try testing.expect(@sizeOf(Server.Scratch) >= @sizeOf(tls.ServerHandshake));
-    try testing.expect(@sizeOf(ServerEngine) < @sizeOf(tls.ServerHandshake) / 8);
+    try testing.expect(@sizeOf(Server.Scratch) <= 40_000);
+    // #270 shrank the engine below the old 8x-over-ServerEngine ratio; the
+    // compact switch target still stays smaller than the handshake engine it
+    // replaces.
+    try testing.expect(@sizeOf(ServerEngine) < @sizeOf(tls.ServerHandshake));
 
     // Retaining the peer chain for `info()` costs exactly one handshake-sized
     // buffer, which is why it is opt-in.

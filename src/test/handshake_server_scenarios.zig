@@ -3684,6 +3684,34 @@ test "record_size_limit: large flight fragmentation and short-output retry" {
     }
 }
 
+// RFC 8446 §4.1.3, §4.2.8, §4.2.11, Appendix D.4, RFC 10024 §4 — shared
+// handshake storage reserves room for the largest ServerHello record plus the
+// optional compatibility ChangeCipherSpec while the ClientHello is buffered.
+test "max_server_hello_out_len covers the largest ServerHello record" {
+    var share_data: buffer.Array(u8, hybrid_kex.max_server_share_len) = .empty;
+    @memset(&share_data.buffer, 0x5a);
+    share_data.resize(share_data.buffer.len);
+    const key_share: server_hello.KeyShare = .{ .kem = .{
+        .group = .secp384r1_mlkem1024,
+        .data = share_data,
+    } };
+    const session_id: [32]u8 = @splat(0x3c);
+    const random: [32]u8 = @splat(0x11);
+    var msg_buf: [ServerHandshake.max_server_hello_out_len]u8 = undefined;
+    const msg = try server_hello.encodeWithKeyShareAndPsk(
+        &msg_buf,
+        random,
+        &session_id,
+        .aes_256_gcm_sha384,
+        &key_share,
+        0xffff,
+    );
+    try testing.expectEqual(
+        @as(usize, ServerHandshake.max_server_hello_out_len),
+        frame.header_len + msg.len + compatibility_ccs_len,
+    );
+}
+
 // RFC 8449 §4, RFC 8446 §4.6.3 — the client enforces both advertised limits,
 // rejects oversized plaintext before encryption, and preserves them on ratchet.
 test "record_size_limit: client enforces both directions across KeyUpdate" {
@@ -6398,21 +6426,18 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
 
 // #115 — the established session must stay compact: pool users keep one
 // ServerHandshake per worker and one EstablishedSession per live connection.
-// Measured Zig 0.15.2 aarch64-linux: 736 bytes on the OpenSSL lane against
-// ServerHandshake's 19,408. The record layers embed backend AEAD contexts,
-// so the absolute number shifts by lane (inline EVP_AEAD_CTXs on AWS-LC and
-// BoringSSL make it larger); the 2 KiB bound and the 10x ratio hold on
-// OpenSSL, AWS-LC, and BoringSSL.
+// #270 removed ServerHandshake's 16 KiB inline client-flight fragment buffer,
+// so the 10x ratio no longer holds; the session still costs less than the
+// handshake engine on every backend until #275 shrinks it further.
 test "EstablishedSession: struct stays compact against the handshake engine" {
     // The libcrypto record layers hold compact provider contexts; native holds
-    // 736-byte cached AES-GCM key tables per direction, so its session is
-    // 2,272 bytes against ServerHandshake's 23,440.
+    // 736-byte cached AES-GCM key tables per direction.
     const established_ceiling = if (comptime backend.active == .native)
         3 * 1024
     else
         2 * 1024;
     try testing.expect(@sizeOf(EstablishedSession) < established_ceiling);
-    try testing.expect(@sizeOf(EstablishedSession) * 10 < @sizeOf(ServerHandshake));
+    try testing.expect(@sizeOf(EstablishedSession) < @sizeOf(ServerHandshake));
 }
 
 fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
@@ -6446,13 +6471,15 @@ fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
 // core can hand them out; the ceilings move with it deliberately. #245 raised
 // crypto_max_pub_key from 1024 to 2592 for ML-DSA-87 leaf keys (+1568 on the
 // server's retained peer key). #258 added the standalone KEM policy slice and
-// two retained peer-share slots (+40 bytes with this layout).
+// two retained peer-share slots (+40 bytes with this layout). #270 removed the
+// inline 16,386-byte client-flight fragment buffer in favor of a 64-byte
+// no-reassembly fallback (-16,320 bytes with this layout).
 test "per-connection structs stay within their measured sizes" {
     const Ceiling = struct { server: usize, established: usize, suite: usize };
     const ceiling: Ceiling = switch (backend.active) {
-        .openssl, .@"openssl-approved" => .{ .server = 21248, .established = 808, .suite = 616 },
-        .@"aws-lc", .@"aws-lc-approved" => .{ .server = 22968, .established = 1944, .suite = 616 },
-        .boringssl => .{ .server = 22928, .established = 1920, .suite = 608 },
+        .openssl, .@"openssl-approved" => .{ .server = 4928, .established = 808, .suite = 616 },
+        .@"aws-lc", .@"aws-lc-approved" => .{ .server = 6648, .established = 1944, .suite = 616 },
+        .boringssl => .{ .server = 6608, .established = 1920, .suite = 608 },
         // No measured native layout belongs to this libcrypto table yet.
         .native => return error.SkipZigTest,
     };
@@ -9801,7 +9828,7 @@ test "0-RTT: corrupted record after the skip window aborts" {
         try server.handleRecord(frag_rx_buf[0..frag_record.len], &server_out),
     );
     try testing.expect(server.core.earlyDataSkipWindow() == .off);
-    try testing.expectEqual(partial.len, server.fin_frag.len);
+    try testing.expectEqual(partial.len, server.fin_fallback.len);
     const skipped_before: u32 = server.core.earlyDataSkipBytes();
 
     // Second flight record, corrupted: an authentication failure past the
@@ -9818,10 +9845,10 @@ test "0-RTT: corrupted record after the skip window aborts" {
         error.AuthenticationFailed,
         server.handleRecord(rest_buf[0..rest_record.len], &server_out),
     );
-    try testing.expectEqual(@as(usize, 0), server.fin_frag.len);
+    try testing.expectEqual(@as(usize, 0), server.fin_fallback.len);
     // The drop wiped what the fragment held: deinit clears only the used
     // span, so every reset must leave zeroes behind.
-    try testing.expect(mem.allEqual(u8, server.fin_frag.buffer[0..partial.len], 0));
+    try testing.expect(mem.allEqual(u8, server.fin_fallback.buffer[0..partial.len], 0));
     try testing.expectEqual(skipped_before, server.core.earlyDataSkipBytes());
 }
 
@@ -11805,7 +11832,8 @@ test "handleRecord: rejects fragmented ClientHello without reassembly buffer" {
 }
 
 // RFC 8446 §5.1 — a reassembled ClientHello whose content fails parsing resets
-// reassembly state so the caller can retry with a fresh ClientHello.
+// reassembly state and zeroes the buffered bytes so the caller can retry with
+// a fresh ClientHello.
 test "handleRecord: state reset after invalid fragmented ClientHello" {
     const client_keypair: x25519.KeyPair = .generate();
     const server_keypair: x25519.KeyPair = .generate();
@@ -11822,26 +11850,31 @@ test "handleRecord: state reset after invalid fragmented ClientHello" {
 
     var hs: ServerHandshake = .init(.{}, try testConfig(server_keypair));
     defer hs.deinit();
-    var reassembly: [1024]u8 = undefined;
+    var reassembly: [1024]u8 = @splat(0xc7);
     hs.bindStorage(.{ .reassembly = &reassembly });
     var out: [256]u8 = undefined;
     _ = try hs.handleRecord(rec1[0 .. frame.header_len + split_at], &out);
 
-    // Fill the rest with garbage — assembles into an invalid CH.
+    // Fill the rest with nonzero garbage — assembles into an invalid CH, and
+    // every byte the completing record wrote must be wiped on rollback.
     const remaining = ch_msg.len - split_at;
     var rec2: [1024]u8 = undefined;
     const hdr2: frame.Header = .init(.handshake, @intCast(remaining));
     hdr2.write(rec2[0..frame.header_len]);
-    @memset(rec2[frame.header_len..][0..remaining], 0x00);
+    @memset(rec2[frame.header_len..][0..remaining], 0x01);
 
     // A parse error is expected; state must be reset regardless of which
-    // malformed-extension check catches the all-zero tail first.
+    // malformed-extension check catches the garbage tail first.
     if (hs.handleRecord(rec2[0 .. frame.header_len + remaining], &out)) |_| {
         return error.TestExpectedError;
     } else |err| switch (err) {
         error.DuplicateExtension, error.InvalidExtensionLength => {},
         else => return err,
     }
+    // Rollback wipes the whole assembled message, including the completing
+    // fragment this record carried, and nothing past it.
+    try testing.expect(mem.allEqual(u8, reassembly[0..ch_msg.len], 0));
+    try testing.expect(mem.allEqual(u8, reassembly[ch_msg.len..], 0xc7));
 
     // State reset verified: a fresh complete ClientHello should succeed.
     var record: [1024]u8 = undefined;
@@ -12005,6 +12038,276 @@ test "handleRecord: reassembles fragmented client Finished across encrypted reco
     const ev2 = try server.handleRecord(wire2[0..rec2.len], &out);
     try testing.expectEqual(Event.none, ev2);
     try testing.expectEqual(.connected, server.state());
+    // No reassembly storage was supplied, so the small inline fallback carried
+    // the fragment and cleared it on completion.
+    try testing.expectEqual(@as(usize, 0), server.fin_fallback.len);
+    try testing.expect(mem.allEqual(u8, server.fin_fallback.buffer[0..fin.len], 0));
+}
+
+const FragmentedClientAuthFlight = enum { complete, bad_finished, pending_deinit };
+
+fn captureClientAuthFlight(
+    client: *ClientHandshake,
+    server: *ServerHandshake,
+    client_out: *[4096]u8,
+    server_out: *[4096]u8,
+    flight: *[4096]u8,
+) !usize {
+    const ch_record = try client.start(client_out);
+    client.completeWrite();
+    const sh_record = try server.acceptClientHello(ch_record, server_out);
+    try client.processServerHello(sh_record[frame.header_len..]);
+
+    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    defer signer.deinit();
+    var unused: [4096]u8 = undefined;
+    const flight_record = try sendAuthenticatedScenario(
+        server,
+        &.{serverEcdsaCertDer()},
+        signer.signer(),
+        &unused,
+        server_out,
+    );
+    const event = try client.handleRecord(server_out[0..flight_record.len], client_out);
+    const client_flight_record = switch (event) {
+        .write => |write| write,
+        else => return error.UnexpectedEvent,
+    };
+    client.completeWrite();
+
+    var inspect_rx = try server.rx.clone();
+    defer inspect_rx.deinit();
+    var inspect_buf: [4096]u8 = undefined;
+    @memcpy(inspect_buf[0..client_flight_record.len], client_flight_record);
+    const decrypted = try inspect_rx.decrypt(inspect_buf[0..client_flight_record.len]);
+    try testing.expect(decrypted.content.len <= flight.len);
+    @memcpy(flight[0..decrypted.content.len], decrypted.content);
+    return decrypted.content.len;
+}
+
+// RFC 8446 §4.4.2, §4.4.3, §4.4.4, §5.1 — the client Certificate,
+// CertificateVerify, and Finished flight fragments across encrypted records
+// into the caller's reassembly storage; completion, verification failure, and
+// deinit all zero the bytes it held.
+fn expectFragmentedClientAuthFlight(scenario: FragmentedClientAuthFlight) !void {
+    var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
+    defer client_signer.deinit();
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = "ztls.server.test",
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer client.deinit();
+    client.policy.insecure_no_chain_anchor = true;
+    client.core.credentials = try .init(
+        .init(&.{clientEcdsaCertDer()}),
+        client_signer.signer(),
+    );
+
+    var reassembly: [ch_reassembly_buffer_size]u8 = @splat(0xc7);
+    var client_cert_storage: [1024]u8 = undefined;
+    var server: ServerHandshake = .init(
+        .{
+            .client_auth = .required,
+            .insecure_no_client_chain_anchor = true,
+        },
+        .{
+            .keypairs = try .init(.generate()),
+            .random = .zero,
+            .reassembly = &reassembly,
+            .client_cert_buffer = &client_cert_storage,
+        },
+    );
+    var server_deinited = false;
+    defer if (!server_deinited) server.deinit();
+
+    var client_out: [4096]u8 = undefined;
+    var server_out: [4096]u8 = undefined;
+    var flight: [4096]u8 = undefined;
+    const flight_len = try captureClientAuthFlight(
+        &client,
+        &server,
+        &client_out,
+        &server_out,
+        &flight,
+    );
+    try testing.expect(flight_len > 64);
+    if (scenario == .bad_finished) flight[flight_len - 1] ^= 0xff;
+    const split_at: usize = 20;
+
+    var peer_tx = try server.rx.clone();
+    defer peer_tx.deinit();
+    var wire_one: [4096]u8 = undefined;
+    var wire_two: [4096]u8 = undefined;
+    const first = try peer_tx.encrypt(.handshake, flight[0..split_at], &wire_one);
+    const second = try peer_tx.encrypt(.handshake, flight[split_at..flight_len], &wire_two);
+
+    try testing.expectEqual(Event.none, try server.handleRecord(first, &server_out));
+    try testing.expectEqual(.wait_client_finished, server.state());
+    try testing.expectEqual(split_at, server.ch_buf.len);
+    try testing.expect(mem.allEqual(u8, reassembly[split_at..], 0xc7));
+
+    switch (scenario) {
+        .complete => {
+            try testing.expectEqual(Event.none, try server.handleRecord(second, &server_out));
+            try testing.expect(server.isConnected());
+            try testing.expectEqualSlices(
+                u8,
+                clientEcdsaCertDer(),
+                server.clientCertificateDer().?,
+            );
+            try testing.expectEqual(@as(usize, 0), server.ch_buf.len);
+            try testing.expect(mem.allEqual(u8, reassembly[0..flight_len], 0));
+        },
+        .bad_finished => {
+            try testing.expectError(
+                error.InvalidVerifyData,
+                server.handleRecord(second, &server_out),
+            );
+            try testing.expectEqual(.wait_client_finished, server.state());
+            try testing.expectEqual(@as(usize, 0), server.ch_buf.len);
+            try testing.expect(mem.allEqual(u8, reassembly[0..flight_len], 0));
+        },
+        .pending_deinit => {
+            server.deinit();
+            server_deinited = true;
+            try testing.expect(mem.allEqual(u8, reassembly[0..split_at], 0));
+            try testing.expect(mem.allEqual(u8, reassembly[split_at..], 0xc7));
+        },
+    }
+}
+
+test "handleRecord: fragmented mTLS client flight reuses reassembly and zeroes it" {
+    try expectFragmentedClientAuthFlight(.complete);
+    try expectFragmentedClientAuthFlight(.bad_finished);
+    try expectFragmentedClientAuthFlight(.pending_deinit);
+}
+
+// RFC 8446 §4.4.2, §4.4.3, §4.4.4, §5.1 — an unfragmented mTLS client
+// Certificate + CertificateVerify + Finished flight completes through
+// handleRecord with no reassembly storage, because the zero-copy fast path
+// parses the record payload in place.
+test "handleRecord: unfragmented mTLS client flight needs no reassembly" {
+    var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
+    defer client_signer.deinit();
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = "ztls.server.test",
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer client.deinit();
+    client.policy.insecure_no_chain_anchor = true;
+    client.core.credentials = try .init(
+        .init(&.{clientEcdsaCertDer()}),
+        client_signer.signer(),
+    );
+
+    var client_cert_storage: [1024]u8 = undefined;
+    var server: ServerHandshake = .init(
+        .{
+            .client_auth = .required,
+            .insecure_no_client_chain_anchor = true,
+        },
+        .{
+            .keypairs = try .init(.generate()),
+            .random = .zero,
+            .client_cert_buffer = &client_cert_storage,
+        },
+    );
+    defer server.deinit();
+
+    var client_out: [4096]u8 = undefined;
+    var server_out: [4096]u8 = undefined;
+    var flight: [4096]u8 = undefined;
+    const flight_len = try captureClientAuthFlight(
+        &client,
+        &server,
+        &client_out,
+        &server_out,
+        &flight,
+    );
+    try testing.expect(flight_len > 64);
+
+    var peer_tx = try server.rx.clone();
+    defer peer_tx.deinit();
+    var wire: [4096]u8 = undefined;
+    const record = try peer_tx.encrypt(.handshake, flight[0..flight_len], &wire);
+    try testing.expectEqual(Event.none, try server.handleRecord(record, &server_out));
+    try testing.expect(server.isConnected());
+    try testing.expectEqualSlices(
+        u8,
+        clientEcdsaCertDer(),
+        server.clientCertificateDer().?,
+    );
+    try testing.expectEqual(@as(usize, 0), server.fin_fallback.len);
+    try testing.expectEqual(@as(usize, 0), server.ch_buf.len);
+}
+
+// RFC 8446 §4.4.2, §4.4.3, §4.4.4, §5.1 — splitting the same mTLS client
+// flight across encrypted records overflows the 64-byte fallback and is
+// rejected with UnexpectedMessage when no reassembly storage was supplied.
+test "handleRecord: fragmented mTLS client flight without reassembly is rejected" {
+    var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
+    defer client_signer.deinit();
+    var client: ClientHandshake = .init(.{
+        .keypairs = try .init(.generate()),
+        .host_name = "ztls.server.test",
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer client.deinit();
+    client.policy.insecure_no_chain_anchor = true;
+    client.core.credentials = try .init(
+        .init(&.{clientEcdsaCertDer()}),
+        client_signer.signer(),
+    );
+
+    var client_cert_storage: [1024]u8 = undefined;
+    var server: ServerHandshake = .init(
+        .{
+            .client_auth = .required,
+            .insecure_no_client_chain_anchor = true,
+        },
+        .{
+            .keypairs = try .init(.generate()),
+            .random = .zero,
+            .client_cert_buffer = &client_cert_storage,
+        },
+    );
+    defer server.deinit();
+
+    var client_out: [4096]u8 = undefined;
+    var server_out: [4096]u8 = undefined;
+    var flight: [4096]u8 = undefined;
+    const flight_len = try captureClientAuthFlight(
+        &client,
+        &server,
+        &client_out,
+        &server_out,
+        &flight,
+    );
+    try testing.expect(flight_len > 64);
+    const split_at: usize = 20;
+
+    var peer_tx = try server.rx.clone();
+    defer peer_tx.deinit();
+    var wire_one: [4096]u8 = undefined;
+    var wire_two: [4096]u8 = undefined;
+    const first = try peer_tx.encrypt(.handshake, flight[0..split_at], &wire_one);
+    const second = try peer_tx.encrypt(.handshake, flight[split_at..flight_len], &wire_two);
+
+    try testing.expectEqual(Event.none, try server.handleRecord(first, &server_out));
+    try testing.expectEqual(.wait_client_finished, server.state());
+    try testing.expectEqual(split_at, server.fin_fallback.len);
+    try testing.expectError(
+        error.UnexpectedMessage,
+        server.handleRecord(second, &server_out),
+    );
+    try testing.expectEqual(.wait_client_finished, server.state());
+    try testing.expectEqual(@as(usize, 0), server.fin_fallback.len);
+    try testing.expect(mem.allEqual(u8, server.fin_fallback.buffer[0..split_at], 0));
 }
 
 // RFC 8446 §5.1 — an interleaved non-handshake encrypted record while a
