@@ -123,12 +123,11 @@ private keys, Ed25519 keys, and ML-DSA seeds from PEM and DER.
 ## Work on it
 
 ```sh
-nix develop
 just ci
 ```
 
-`nix develop` provides the toolchain and the OpenSSL backend. `just` lists the
-recipes, and `just ci` runs what CI runs.
+Direnv loads the dev shell, which provides the toolchain and the OpenSSL
+backend. `just` lists the recipes, and `just ci` runs what CI runs.
 
 ## License
 

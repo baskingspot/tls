@@ -69,11 +69,11 @@ don't suggest installing it globally and don't make scripts skip because a
 devshell dependency is absent. Generated or downloaded artifacts may be recipe
 dependencies, but tools should be assumed present in the devshell.
 
-When already inside the devshell, run commands directly. Don't wrap normal
-checks in `nix develop --command` unless there is evidence the current shell is
-missing the updated environment.
+Direnv loads the dev shell from `.envrc`, and the shell is already in it. Run
+commands directly. For another directory's dev shell, use
+`direnv exec <dir> <command>`.
 
-The tree builds on Zig 0.17, the current stable. `nix develop` is the one shell.
+The tree builds on Zig 0.17, the current stable. The dev shell is the one shell.
 `just check` runs the debug, safe, and fast suites; CI runs `ci`,
 `check`, and the distribution smoke on 0.17. `just lint` uses `ziglint`.
 

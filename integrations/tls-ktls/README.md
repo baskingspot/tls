@@ -140,8 +140,9 @@ Do not gate on `uname`; use `rekeySupport()`.
 
 ## Development
 
+Direnv loads the dev shell from `.envrc`.
+
 ```sh
-nix develop ../..
 just ci
 just flake-check 20
 ```

@@ -106,7 +106,7 @@ check-backend-boringssl:
     set -euo pipefail
     boringssl_pkg_config_path="${TLS_BORINGSSL_PKG_CONFIG_PATH:-}"
     if [ -z "$boringssl_pkg_config_path" ]; then
-        echo "TLS_BORINGSSL_PKG_CONFIG_PATH is not set; run inside 'nix develop .#boringssl'" >&2
+        echo "TLS_BORINGSSL_PKG_CONFIG_PATH is not set; run this in the boringssl dev shell" >&2
         exit 1
     fi
     boringssl_include_dir=$(PKG_CONFIG_PATH="$boringssl_pkg_config_path" pkg-config --variable=includedir libcrypto)

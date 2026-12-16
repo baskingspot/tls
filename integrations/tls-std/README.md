@@ -679,8 +679,7 @@ seam, and it is the reason the zero-copy read path had to go.
 ## Build
 
 In-tree, depends on the core package via a path dep (`../..`), the same pattern
-`conformance/` uses. Devshell: the root default (`nix develop ../..`), or
-just `cd` into this directory — direnv loads it via `.envrc`.
+`conformance/` uses. Devshell: `cd` into this directory and direnv loads it via `.envrc`.
 
 ```
 just build             # smoke executable

@@ -95,17 +95,16 @@ To start from running code, these examples are built and run in CI:
 - [`examples/iouring_pingpong.zig`](https://github.com/baskingspot/tls/blob/main/examples/iouring_pingpong.zig): Linux io_uring client/server ping-pong.
 - [`integrations/tls-ktls/examples/ktls_pingpong.zig`](https://github.com/baskingspot/tls/blob/main/integrations/tls-ktls/examples/ktls_pingpong.zig): Linux userspace handshake followed by kernel TX/RX, live KeyUpdate, and explicit close alerts.
 
-Run them from the devshell:
+Run them from the dev shell:
 
 ```sh
-nix develop
 just examples-ci
 just integrations/tls-ktls/ci
 ```
 
 These commands use the default native backend. The default shell also supplies
-OpenSSL for explicit libcrypto builds and interop peers. `nix develop .#aws-lc`
-supplies AWS-LC headers and libraries. `nix develop .#boringssl` supplies
+OpenSSL for explicit libcrypto builds and interop peers. The `aws-lc` dev shell
+supplies AWS-LC headers and libraries. The `boringssl` dev shell supplies
 BoringSSL. Pass `-Dcrypto=auto` to detect the family from the shell's headers.
 Pass `-Dcrypto=aws-lc` or `-Dcrypto=boringssl` to name either backend.
 
