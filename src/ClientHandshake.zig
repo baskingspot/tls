@@ -686,8 +686,6 @@ rx: RecordLayer.Rx,
 tx: RecordLayer.Tx,
 early_tx: ?RecordLayer.Tx,
 pending_write: PendingWrite,
-/// Public for advanced leaf-policy overrides; copied into the core per input.
-policy: certificate.Policy,
 handshake_buf: HandshakeBuffer,
 peer_certificate: HandshakeBuffer,
 peer_chain: PeerChain,
@@ -729,7 +727,6 @@ pub fn init(config: Config) ClientHandshake {
         .tx = undefined,
         .early_tx = null,
         .pending_write = .idle,
-        .policy = policy,
         .handshake_buf = if (config.reassembly) |buf| .init(buf) else .empty,
         .peer_certificate = if (config.peer_cert_buffer) |buf| .init(buf) else .empty,
         .peer_chain = .empty,
@@ -889,7 +886,6 @@ pub fn extractEstablished(self: *ClientHandshake) EstablishedClientSession {
     // handshake transcript, handshake secrets, and resumption master stay
     // wiped here so the consumed engine retains no live key material. The
     // husk also drops the caller's trust-bundle borrow.
-    self.policy.bundle = null;
     self.core.policy.bundle = null;
     self.core.suite.secureZero();
     self.rx.secureZeroMovedFrom();
@@ -904,7 +900,7 @@ pub const HelloRetryRequestError = CoreError;
 pub const FlightError = CoreError;
 
 fn sniName(self: *const ClientHandshake) ?[]const u8 {
-    const host_name = self.policy.host_name orelse return null;
+    const host_name = self.core.policy.host_name orelse return null;
     if (Certificate.Parsed.isAddressLiteral(host_name)) return null;
     return host_name;
 }
@@ -1420,7 +1416,7 @@ fn processHandshakeRecord(
             switch (dec.content_type) {
                 .handshake => {
                     if (dec.content.len == 0) return error.UnexpectedMessage;
-                    try self.processFlightInPlace(dec.content, self.policy, retired);
+                    try self.processFlightInPlace(dec.content, self.core.policy, retired);
                     return if (self.state() == .send_finished)
                         try self.clientFinishedInPlace(out, retired)
                     else
@@ -1458,11 +1454,8 @@ fn validateHrrOffer(self: *const ClientHandshake, msg: []const u8) HelloRetryReq
         msg,
         waiting.offer.legacy_session_id.constSlice(),
     );
-    if (mem.findScalar(
-        CipherSuite,
-        waiting.offer.suites.constSlice(),
-        parsed.cipher_suite,
-    ) == null) return error.UnsupportedCipherSuite;
+    if (!waiting.offer.suites.contains(parsed.cipher_suite))
+        return error.UnsupportedCipherSuite;
     const group = parsed.selected_group orelse return error.IllegalParameter;
     if (!waiting.offer.groups.contains(group)) return error.UnsupportedKeyShareGroup;
     if (waiting.offer.key_shares.contains(group)) return error.IllegalParameter;
@@ -1929,12 +1922,14 @@ test "deriveHandshakeKeys: RFC 8448 §3 server handshake key/iv/finished" {
         0x13, 0x00, 0x0b, 0x30,
     }, &rx_mirror.iv.data);
     // server finished_key (retained in the arm)
+    var finished_key = hs.core.suite.sha256.serverFinishedKey();
+    defer finished_key.secureZero();
     try testing.expectEqualSlices(u8, &.{
         0x00, 0x8d, 0x3b, 0x66, 0xf8, 0x16, 0xea, 0x55,
         0x9f, 0x96, 0xb5, 0x37, 0xe8, 0x85, 0xc3, 0x1f,
         0xc0, 0x68, 0xbf, 0x49, 0x2c, 0x65, 0x2f, 0x01,
         0xf2, 0x88, 0xa1, 0xd8, 0xcd, 0xc1, 0x9f, 0xc8,
-    }, &hs.core.suite.sha256.server_finished_key.data);
+    }, &finished_key.data);
 }
 
 // Shared by tests that hold at most one certificate-verifying client at a
@@ -2190,7 +2185,7 @@ fn serverEcdsaCertDerForTest() []const u8 {
 fn flightReadyClient() !ClientHandshake {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     errdefer hs.deinit();
-    hs.policy.insecure_no_chain_anchor = true;
+    hs.core.policy.insecure_no_chain_anchor = true;
     hs.injectClientHello(&rfc8448_client_hello);
     try hs.processServerHello(&rfc8448_server_hello);
     return hs;
@@ -2273,7 +2268,7 @@ test "processFlight: stores selected ALPN" {
         0x00, 0x05, 0x00, 0x03,
         0x02, 'h',  '2',
     };
-    try hs.processFlight(&ee, hs.policy);
+    try hs.processFlight(&ee, hs.core.policy);
     try testing.expectEqualStrings("h2", hs.selectedAlpnProtocol().?);
     try testing.expectEqual(.wait_cert_or_cr, hs.state());
 }
@@ -2292,7 +2287,7 @@ test "processFlight: rejects unoffered ALPN" {
         0x00, 0x05, 0x00, 0x03,
         0x02, 'h',  '2',
     };
-    try testing.expectError(error.UnofferedAlpnProtocol, hs.processFlight(&ee, hs.policy));
+    try testing.expectError(error.UnofferedAlpnProtocol, hs.processFlight(&ee, hs.core.policy));
 }
 
 test "processFlight: rejects unanchored Certificate by default" {
@@ -2304,7 +2299,7 @@ test "processFlight: rejects unanchored Certificate by default" {
     var flight_buf: [1024]u8 = undefined;
     try testing.expectError(
         error.MissingTrustAnchor,
-        hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.policy),
+        hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.core.policy),
     );
     try testing.expectEqual(.wait_ee, hs.state());
 
@@ -2323,7 +2318,7 @@ test "processFlight: rejects non-empty server Certificate request context" {
     var flight_buf: [1024]u8 = undefined;
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
     const ee = (try hr.next()).?;
-    try hs.processFlight(ee.raw, hs.policy);
+    try hs.processFlight(ee.raw, hs.core.policy);
     const cert = (try hr.next()).?;
 
     var bad_cert: [2048]u8 = undefined;
@@ -2335,7 +2330,7 @@ test "processFlight: rejects non-empty server Certificate request context" {
 
     try testing.expectError(
         error.UnexpectedCertificateRequestContext,
-        hs.processFlight(bad_cert[0 .. cert.raw.len + 1], hs.policy),
+        hs.processFlight(bad_cert[0 .. cert.raw.len + 1], hs.core.policy),
     );
     try testing.expectEqual(.wait_cert_or_cr, hs.state());
 
@@ -2354,13 +2349,16 @@ test "processFlight: rejects empty server Certificate list" {
     var flight_buf: [1024]u8 = undefined;
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
     const ee = (try hr.next()).?;
-    try hs.processFlight(ee.raw, hs.policy);
+    try hs.processFlight(ee.raw, hs.core.policy);
 
     const empty_cert = [_]u8{
         @backingInt(HandshakeType.certificate), 0x00, 0x00, 0x04,
         0x00,                                   0x00, 0x00, 0x00,
     };
-    try testing.expectError(error.EmptyCertificateList, hs.processFlight(&empty_cert, hs.policy));
+    try testing.expectError(
+        error.EmptyCertificateList,
+        hs.processFlight(&empty_cert, hs.core.policy),
+    );
     try testing.expectEqual(.wait_cert_or_cr, hs.state());
 
     var peer = try hs.testPeerLayerFromTx();
@@ -2382,7 +2380,7 @@ test "processFlight: rejects unsolicited EncryptedExtensions ALPN" {
         0x00,                                            0x05, 0x00, 0x03,
         0x02,                                            'h',  '2',
     };
-    try testing.expectError(error.UnsupportedExtension, hs.processFlight(&bad_ee, hs.policy));
+    try testing.expectError(error.UnsupportedExtension, hs.processFlight(&bad_ee, hs.core.policy));
     try testing.expectEqual(.wait_ee, hs.state());
 
     var peer = try hs.testPeerLayerFromTx();
@@ -2401,7 +2399,7 @@ test "processFlight: rejects unrequested server CertificateEntry status_request"
     var flight_buf: [1024]u8 = undefined;
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
     const ee = (try hr.next()).?;
-    try hs.processFlight(ee.raw, hs.policy);
+    try hs.processFlight(ee.raw, hs.core.policy);
     const cert = (try hr.next()).?;
 
     var bad_cert: [2048]u8 = undefined;
@@ -2409,7 +2407,7 @@ test "processFlight: rejects unrequested server CertificateEntry status_request"
     const ext = [_]u8{ 0x00, 0x05, 0x00, 0x00 };
     const with_ext = appendLeafCertificateExtensions(&bad_cert, cert.raw.len, &ext);
 
-    try testing.expectError(error.UnsupportedExtension, hs.processFlight(with_ext, hs.policy));
+    try testing.expectError(error.UnsupportedExtension, hs.processFlight(with_ext, hs.core.policy));
     try testing.expectEqual(.wait_cert_or_cr, hs.state());
 
     var peer = try hs.testPeerLayerFromTx();
@@ -2424,12 +2422,12 @@ test "processFlight: rejects unrequested server CertificateEntry status_request"
 test "processFlight: RFC 8448 §3 full server flight to connected" {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
-    hs.policy.insecure_no_chain_anchor = true;
+    hs.core.policy.insecure_no_chain_anchor = true;
     hs.injectClientHello(&rfc8448_client_hello);
     try hs.processServerHello(&rfc8448_server_hello);
 
     var flight_buf: [1024]u8 = undefined;
-    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.policy);
+    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.core.policy);
     try testing.expectEqual(.send_finished, hs.state());
 }
 
@@ -2446,7 +2444,7 @@ test "processFlight: rejects handshake message after server Finished" {
 
     try testing.expectError(
         error.UnexpectedMessage,
-        hs.processFlight(flight_buf[0 .. flight.len + extra.len], hs.policy),
+        hs.processFlight(flight_buf[0 .. flight.len + extra.len], hs.core.policy),
     );
 }
 
@@ -2461,7 +2459,7 @@ test "processFlight: handshake message spanning records needs buffer" {
 
     var flight_buf: [1024]u8 = undefined;
     const flight = rfc8448Fixture("server_flight.b64", &flight_buf);
-    try testing.expectError(error.UnexpectedEof, hs.processFlight(flight[0..2], hs.policy));
+    try testing.expectError(error.UnexpectedEof, hs.processFlight(flight[0..2], hs.core.policy));
 }
 
 // RFC 8446 §5.1 — handshake messages MAY be split across records. Caller-owned
@@ -2469,7 +2467,7 @@ test "processFlight: handshake message spanning records needs buffer" {
 test "processFlight: reassembles handshake message split across records" {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
-    hs.policy.insecure_no_chain_anchor = true;
+    hs.core.policy.insecure_no_chain_anchor = true;
     var reassembly: [1024]u8 = undefined;
     hs.bindStorage(.{ .reassembly = &reassembly });
     hs.injectClientHello(&rfc8448_client_hello);
@@ -2477,9 +2475,9 @@ test "processFlight: reassembles handshake message split across records" {
 
     var flight_buf: [1024]u8 = undefined;
     const flight = rfc8448Fixture("server_flight.b64", &flight_buf);
-    try hs.processFlight(flight[0..2], hs.policy);
+    try hs.processFlight(flight[0..2], hs.core.policy);
     try testing.expectEqual(@as(usize, 2), hs.handshake_buf.len);
-    try hs.processFlight(flight[2..], hs.policy);
+    try hs.processFlight(flight[2..], hs.core.policy);
     try testing.expectEqual(@as(usize, 0), hs.handshake_buf.len);
     try testing.expectEqual(.send_finished, hs.state());
 }
@@ -2497,24 +2495,24 @@ test "processFlight: buffered path rejects handshake message after server Finish
     const extra = [_]u8{ @backingInt(HandshakeType.finished), 0x00, 0x00, 0x00 };
     @memcpy(flight_buf[flight.len..][0..extra.len], &extra);
 
-    try hs.processFlight(flight_buf[0..2], hs.policy);
+    try hs.processFlight(flight_buf[0..2], hs.core.policy);
     try testing.expectError(
         error.UnexpectedMessage,
-        hs.processFlight(flight_buf[2 .. flight.len + extra.len], hs.policy),
+        hs.processFlight(flight_buf[2 .. flight.len + extra.len], hs.core.policy),
     );
 }
 
 test "processFlight: RFC 8448 §3 flight split one message per record" {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
-    hs.policy.insecure_no_chain_anchor = true;
+    hs.core.policy.insecure_no_chain_anchor = true;
     hs.injectClientHello(&rfc8448_client_hello);
     try hs.processServerHello(&rfc8448_server_hello);
 
     var flight_buf: [1024]u8 = undefined;
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
     while (try hr.next()) |msg| {
-        try hs.processFlight(msg.raw, hs.policy);
+        try hs.processFlight(msg.raw, hs.core.policy);
     }
     try testing.expectEqual(.send_finished, hs.state());
 }
@@ -2543,7 +2541,10 @@ test "processFlight: rejects Finished before EncryptedExtensions" {
     const bad_finished: [4 + 32]u8 = .{
         @backingInt(HandshakeType.finished), 0x00, 0x00, 0x20,
     } ++ @as([32]u8, @splat(0xaa));
-    try testing.expectError(error.UnexpectedMessage, hs.processFlight(&bad_finished, hs.policy));
+    try testing.expectError(
+        error.UnexpectedMessage,
+        hs.processFlight(&bad_finished, hs.core.policy),
+    );
     try testing.expectEqual(.wait_ee, hs.state());
 
     var peer = try hs.testPeerLayerFromTx();
@@ -2561,11 +2562,11 @@ test "processFlight: rejects CertificateVerify before Certificate" {
     var flight_buf: [1024]u8 = undefined;
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
     const ee = (try hr.next()).?;
-    try hs.processFlight(ee.raw, hs.policy);
+    try hs.processFlight(ee.raw, hs.core.policy);
     _ = (try hr.next()).?; // Certificate
     const cv = (try hr.next()).?;
 
-    try testing.expectError(error.UnexpectedMessage, hs.processFlight(cv.raw, hs.policy));
+    try testing.expectError(error.UnexpectedMessage, hs.processFlight(cv.raw, hs.core.policy));
     try testing.expectEqual(.wait_cert_or_cr, hs.state());
 
     var peer = try hs.testPeerLayerFromTx();
@@ -2583,13 +2584,13 @@ test "processFlight: rejects Finished before CertificateVerify" {
     var flight_buf: [1024]u8 = undefined;
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
     const ee = (try hr.next()).?;
-    try hs.processFlight(ee.raw, hs.policy);
+    try hs.processFlight(ee.raw, hs.core.policy);
     const cert = (try hr.next()).?;
-    try hs.processFlight(cert.raw, hs.policy);
+    try hs.processFlight(cert.raw, hs.core.policy);
     _ = (try hr.next()).?; // CertificateVerify
     const fin = (try hr.next()).?;
 
-    try testing.expectError(error.UnexpectedMessage, hs.processFlight(fin.raw, hs.policy));
+    try testing.expectError(error.UnexpectedMessage, hs.processFlight(fin.raw, hs.core.policy));
     try testing.expectEqual(.wait_cv, hs.state());
 
     var peer = try hs.testPeerLayerFromTx();
@@ -2607,7 +2608,7 @@ test "processFlight: rejects Finished before CertificateVerify" {
 test "processFlight: rejects server certificate excluded by signature_algorithms_cert" {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
-    hs.policy.insecure_no_chain_anchor = true;
+    hs.core.policy.insecure_no_chain_anchor = true;
 
     // Append signature_algorithms_cert=[ecdsa_secp384r1_sha384] to the RFC 8448
     // ClientHello so ecdsa_secp256r1_sha256 is excluded for certificates while
@@ -2634,7 +2635,7 @@ test "processFlight: rejects server certificate excluded by signature_algorithms
     var flight_buf: [1024]u8 = undefined;
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
     const ee = (try hr.next()).?;
-    try hs.processFlight(ee.raw, hs.policy);
+    try hs.processFlight(ee.raw, hs.core.policy);
 
     var ecdsa_cert_buf: [1024]u8 = undefined;
     const ecdsa_cert_msg = try certificate.encode(
@@ -2644,7 +2645,7 @@ test "processFlight: rejects server certificate excluded by signature_algorithms
     );
     try testing.expectError(
         error.CertificateSignatureAlgorithmRejected,
-        hs.processFlight(ecdsa_cert_msg, hs.policy),
+        hs.processFlight(ecdsa_cert_msg, hs.core.policy),
     );
     try testing.expectEqual(
         alert.Description.unsupported_certificate,
@@ -2658,11 +2659,11 @@ test "processFlight: rejects server certificate excluded by signature_algorithms
     allowed_ch[allowed_ch.len - 1] = 0x03;
     var ok_hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer ok_hs.deinit();
-    ok_hs.policy.insecure_no_chain_anchor = true;
+    ok_hs.core.policy.insecure_no_chain_anchor = true;
     ok_hs.injectClientHello(&allowed_ch);
     try ok_hs.processServerHello(&rfc8448_server_hello);
-    try ok_hs.processFlight(ee.raw, ok_hs.policy);
-    try ok_hs.processFlight(ecdsa_cert_msg, ok_hs.policy);
+    try ok_hs.processFlight(ee.raw, ok_hs.core.policy);
+    try ok_hs.processFlight(ecdsa_cert_msg, ok_hs.core.policy);
 }
 
 // RFC 8446 §4.2.3, §4.4.2.2 — when ClientHello omits signature_algorithms_cert,
@@ -2670,7 +2671,7 @@ test "processFlight: rejects server certificate excluded by signature_algorithms
 test "processFlight: omitted signature_algorithms_cert falls back to signature_algorithms" {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
-    hs.policy.insecure_no_chain_anchor = true;
+    hs.core.policy.insecure_no_chain_anchor = true;
 
     // RFC 8448 ClientHello omits signature_algorithms_cert. Overwrite its
     // signature_algorithms entries with ecdsa_secp384r1_sha384 only, excluding
@@ -2695,7 +2696,7 @@ test "processFlight: omitted signature_algorithms_cert falls back to signature_a
     var flight_buf: [1024]u8 = undefined;
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
     const ee = (try hr.next()).?;
-    try hs.processFlight(ee.raw, hs.policy);
+    try hs.processFlight(ee.raw, hs.core.policy);
 
     var ecdsa_cert_buf: [1024]u8 = undefined;
     const ecdsa_cert_msg = try certificate.encode(
@@ -2705,7 +2706,7 @@ test "processFlight: omitted signature_algorithms_cert falls back to signature_a
     );
     try testing.expectError(
         error.CertificateSignatureAlgorithmRejected,
-        hs.processFlight(ecdsa_cert_msg, hs.policy),
+        hs.processFlight(ecdsa_cert_msg, hs.core.policy),
     );
 }
 
@@ -2715,17 +2716,20 @@ test "processFlight: rejects unoffered CertificateVerify scheme" {
     var hs = try flightReadyClient();
     defer hs.deinit();
     hs.core.offered_client_signature_schemes.clear();
-    try hs.core.offered_client_signature_schemes.append(.ecdsa_secp256r1_sha256);
+    hs.core.offered_client_signature_schemes.insert(.ecdsa_secp256r1_sha256);
 
     var flight_buf: [1024]u8 = undefined;
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
     const ee = (try hr.next()).?;
-    try hs.processFlight(ee.raw, hs.policy);
+    try hs.processFlight(ee.raw, hs.core.policy);
     const cert = (try hr.next()).?;
-    try hs.processFlight(cert.raw, hs.policy);
+    try hs.processFlight(cert.raw, hs.core.policy);
     const cv = (try hr.next()).?;
 
-    try testing.expectError(error.UnsupportedSignatureScheme, hs.processFlight(cv.raw, hs.policy));
+    try testing.expectError(
+        error.UnsupportedSignatureScheme,
+        hs.processFlight(cv.raw, hs.core.policy),
+    );
     try testing.expectEqual(.wait_cv, hs.state());
 
     var peer = try hs.testPeerLayerFromTx();
@@ -2744,9 +2748,9 @@ test "processFlight: rejects wrong CertificateVerify signature" {
     var flight_buf: [1024]u8 = undefined;
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
     const ee = (try hr.next()).?;
-    try hs.processFlight(ee.raw, hs.policy);
+    try hs.processFlight(ee.raw, hs.core.policy);
     const cert = (try hr.next()).?;
-    try hs.processFlight(cert.raw, hs.policy);
+    try hs.processFlight(cert.raw, hs.core.policy);
     const cv = (try hr.next()).?;
 
     var bad_cv: [512]u8 = undefined;
@@ -2754,7 +2758,7 @@ test "processFlight: rejects wrong CertificateVerify signature" {
     bad_cv[cv.raw.len - 1] ^= 0xff;
     try testing.expectError(
         error.SignatureVerificationFailed,
-        hs.processFlight(bad_cv[0..cv.raw.len], hs.policy),
+        hs.processFlight(bad_cv[0..cv.raw.len], hs.core.policy),
     );
     try testing.expectEqual(.wait_cv, hs.state());
 
@@ -2773,11 +2777,11 @@ test "processFlight: rejects wrong server Finished verify_data" {
     var flight_buf: [1024]u8 = undefined;
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
     const ee = (try hr.next()).?;
-    try hs.processFlight(ee.raw, hs.policy);
+    try hs.processFlight(ee.raw, hs.core.policy);
     const cert = (try hr.next()).?;
-    try hs.processFlight(cert.raw, hs.policy);
+    try hs.processFlight(cert.raw, hs.core.policy);
     const cv = (try hr.next()).?;
-    try hs.processFlight(cv.raw, hs.policy);
+    try hs.processFlight(cv.raw, hs.core.policy);
     const fin = (try hr.next()).?;
 
     var bad_fin: [64]u8 = undefined;
@@ -2785,7 +2789,7 @@ test "processFlight: rejects wrong server Finished verify_data" {
     bad_fin[4] ^= 0xff;
     try testing.expectError(
         error.InvalidVerifyData,
-        hs.processFlight(bad_fin[0..fin.raw.len], hs.policy),
+        hs.processFlight(bad_fin[0..fin.raw.len], hs.core.policy),
     );
     try testing.expectEqual(.wait_finished, hs.state());
 
@@ -3057,11 +3061,11 @@ const rfc8448_client_finished = [_]u8{
 test "clientFinishedMessage: 0-RTT is unsupported, not unexpected_message" {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
-    hs.policy.insecure_no_chain_anchor = true;
+    hs.core.policy.insecure_no_chain_anchor = true;
     hs.injectClientHello(&rfc8448_client_hello);
     try hs.processServerHello(&rfc8448_server_hello);
     var flight_buf: [1024]u8 = undefined;
-    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.policy);
+    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.core.policy);
 
     // Simulate a server that accepted 0-RTT for an otherwise complete flight.
     hs.core.phase.server_finished_verified.early_data = .accepted;
@@ -3083,11 +3087,11 @@ test "clientFinishedMessage: bare flight equals what the record path encrypts" {
     var by_message: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer by_message.deinit();
     inline for (.{ &by_record, &by_message }) |hs| {
-        hs.policy.insecure_no_chain_anchor = true;
+        hs.core.policy.insecure_no_chain_anchor = true;
         hs.injectClientHello(&rfc8448_client_hello);
         try hs.processServerHello(&rfc8448_server_hello);
         var flight_buf: [1024]u8 = undefined;
-        try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.policy);
+        try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.core.policy);
     }
 
     // Mirror of the handshake-traffic encryptor at seq 0, captured before the
@@ -3121,11 +3125,11 @@ test "clientFinishedMessage: bare flight equals what the record path encrypts" {
 test "clientFinished: RFC 8448 §3 emits Finished and upgrades to app keys" {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
-    hs.policy.insecure_no_chain_anchor = true;
+    hs.core.policy.insecure_no_chain_anchor = true;
     hs.injectClientHello(&rfc8448_client_hello);
     try hs.processServerHello(&rfc8448_server_hello);
     var flight_buf: [1024]u8 = undefined;
-    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.policy);
+    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.core.policy);
 
     // Mirror of the encryptor: client handshake-traffic key at seq 0.
     var peer = try hs.testPeerLayerFromTx();
@@ -3162,13 +3166,13 @@ test "processFlight: accepts CertificateRequest before server Certificate" {
     var flight_buf: [1024]u8 = undefined;
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
     const ee = (try hr.next()).?;
-    try hs.processFlight(ee.raw, hs.policy);
+    try hs.processFlight(ee.raw, hs.core.policy);
     try testing.expectEqual(.wait_cert_or_cr, hs.state());
 
     const schemes = [_]SignatureScheme{.ecdsa_secp256r1_sha256};
     var cr_buf: [64]u8 = undefined;
     const cr = try certificate_request.encode(&cr_buf, &schemes);
-    try hs.processFlight(cr, hs.policy);
+    try hs.processFlight(cr, hs.core.policy);
 
     try testing.expectEqual(.wait_cert, hs.state());
     try testing.expect(hs.core.phase.wait_certificate.certificate_request != null);
@@ -3184,7 +3188,7 @@ test "processFlight: rejects non-empty handshake CertificateRequest context" {
     var flight_buf: [1024]u8 = undefined;
     var hr: HandshakeReader = .init(rfc8448Fixture("server_flight.b64", &flight_buf));
     const ee = (try hr.next()).?;
-    try hs.processFlight(ee.raw, hs.policy);
+    try hs.processFlight(ee.raw, hs.core.policy);
 
     const cr = [_]u8{
         0x0d, 0x00, 0x00, 0x0c,
@@ -3194,7 +3198,7 @@ test "processFlight: rejects non-empty handshake CertificateRequest context" {
     };
     try testing.expectError(
         error.UnexpectedCertificateRequestContext,
-        hs.processFlight(&cr, hs.policy),
+        hs.processFlight(&cr, hs.core.policy),
     );
     try testing.expectEqual(.wait_cert_or_cr, hs.state());
 }
@@ -3205,11 +3209,11 @@ test "processFlight: rejects non-empty handshake CertificateRequest context" {
 test "clientFinished: sends empty Certificate before Finished for CertificateRequest" {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
-    hs.policy.insecure_no_chain_anchor = true;
+    hs.core.policy.insecure_no_chain_anchor = true;
     hs.injectClientHello(&rfc8448_client_hello);
     try hs.processServerHello(&rfc8448_server_hello);
     var flight_buf: [1024]u8 = undefined;
-    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.policy);
+    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.core.policy);
     hs.core.phase.server_finished_verified.certificate_request = .{ .offered_schemes = .empty };
 
     var peer = try hs.testPeerLayerFromTx();
@@ -3246,11 +3250,11 @@ test "clientFinished: sends empty Certificate before Finished for CertificateReq
 test "clientFinished: empty CertificateRequest with no credentials still finishes" {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
-    hs.policy.insecure_no_chain_anchor = true;
+    hs.core.policy.insecure_no_chain_anchor = true;
     hs.injectClientHello(&rfc8448_client_hello);
     try hs.processServerHello(&rfc8448_server_hello);
     var flight_buf: [1024]u8 = undefined;
-    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.policy);
+    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.core.policy);
 
     // No credentials, but simulate a CertificateRequest: clientFinished must
     // still emit the empty-Certificate + Finished path without hanging.
@@ -3283,11 +3287,11 @@ test "client auth: Config stores client credentials" {
 test "ratchetClientKey: RFC 8446 §7.2 next application write key" {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
-    hs.policy.insecure_no_chain_anchor = true;
+    hs.core.policy.insecure_no_chain_anchor = true;
     hs.injectClientHello(&rfc8448_client_hello);
     try hs.processServerHello(&rfc8448_server_hello);
     var flight_buf: [1024]u8 = undefined;
-    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.policy);
+    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.core.policy);
     var out: [128]u8 = undefined;
     _ = try hs.clientFinished(&out);
 
@@ -3304,9 +3308,8 @@ fn expectHandshakeSecretsZero(suite: *const Suite) !void {
     switch (suite.*) {
         .buffering => unreachable,
         inline .sha256, .sha384 => |*s| {
-            try testing.expect(mem.allEqual(u8, mem.asBytes(&s.handshake_secret), 0));
-            try testing.expect(mem.allEqual(u8, mem.asBytes(&s.client_finished_key), 0));
-            try testing.expect(mem.allEqual(u8, mem.asBytes(&s.server_finished_key), 0));
+            try testing.expect(mem.allEqual(u8, &s.clientHandshakeSecret().data, 0));
+            try testing.expect(mem.allEqual(u8, &s.serverHandshakeSecret().data, 0));
         },
     }
 }
@@ -3315,11 +3318,11 @@ fn expectHandshakeSecretsZero(suite: *const Suite) !void {
 fn connectedTestClient() !ClientHandshake {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     errdefer hs.deinit();
-    hs.policy.insecure_no_chain_anchor = true;
+    hs.core.policy.insecure_no_chain_anchor = true;
     hs.injectClientHello(&rfc8448_client_hello);
     try hs.processServerHello(&rfc8448_server_hello);
     var flight_buf: [1024]u8 = undefined;
-    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.policy);
+    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.core.policy);
     var out: [128]u8 = undefined;
     _ = try hs.clientFinished(&out);
     try expectHandshakeSecretsZero(&hs.core.suite);
@@ -3585,7 +3588,7 @@ test "handleRecord: server KeyUpdate(update_requested) ratchets rx and responds"
     // Server's sending layer (mirrors our rx at seq 0) and our pre-ratchet
     // send-key mirror to decrypt the response. Capture the server's secret_0
     // before receive() ratchets our rx, so we can advance it independently.
-    const server_secret_0 = hs.core.suite.sha256.server_app_secret;
+    const server_secret_0 = hs.core.suite.sha256.serverAppSecret().*;
     const rx_ktls_0 = hs.rxKtlsInfo();
     const tx_ktls_0 = hs.txKtlsInfo();
     var server_tx = try hs.testPeerLayerFromRx();
@@ -3879,16 +3882,16 @@ test "clientFinished: RFC 8448 §4 resumption_master_secret over the live transc
     defer hs.deinit();
     switch (hs.core.suite) {
         .sha256 => |*s| {
-            try testing.expect(s.resumption_master_valid);
+            try testing.expect(s.resumptionMasterValid());
             try testing.expectEqualSlices(u8, &.{
                 0x7d, 0xf2, 0x35, 0xf2, 0x03, 0x1d, 0x2a, 0x05,
                 0x12, 0x87, 0xd0, 0x2b, 0x02, 0x41, 0xb0, 0xbf,
                 0xda, 0xf8, 0x6c, 0xc8, 0x56, 0x23, 0x1f, 0x2d,
                 0x5a, 0xba, 0x46, 0xc4, 0x34, 0xec, 0x19, 0x6c,
-            }, &s.resumption_master.data);
+            }, &s.resumptionMasterPrk().data);
             // RFC 8448 §4 ticket nonce is 00 00 -> the PSK used by the resumed
             // handshake.
-            const psk = hkdf.HkdfSha256.resumptionPsk(s.resumption_master, &.{ 0x00, 0x00 });
+            const psk = hkdf.HkdfSha256.resumptionPsk(s.resumptionMasterPrk().*, &.{ 0x00, 0x00 });
             try testing.expectEqualSlices(u8, &.{
                 0x4e, 0xcd, 0x0e, 0xb6, 0xec, 0x3b, 0x4d, 0x87,
                 0xf5, 0xd6, 0x02, 0x8f, 0x92, 0x2c, 0xa4, 0xc5,
@@ -3996,7 +3999,7 @@ test "EncryptedExtensions: rejects early_data when server declined PSK" {
 
     try testing.expectError(
         error.UnexpectedMessage,
-        hs.processFlight(&accepted_early_data_ee, hs.policy),
+        hs.processFlight(&accepted_early_data_ee, hs.core.policy),
     );
     try testing.expect(!hs.core.earlyDataAccepted());
 }
@@ -4018,7 +4021,7 @@ test "EncryptedExtensions: rejects early_data without early traffic keys" {
 
     try testing.expectError(
         error.UnexpectedMessage,
-        hs.processFlight(&accepted_early_data_ee, hs.policy),
+        hs.processFlight(&accepted_early_data_ee, hs.core.policy),
     );
     try testing.expect(!hs.core.earlyDataAccepted());
 }
@@ -4039,7 +4042,7 @@ test "EncryptedExtensions: rejects early_data after HelloRetryRequest" {
 
     try testing.expectError(
         error.UnexpectedMessage,
-        hs.processFlight(&accepted_early_data_ee, hs.policy),
+        hs.processFlight(&accepted_early_data_ee, hs.core.policy),
     );
     try testing.expect(!hs.core.earlyDataAccepted());
 }
@@ -4119,7 +4122,7 @@ test "handleRecord: PSK-offering client rejects bare Finished unless server sele
         .now_sec = 0,
         .random = .zero,
     });
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     defer client.deinit();
 
     var client_out: [4096]u8 = undefined;
@@ -4174,7 +4177,7 @@ test "handleRecord: PSK-offering client rejects bare Finished unless server sele
         .now_sec = 0,
         .random = .zero,
     });
-    client2.policy.insecure_no_chain_anchor = true;
+    client2.core.policy.insecure_no_chain_anchor = true;
     defer client2.deinit();
 
     var client2_out: [4096]u8 = undefined;
@@ -4321,7 +4324,7 @@ test "handleRecord: KeyUpdate flood is rejected" {
     // server advances its send key after each, in lockstep with our rx ratchet;
     // track the server's secret independently of hs.
     const H = hkdf.HkdfSha256;
-    var server_secret = hs.core.suite.sha256.server_app_secret;
+    var server_secret = hs.core.suite.sha256.serverAppSecret().*;
     var i: usize = 0;
     const result = while (i < max_post_handshake_key_updates + 1) : (i += 1) {
         var server_tx = try H.makeRecordLayer(.aes_128_gcm_sha256, server_secret);
@@ -4368,7 +4371,7 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
     var out: [64]u8 = undefined;
 
     const H = hkdf.HkdfSha256;
-    var server_secret = hs.core.suite.sha256.server_app_secret;
+    var server_secret = hs.core.suite.sha256.serverAppSecret().*;
     var peer_tx = try H.makeRecordLayer(.aes_128_gcm_sha256, server_secret);
 
     var i: usize = 0;
@@ -4408,7 +4411,7 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
 test "handleRecord: drives RFC 8448 §3 handshake to connected" {
     var hs: ClientHandshake = .init(try testConfig(rfc8448_client_keypair));
     defer hs.deinit();
-    hs.policy.insecure_no_chain_anchor = true;
+    hs.core.policy.insecure_no_chain_anchor = true;
     hs.injectClientHello(&rfc8448_client_hello);
 
     var out: [256]u8 = undefined;
@@ -4468,7 +4471,7 @@ test "0.5-RTT: coalesced server data precedes client Finished delivery" {
             .record => (try hs.handleRecord(transport[0..flight.len], &client_output)).write,
             .flight => blk: {
                 const decrypted = try hs.rx.decrypt(transport[0..flight.len]);
-                try hs.processFlight(decrypted.content, hs.policy);
+                try hs.processFlight(decrypted.content, hs.core.policy);
                 try testing.expectEqual(.send_finished, hs.state());
                 break :blk try hs.clientFinished(&client_output);
             },
@@ -4588,7 +4591,7 @@ fn fuzzProcessFlight(_: void, input: []const u8) anyerror!void {
     defer hs.deinit();
     hs.injectClientHello(&rfc8448_client_hello);
     hs.processServerHello(&rfc8448_server_hello) catch return;
-    _ = hs.processFlight(input, hs.policy) catch return;
+    _ = hs.processFlight(input, hs.core.policy) catch return;
 }
 
 test "fuzz: processFlight handles arbitrary decrypted bytes" {
@@ -4642,7 +4645,7 @@ fn setupZeroRttClientForFuzz(
         .random = hs.random,
         .public_key = hs.core.keypairs.?.x25519.public_key,
         .public_key_p256 = p256_share,
-        .server_name = hs.policy.host_name,
+        .server_name = hs.core.policy.host_name,
         .alpn_protocols = hs.core.alpn,
     }, .{
         .mode = .psk_dhe_ke,
@@ -4858,7 +4861,7 @@ fn encodeClientHelloMissingP256ShareForTest(out: []u8, hs: *const ClientHandshak
         .random = hs.random,
         .public_key = hs.core.keypairs.?.x25519.public_key,
         .public_key_p256 = hs.core.keypairs.?.p256.public_key,
-        .server_name = hs.policy.host_name,
+        .server_name = hs.core.policy.host_name,
         .alpn_protocols = hs.core.alpn,
     });
     return removeP256KeyShareForTest(out, full.len);
@@ -5466,7 +5469,7 @@ test "EncryptedExtensions: rejects accepted 0-RTT under a different same-hash su
 
     try testing.expectError(
         error.IllegalParameter,
-        hs.processFlight(&accepted_early_data_ee, hs.policy),
+        hs.processFlight(&accepted_early_data_ee, hs.core.policy),
     );
     try testing.expect(!hs.core.earlyDataAccepted());
 }
@@ -5503,7 +5506,7 @@ test "EncryptedExtensions: rejects accepted 0-RTT under a mismatched ALPN" {
     };
     try testing.expectError(
         error.IllegalParameter,
-        hs.processFlight(&ee_alpn_mismatch, hs.policy),
+        hs.processFlight(&ee_alpn_mismatch, hs.core.policy),
     );
     try testing.expect(!hs.core.earlyDataAccepted());
 }
@@ -5534,7 +5537,7 @@ test "EncryptedExtensions: accepts 0-RTT when suite and ALPN match the ticket" {
         0x02, 'h',  '2',  0x00, 0x2a, 0x00,
         0x00,
     };
-    try hs.processFlight(&ee_alpn_match, hs.policy);
+    try hs.processFlight(&ee_alpn_match, hs.core.policy);
     try testing.expect(hs.core.earlyDataAccepted());
     try testing.expectEqualStrings("h2", hs.selectedAlpnProtocol().?);
 }
@@ -5617,14 +5620,14 @@ fn expectSameSessionTicket(expected: SessionTicket, actual: SessionTicket) !void
 
 // #271 — the client established session must stay compact: a client slot keeps
 // one ClientHandshake per worker and one EstablishedClientSession per live
-// connection. 224 B on OpenSSL (vs 4,720 B ClientHandshake before #269, 2,104 B
-// after the inline leaf key and KEM keys left the fixed struct), 1,376 / 3,832
-// on AWS-LC, 1,360 / 3,800 on BoringSSL, and 1,152 / 3,696 on native.
+// connection. 224 B on OpenSSL (vs 4,720 B ClientHandshake before #269, 1,768 B
+// after #274), 1,376 / 3,496 on AWS-LC, 1,360 / 3,464 on BoringSSL, and
+// 1,152 / 3,360 on native.
 test "EstablishedClientSession: struct stays compact against the handshake engine" {
     const ratio = switch (backend.active) {
-        .openssl, .@"openssl-approved" => 8,
+        .openssl, .@"openssl-approved" => 7,
         .@"aws-lc", .@"aws-lc-approved", .boringssl => 2,
-        .native => 3,
+        .native => 2,
     };
     try testing.expect(@sizeOf(EstablishedClientSession) * ratio < @sizeOf(ClientHandshake));
     // The #271 OpenSSL target is <= 240 bytes; other lanes track the inline

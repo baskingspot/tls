@@ -1953,7 +1953,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     var bundle_gpa: ?mem.Allocator = null;
                     defer if (bundle_gpa) |gpa| bundle.deinit(gpa);
                     // TLS 1.3 only needs trust anchors during the handshake.
-                    defer scratch.hs.policy.bundle = null;
+                    defer scratch.hs.core.policy.bundle = null;
 
                     switch (options.verify) {
                         .system_bundle => |gpa| {
@@ -1965,10 +1965,10 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                                 };
                             };
                             bundle_gpa = gpa;
-                            scratch.hs.policy.bundle = &bundle;
+                            scratch.hs.core.policy.bundle = &bundle;
                         },
-                        .bundle => |b| scratch.hs.policy.bundle = b,
-                        .insecure => scratch.hs.policy.insecure_no_chain_anchor = true,
+                        .bundle => |b| scratch.hs.core.policy.bundle = b,
+                        .insecure => scratch.hs.core.policy.insecure_no_chain_anchor = true,
                     }
 
                     try s.driveClientHandshake();
@@ -2275,7 +2275,10 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // OpenSSL (AWS-LC 4,144, BoringSSL 4,112, native 3,872); ClientHandshake
     // 4,720 -> 2,104 OpenSSL (AWS-LC 3,832, BoringSSL 3,800, native 3,696).
     // The worker scratch gains the 2,592-byte leaf key storage, so Server.Scratch
-    // grows 248 B while the connection-side engine shrinks 2,344 B.
+    // grows 248 B while the connection-side engine shrinks 2,344 B. #274
+    // shrinks both handshake engines another 336 B: ServerHandshake 2,080
+    // OpenSSL (AWS-LC 3,808, BoringSSL 3,776, native 3,536), ClientHandshake
+    // 1,768 OpenSSL (AWS-LC 3,496, BoringSSL 3,464, native 3,360).
     try testing.expect(@sizeOf(Client) <= 84_440);
     try testing.expect(@sizeOf(Server) <= 84_408);
 
@@ -2294,12 +2297,13 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 124_000);
     // One scratch per worker, and it is the engine plus the handshake
     // reassembly buffer and the 2,592-byte leaf key storage. #269 measures
-    // 39,512 on aarch64 AWS-LC; 39_600 leaves headroom for x86_64.
+    // 39,512 on aarch64 AWS-LC; #274 shrinks the engine by 336 B, so the
+    // scratch drops with it and 39_600 keeps headroom for x86_64.
     const server_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .openssl, .@"openssl-approved" => 2416,
-        .@"aws-lc", .@"aws-lc-approved" => 4144,
-        .boringssl => 4112,
-        .native => 3872,
+        .openssl, .@"openssl-approved" => 2080,
+        .@"aws-lc", .@"aws-lc-approved" => 3808,
+        .boringssl => 3776,
+        .native => 3536,
     };
     try testing.expect(@sizeOf(tls.ServerHandshake) <= server_handshake_ceiling);
     try testing.expect(@sizeOf(Server.Scratch) >= @sizeOf(tls.ServerHandshake));
@@ -2312,10 +2316,10 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // #271 — the client connection carries the compact session, not the
     // handshake engine or its reassembly buffer; both live in `Client.Scratch`.
     const client_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .openssl, .@"openssl-approved" => 2104,
-        .@"aws-lc", .@"aws-lc-approved" => 3832,
-        .boringssl => 3800,
-        .native => 3696,
+        .openssl, .@"openssl-approved" => 1768,
+        .@"aws-lc", .@"aws-lc-approved" => 3496,
+        .boringssl => 3464,
+        .native => 3360,
     };
     try testing.expect(@sizeOf(tls.ClientHandshake) <= client_handshake_ceiling);
     try testing.expect(@sizeOf(ClientEngine(false)) < @sizeOf(tls.ClientHandshake));

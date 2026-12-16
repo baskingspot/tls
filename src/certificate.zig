@@ -26,6 +26,7 @@ const extension_type = @import("extension_type.zig");
 const ExtensionType = extension_type.ExtensionType;
 const fuzz_compat = @import("fuzz_compat.zig");
 const handshake = @import("handshake.zig");
+const sig_mod = @import("signature.zig");
 const signature_scheme = @import("signature_scheme.zig");
 const OfferedCertificateSchemes = signature_scheme.OfferedCertificateSchemes;
 const wire = @import("wire.zig");
@@ -756,12 +757,11 @@ pub fn verifyCertificateVerify(
     msg: []const u8,
     pub_key: []const u8,
     transcript_hash: []const u8,
-    offered_schemes: ?[]const SignatureScheme,
+    offered_schemes: ?sig_mod.OfferedSchemes,
 ) VerifyError!void {
-    if (offered_schemes) |schemes| {
+    if (offered_schemes) |offered| {
         const scheme = try certificateVerifyScheme(msg);
-        if (mem.findScalar(SignatureScheme, schemes, scheme) == null)
-            return error.UnsupportedSignatureScheme;
+        if (!offered.contains(scheme)) return error.UnsupportedSignatureScheme;
     }
     // Each arm passes a comptime context so verifySignature sizes its
     // signed-content buffer exactly, with no runtime-selected length.
@@ -2790,6 +2790,12 @@ fn buildEd25519CvMsg(
     ) catch unreachable;
 }
 
+fn testOfferedSchemes(schemes: []const SignatureScheme) sig_mod.OfferedSchemes {
+    var offered: sig_mod.OfferedSchemes = .empty;
+    offered.captureSchemes(schemes);
+    return offered;
+}
+
 // RFC 8446 §4.4.3 and RFC 8032 §5.1.7 — both role contexts accept their own
 // valid Ed25519 CertificateVerify signatures.
 // draft-ietf-tls-mldsa-06 §3.2 — CertificateVerify is pure ML-DSA over the
@@ -2810,7 +2816,7 @@ test "verifyCertificateVerify: ML-DSA-65 accepts a provider signature" {
         msg,
         pub_key,
         fixtureMldsaCvHash(),
-        &.{.mldsa65},
+        testOfferedSchemes(&.{.mldsa65}),
     );
 
     // A digest that was never signed is a verification failure.
@@ -2818,7 +2824,13 @@ test "verifyCertificateVerify: ML-DSA-65 accepts a provider signature" {
     other_hash[0] ^= 1;
     try testing.expectError(
         error.SignatureVerificationFailed,
-        verifyCertificateVerify(.server, msg, pub_key, &other_hash, &.{.mldsa65}),
+        verifyCertificateVerify(
+            .server,
+            msg,
+            pub_key,
+            &other_hash,
+            testOfferedSchemes(&.{.mldsa65}),
+        ),
     );
 
     // The peer must have offered the scheme in signature_algorithms.
@@ -2829,7 +2841,7 @@ test "verifyCertificateVerify: ML-DSA-65 accepts a provider signature" {
             msg,
             pub_key,
             fixtureMldsaCvHash(),
-            &.{.ecdsa_secp256r1_sha256},
+            testOfferedSchemes(&.{.ecdsa_secp256r1_sha256}),
         ),
     );
 }
@@ -2971,7 +2983,6 @@ test "verifyCertificateVerify: rejects scheme absent from offered list" {
         .insecure_no_chain_anchor = true,
     }));
     var cv_buf: [512]u8 = undefined;
-    const offered = [_]SignatureScheme{.rsa_pss_rsae_sha256};
     try testing.expectError(
         error.UnsupportedSignatureScheme,
         verifyCertificateVerify(
@@ -2979,7 +2990,7 @@ test "verifyCertificateVerify: rejects scheme absent from offered list" {
             buildCvMsg(&cv_buf, fixtureCvSig()),
             pub_key,
             &test_transcript_hash,
-            &offered,
+            testOfferedSchemes(&.{.rsa_pss_rsae_sha256}),
         ),
     );
 }
@@ -2994,7 +3005,6 @@ test "verifyCertificateVerify: client CV rejects scheme absent from offered list
         .insecure_no_chain_anchor = true,
     }));
     var cv_buf: [512]u8 = undefined;
-    const offered = [_]SignatureScheme{.rsa_pss_rsae_sha256};
     try testing.expectError(
         error.UnsupportedSignatureScheme,
         verifyCertificateVerify(
@@ -3002,7 +3012,7 @@ test "verifyCertificateVerify: client CV rejects scheme absent from offered list
             buildCvMsg(&cv_buf, fixtureCvSig()),
             pub_key,
             &test_transcript_hash,
-            &offered,
+            testOfferedSchemes(&.{.rsa_pss_rsae_sha256}),
         ),
     );
 }

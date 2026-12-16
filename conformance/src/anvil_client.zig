@@ -286,7 +286,7 @@ fn logValidityProbe(
             "record_len={d} plaintext_len={d} handshake_buf_len={d}\n",
         .{
             @errorName(err),
-            hs.policy.now_sec,
+            hs.core.policy.now_sec,
             Io.Timestamp.now(io, .real).toSeconds(),
             @min(record.len, max_diag_record_len),
             plain.len,

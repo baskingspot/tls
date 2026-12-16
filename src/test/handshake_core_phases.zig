@@ -419,7 +419,6 @@ fn serverPair(
     // may escape with the returned long-lived pair.
     server.psk_lookup = null;
     server.peer_share_storage = &.{};
-    server.peer_share_count = 0;
     try client.provide(.plaintext, sh);
     while (server.next()) |_| {}
     while (client.next()) |_| {}

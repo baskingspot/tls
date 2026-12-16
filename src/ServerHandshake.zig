@@ -786,7 +786,6 @@ fn processClientHelloMessage(
     var shares: [handshake_core.peer_share_storage_len]u8 = undefined;
     staged.core.queue = .init(&slots);
     staged.core.peer_share_storage = &shares;
-    staged.core.peer_share_count = 0;
     errdefer if (staged.early_rx) |*early| {
         if (self.early_rx == null) early.deinit();
     };
@@ -800,7 +799,6 @@ fn processClientHelloMessage(
     else
         try staged.encodeHelloRetryRequest(parsed, out);
     staged.core.peer_share_storage = &.{};
-    staged.core.peer_share_count = 0;
     staged.discardCoreOutputs();
     self.* = staged;
     return record;

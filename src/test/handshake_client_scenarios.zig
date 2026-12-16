@@ -505,7 +505,7 @@ test "start: uses Config host_name for SNI and policy" {
     defer hs.deinit();
     var out: [2048]u8 = undefined;
     const record = try hs.start(&out);
-    try testing.expectEqualStrings("example.com", hs.policy.host_name.?);
+    try testing.expectEqualStrings("example.com", hs.core.policy.host_name.?);
     try testing.expect(hasServerNameExtension(record));
 }
 
@@ -532,7 +532,7 @@ test "start: an address-literal host sends no SNI" {
         const record = try hs.start(&out);
         try testing.expect(!hasServerNameExtension(record));
         // Dropping SNI must not drop the check.
-        try testing.expectEqualStrings(literal, hs.policy.host_name.?);
+        try testing.expectEqualStrings(literal, hs.core.policy.host_name.?);
     }
 }
 
@@ -1527,6 +1527,13 @@ test "extractEstablished: ticket matches the handshake engine with SNI and ALPN"
 //   AWS-LC     Client 1,712 / Phase 216 / ClientHandshake 3,832
 //   BoringSSL  Client 1,704 / Phase 216 / ClientHandshake 3,800
 //   native     Client 1,904 / Phase 360 / ClientHandshake 3,696
+// #274 replaced the offered-signature array and suite buffer with bitsets,
+// folded SNI into the ClientHello offer, and removed the duplicate
+// ClientHandshake policy copy:
+//   OpenSSL    Client 1,432 / Phase 224 / ClientHandshake 1,768
+//   AWS-LC     Client 1,432 / Phase 224 / ClientHandshake 3,496
+//   BoringSSL  Client 1,424 / Phase 224 / ClientHandshake 3,464
+//   native     Client 1,616 / Phase 360 / ClientHandshake 3,360
 test "client core and record engine stay within their measured sizes" {
     const Ceiling = struct {
         core_client: usize,
@@ -1535,24 +1542,24 @@ test "client core and record engine stay within their measured sizes" {
     };
     const ceiling: Ceiling = switch (capabilities.active_backend) {
         .openssl, .@"openssl-approved" => .{
-            .core_client = 1712,
-            .client_phase = 216,
-            .client_handshake = 2104,
+            .core_client = 1432,
+            .client_phase = 224,
+            .client_handshake = 1768,
         },
         .@"aws-lc", .@"aws-lc-approved" => .{
-            .core_client = 1712,
-            .client_phase = 216,
-            .client_handshake = 3832,
+            .core_client = 1432,
+            .client_phase = 224,
+            .client_handshake = 3496,
         },
         .boringssl => .{
-            .core_client = 1704,
-            .client_phase = 216,
-            .client_handshake = 3800,
+            .core_client = 1424,
+            .client_phase = 224,
+            .client_handshake = 3464,
         },
         .native => .{
-            .core_client = 1904,
+            .core_client = 1616,
             .client_phase = 360,
-            .client_handshake = 3696,
+            .client_handshake = 3360,
         },
     };
     try testing.expect(@sizeOf(tls.handshake_core.Client) <= ceiling.core_client);

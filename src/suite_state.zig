@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const crypto = std.crypto;
+const assert = std.debug.assert;
 const mem = std.mem;
 
 const sha2 = @import("crypto").sha2;
@@ -26,42 +27,59 @@ pub fn HashArm(comptime Hkdf_: type, comptime Hash: type) type {
         const Self = @This();
         pub const Hkdf = Hkdf_;
 
-        transcript: Hash,
-        aead: CipherSuite,
-        handshake_secret: Hkdf.Prk = undefined,
-        client_finished_key: Hkdf.FinishedKey = undefined,
-        server_finished_key: Hkdf.FinishedKey = undefined,
-        /// RFC 8446 §7.1 handshake traffic secrets, retained for a caller that
-        /// derives its own protection (QUIC, or the record adapter outside the
-        /// core). The record path builds its layers from these and never reads
-        /// them again; the step core hands them out.
-        client_hs_secret: Hkdf.TrafficSecret = undefined,
-        server_hs_secret: Hkdf.TrafficSecret = undefined,
-        client_app_secret: Hkdf.TrafficSecret = undefined,
-        server_app_secret: Hkdf.TrafficSecret = undefined,
-        /// RFC 8446 §7.5 — resumption_master_secret, derived from the master
-        /// secret and the transcript through the client Finished. Retained
-        /// post-handshake so either role can derive per-ticket PSKs from
-        /// NewSessionTicket nonces. NOT in the forgetHandshakeSecrets range.
-        resumption_master: Hkdf.Prk = undefined,
-        resumption_master_valid: bool,
+        /// Handshake-epoch secrets, live from ServerHello until the
+        /// application secrets are derived. Finished keys belong to this
+        /// epoch: the client uses its own before the epoch closes, and the
+        /// server derives its copy from the retained handshake traffic secret.
+        pub const Handshake = struct {
+            handshake_secret: Hkdf.Prk = undefined,
+            client_hs_secret: Hkdf.TrafficSecret = undefined,
+            server_hs_secret: Hkdf.TrafficSecret = undefined,
+            client_finished_key: Hkdf.FinishedKey = undefined,
+            server_finished_key: Hkdf.FinishedKey = undefined,
+        };
 
-        /// An arm for the negotiated suite with the transcript started and
-        /// every derived secret unset. `installHandshakeArm` fills the
-        /// handshake secret from the key exchange.
-        pub fn init(transcript: Hash, cipher: CipherSuite) Self {
-            return .{
-                .transcript = transcript,
-                .aead = cipher,
-                .handshake_secret = undefined,
-                .client_finished_key = undefined,
-                .server_finished_key = undefined,
-                .client_hs_secret = undefined,
-                .server_hs_secret = undefined,
+        /// Application-epoch secrets. Until `deriveResumptionMaster` runs,
+        /// `resumption_master` holds the RFC 8446 §7.1 master secret it is
+        /// derived from, and `resumption_master_valid` is false.
+        /// The handshake traffic secrets stay until `forgetHandshakeSecrets`
+        /// so the step core can still hand them out while the server awaits
+        /// the client flight and derives the client Finished key from them.
+        pub const Application = struct {
+            client_app_secret: Hkdf.TrafficSecret = undefined,
+            server_app_secret: Hkdf.TrafficSecret = undefined,
+            resumption_master: Hkdf.Prk = undefined,
+            resumption_master_valid: bool,
+            client_hs_secret: Hkdf.TrafficSecret = undefined,
+            server_hs_secret: Hkdf.TrafficSecret = undefined,
+
+            pub const empty: Application = .{
                 .client_app_secret = undefined,
                 .server_app_secret = undefined,
                 .resumption_master = undefined,
                 .resumption_master_valid = false,
+                .client_hs_secret = undefined,
+                .server_hs_secret = undefined,
+            };
+        };
+
+        pub const Epoch = union(enum) {
+            handshake: Handshake,
+            application: Application,
+        };
+
+        transcript: Hash,
+        aead: CipherSuite,
+        epoch: Epoch,
+
+        /// An arm for the negotiated suite with the transcript started and
+        /// every derived secret unset. `deriveHandshake` fills the handshake
+        /// epoch from the key exchange.
+        pub fn init(transcript: Hash, cipher: CipherSuite) Self {
+            return .{
+                .transcript = transcript,
+                .aead = cipher,
+                .epoch = .{ .handshake = .{} },
             };
         }
 
@@ -69,89 +87,256 @@ pub fn HashArm(comptime Hkdf_: type, comptime Hash: type) type {
             crypto.secureZero(u8, mem.asBytes(self));
         }
 
-        pub fn forgetHandshakeSecrets(self: *Self) void {
-            // These three values are only needed through Finished verification
-            // and application-secret derivation. Keep them adjacent so they can
-            // be wiped with one volatile zeroing operation instead of three
-            // separate calls.
-            //
-            // The offset checks make the layout dependency explicit: if someone
-            // inserts a field into this range later, the build fails rather than
-            // silently leaving part of the handshake secret state uncleared.
-            comptime {
-                const handshake_end = @offsetOf(Self, "handshake_secret") +
-                    @sizeOf(Hkdf.Prk);
-                const client_finished_end = @offsetOf(Self, "client_finished_key") +
-                    @sizeOf(Hkdf.FinishedKey);
-                if (@offsetOf(Self, "client_finished_key") != handshake_end)
-                    @compileError("handshake secrets must stay contiguous");
-                if (@offsetOf(Self, "server_finished_key") != client_finished_end)
-                    @compileError("handshake secrets must stay contiguous");
-            }
+        fn handshakeEpoch(self: *Self) *Handshake {
+            return switch (self.epoch) {
+                .handshake => |*handshake| handshake,
+                .application => unreachable,
+            };
+        }
 
-            const start = @offsetOf(Self, "handshake_secret");
-            const end = @offsetOf(Self, "server_finished_key") + @sizeOf(Hkdf.FinishedKey);
-            crypto.secureZero(u8, mem.asBytes(self)[start..end]);
-            // Handshake traffic secrets are handshake-scoped too.
-            self.client_hs_secret.secureZero();
-            self.server_hs_secret.secureZero();
+        pub fn applicationEpoch(self: *const Self) *const Application {
+            return switch (self.epoch) {
+                .application => |*application| application,
+                .handshake => unreachable,
+            };
+        }
+
+        fn applicationMutable(self: *Self) *Application {
+            return switch (self.epoch) {
+                .application => |*application| application,
+                .handshake => unreachable,
+            };
+        }
+
+        /// RFC 8446 §7.1 — derive the handshake traffic secrets and both
+        /// RFC 8446 §4.4.4 Finished keys from the key-exchange shared secret.
+        pub fn deriveHandshake(self: *Self, psk: ?[]const u8, dhe: []const u8) void {
+            self.epoch = .{ .handshake = .{} };
+            const handshake = self.handshakeEpoch();
+            handshake.handshake_secret = Hkdf.handshakeSecretFor(psk, dhe);
+            const th: Hkdf.TranscriptHash = .init(self.transcript.peek());
+            var handshake_key: Hkdf.Keyed = .init(&handshake.handshake_secret.data);
+            defer handshake_key.secureZero();
+            handshake.client_hs_secret = Hkdf.deriveSecretKeyed(
+                &handshake_key,
+                "c hs traffic",
+                &th,
+            );
+            handshake.server_hs_secret = Hkdf.deriveSecretKeyed(
+                &handshake_key,
+                "s hs traffic",
+                &th,
+            );
+            var server_key: Hkdf.Keyed = .init(&handshake.server_hs_secret.data);
+            defer server_key.secureZero();
+            Hkdf.finishedKeyKeyed(&server_key, &handshake.server_finished_key);
+            var client_key: Hkdf.Keyed = .init(&handshake.client_hs_secret.data);
+            defer client_key.secureZero();
+            Hkdf.finishedKeyKeyed(&client_key, &handshake.client_finished_key);
+        }
+
+        pub fn clientHandshakeSecret(self: *const Self) *const Hkdf.TrafficSecret {
+            return switch (self.epoch) {
+                .handshake => |*handshake| &handshake.client_hs_secret,
+                .application => |*application| &application.client_hs_secret,
+            };
+        }
+
+        pub fn serverHandshakeSecret(self: *const Self) *const Hkdf.TrafficSecret {
+            return switch (self.epoch) {
+                .handshake => |*handshake| &handshake.server_hs_secret,
+                .application => |*application| &application.server_hs_secret,
+            };
+        }
+
+        /// RFC 8446 §4.4.4 — the client Finished key. The handshake epoch
+        /// stores it; after the epoch switch it is re-derived from the
+        /// retained client handshake traffic secret (one Expand-Label).
+        pub fn clientFinishedKey(self: *const Self) Hkdf.FinishedKey {
+            return switch (self.epoch) {
+                .handshake => |*handshake| handshake.client_finished_key,
+                .application => |*application| Hkdf.finishedKey(
+                    application.client_hs_secret,
+                ),
+            };
+        }
+
+        /// RFC 8446 §4.4.4 — the server Finished key. The handshake epoch
+        /// stores it; after the epoch switch it is re-derived from the
+        /// retained server handshake traffic secret.
+        pub fn serverFinishedKey(self: *const Self) Hkdf.FinishedKey {
+            return switch (self.epoch) {
+                .handshake => |*handshake| handshake.server_finished_key,
+                .application => |*application| Hkdf.finishedKey(
+                    application.server_hs_secret,
+                ),
+            };
+        }
+
+        /// RFC 8446 §7.1 — derive c ap traffic / s ap traffic from the
+        /// transcript through the server Finished and close the handshake
+        /// epoch. The master secret stays in `resumption_master` until
+        /// `deriveResumptionMaster` replaces it.
+        pub fn deriveApplicationSecrets(self: *Self, transcript_hash: []const u8) void {
+            const handshake = self.handshakeEpoch();
+            var bytes: [Hkdf.prk_len]u8 = undefined;
+            @memcpy(&bytes, transcript_hash[0..Hkdf.prk_len]);
+            const transcript: Hkdf.TranscriptHash = .init(bytes);
+            var master = Hkdf.masterSecret(handshake.handshake_secret);
+            defer master.secureZero();
+            var key: Hkdf.Keyed = .init(&master.data);
+            defer key.secureZero();
+            var application: Application = .{
+                .client_app_secret = Hkdf.deriveSecretKeyed(
+                    &key,
+                    "c ap traffic",
+                    &transcript,
+                ),
+                .server_app_secret = Hkdf.deriveSecretKeyed(
+                    &key,
+                    "s ap traffic",
+                    &transcript,
+                ),
+                .resumption_master = master,
+                .resumption_master_valid = false,
+                .client_hs_secret = handshake.client_hs_secret,
+                .server_hs_secret = handshake.server_hs_secret,
+            };
+            // Wipe the closing handshake epoch before the union is overwritten.
+            crypto.secureZero(u8, mem.asBytes(handshake));
+            self.epoch = .{ .application = application };
+            crypto.secureZero(u8, mem.asBytes(&application));
+        }
+
+        /// RFC 8446 §7.1 — resumption_master_secret over the transcript
+        /// through the client Finished. Replaces the master secret the
+        /// application epoch was installed with.
+        pub fn deriveResumptionMaster(self: *Self) void {
+            const application = self.applicationMutable();
+            assert(!application.resumption_master_valid);
+            const transcript: Hkdf.TranscriptHash = .init(self.transcript.peek());
+            var key: Hkdf.Keyed = .init(&application.resumption_master.data);
+            defer key.secureZero();
+            application.resumption_master = Hkdf.deriveSecretKeyed(
+                &key,
+                "res master",
+                &transcript,
+            );
+            application.resumption_master_valid = true;
+        }
+
+        pub fn resumptionMasterValid(self: *const Self) bool {
+            return switch (self.epoch) {
+                .handshake => false,
+                .application => |*application| application.resumption_master_valid,
+            };
+        }
+
+        pub fn resumptionMasterPrk(self: *const Self) *const Hkdf.Prk {
+            return &self.applicationEpoch().resumption_master;
+        }
+
+        pub fn resumptionPsk(
+            self: *const Self,
+            nonce: []const u8,
+            out: []u8,
+        ) error{NoResumptionSecret}!void {
+            const application = switch (self.epoch) {
+                .application => |*value| value,
+                .handshake => return error.NoResumptionSecret,
+            };
+            if (!application.resumption_master_valid) return error.NoResumptionSecret;
+            var key: Hkdf.Keyed = .init(&application.resumption_master.data);
+            defer key.secureZero();
+            Hkdf.expandLabelKeyed(out[0..Hkdf.prk_len], "resumption", nonce, &key);
+        }
+
+        pub fn clientAppSecret(self: *const Self) *const Hkdf.TrafficSecret {
+            return &self.applicationEpoch().client_app_secret;
+        }
+
+        pub fn serverAppSecret(self: *const Self) *const Hkdf.TrafficSecret {
+            return &self.applicationEpoch().server_app_secret;
+        }
+
+        pub fn forgetHandshakeSecrets(self: *Self) void {
+            switch (self.epoch) {
+                // The whole handshake epoch is handshake-scoped: wipe it in
+                // one volatile zeroing operation.
+                .handshake => |*handshake| crypto.secureZero(u8, mem.asBytes(handshake)),
+                // The application epoch retains handshake traffic secrets
+                // until the client Finished completes; wipe them now.
+                .application => |*application| {
+                    application.client_hs_secret.secureZero();
+                    application.server_hs_secret.secureZero();
+                },
+            }
         }
 
         pub fn forgetResumptionMaster(self: *Self) void {
-            self.resumption_master.secureZero();
-            self.resumption_master_valid = false;
+            switch (self.epoch) {
+                .handshake => {},
+                .application => |*application| {
+                    application.resumption_master.secureZero();
+                    application.resumption_master_valid = false;
+                },
+            }
         }
 
         pub fn ratchetClientSecret(self: *Self) void {
-            ratchetSecret(Hkdf, &self.client_app_secret);
+            ratchetSecret(Hkdf, &self.applicationMutable().client_app_secret);
         }
 
         pub fn ratchetServerSecret(self: *Self) void {
-            ratchetSecret(Hkdf, &self.server_app_secret);
+            ratchetSecret(Hkdf, &self.applicationMutable().server_app_secret);
         }
 
         pub fn ratchetClientTx(self: *Self) aead.Error!RecordLayer.Tx {
-            var next_secret = Hkdf.nextTrafficSecret(self.client_app_secret);
+            const secret = &self.applicationMutable().client_app_secret;
+            var next_secret = Hkdf.nextTrafficSecret(secret.*);
             defer next_secret.secureZero();
             const layer = try Hkdf.makeTxRecordLayer(self.aead, next_secret);
-            self.client_app_secret.secureZero();
-            self.client_app_secret = next_secret;
+            secret.secureZero();
+            secret.* = next_secret;
             return layer;
         }
 
         pub fn ratchetClientRx(self: *Self) aead.Error!RecordLayer.Rx {
-            var next_secret = Hkdf.nextTrafficSecret(self.client_app_secret);
+            const secret = &self.applicationMutable().client_app_secret;
+            var next_secret = Hkdf.nextTrafficSecret(secret.*);
             defer next_secret.secureZero();
             const layer = try Hkdf.makeRxRecordLayer(self.aead, next_secret);
-            self.client_app_secret.secureZero();
-            self.client_app_secret = next_secret;
+            secret.secureZero();
+            secret.* = next_secret;
             return layer;
         }
 
         pub fn ratchetServerTx(self: *Self) aead.Error!RecordLayer.Tx {
-            var next_secret = Hkdf.nextTrafficSecret(self.server_app_secret);
+            const secret = &self.applicationMutable().server_app_secret;
+            var next_secret = Hkdf.nextTrafficSecret(secret.*);
             defer next_secret.secureZero();
             const layer = try Hkdf.makeTxRecordLayer(self.aead, next_secret);
-            self.server_app_secret.secureZero();
-            self.server_app_secret = next_secret;
+            secret.secureZero();
+            secret.* = next_secret;
             return layer;
         }
 
         pub fn ratchetServerRx(self: *Self) aead.Error!RecordLayer.Rx {
-            var next_secret = Hkdf.nextTrafficSecret(self.server_app_secret);
+            const secret = &self.applicationMutable().server_app_secret;
+            var next_secret = Hkdf.nextTrafficSecret(secret.*);
             defer next_secret.secureZero();
             const layer = try Hkdf.makeRxRecordLayer(self.aead, next_secret);
-            self.server_app_secret.secureZero();
-            self.server_app_secret = next_secret;
+            secret.secureZero();
+            secret.* = next_secret;
             return layer;
         }
 
         pub fn clientAppKey(self: *const Self) aead.Aead {
-            return Hkdf.trafficKeyAead(self.aead, self.client_app_secret);
+            return Hkdf.trafficKeyAead(self.aead, self.clientAppSecret().*);
         }
 
         pub fn serverAppKey(self: *const Self) aead.Aead {
-            return Hkdf.trafficKeyAead(self.aead, self.server_app_secret);
+            return Hkdf.trafficKeyAead(self.aead, self.serverAppSecret().*);
         }
     };
 }
@@ -464,11 +649,12 @@ pub const Suite = union(enum) {
         return switch (self.*) {
             .buffering => unreachable,
             inline .sha256 => |*arm| blk: {
+                const app = arm.applicationEpoch();
                 const secrets: ClientAppArm(hkdf.HkdfSha256) = .{
-                    .client_app_secret = arm.client_app_secret,
-                    .server_app_secret = arm.server_app_secret,
-                    .resumption_master = arm.resumption_master,
-                    .resumption_master_valid = arm.resumption_master_valid,
+                    .client_app_secret = app.client_app_secret,
+                    .server_app_secret = app.server_app_secret,
+                    .resumption_master = app.resumption_master,
+                    .resumption_master_valid = app.resumption_master_valid,
                 };
                 break :blk switch (arm.aead) {
                     .aes_128_gcm_sha256 => .{ .aes_128_gcm_sha256 = secrets },
@@ -476,12 +662,15 @@ pub const Suite = union(enum) {
                     .aes_256_gcm_sha384 => unreachable,
                 };
             },
-            inline .sha384 => |*arm| .{ .aes_256_gcm_sha384 = .{
-                .client_app_secret = arm.client_app_secret,
-                .server_app_secret = arm.server_app_secret,
-                .resumption_master = arm.resumption_master,
-                .resumption_master_valid = arm.resumption_master_valid,
-            } },
+            inline .sha384 => |*arm| blk: {
+                const app = arm.applicationEpoch();
+                break :blk .{ .aes_256_gcm_sha384 = .{
+                    .client_app_secret = app.client_app_secret,
+                    .server_app_secret = app.server_app_secret,
+                    .resumption_master = app.resumption_master,
+                    .resumption_master_valid = app.resumption_master_valid,
+                } };
+            },
         };
     }
 
@@ -491,9 +680,10 @@ pub const Suite = union(enum) {
         return switch (self.*) {
             .buffering => unreachable,
             inline .sha256 => |*arm| blk: {
+                const app = arm.applicationEpoch();
                 const app_arm: AppArm(hkdf.HkdfSha256) = .{
-                    .client_app_secret = arm.client_app_secret,
-                    .server_app_secret = arm.server_app_secret,
+                    .client_app_secret = app.client_app_secret,
+                    .server_app_secret = app.server_app_secret,
                 };
                 break :blk switch (arm.aead) {
                     .aes_128_gcm_sha256 => .{ .aes_128_gcm_sha256 = app_arm },
@@ -501,16 +691,21 @@ pub const Suite = union(enum) {
                     .aes_256_gcm_sha384 => unreachable,
                 };
             },
-            inline .sha384 => |*arm| .{ .aes_256_gcm_sha384 = .{
-                .client_app_secret = arm.client_app_secret,
-                .server_app_secret = arm.server_app_secret,
-            } },
+            inline .sha384 => |*arm| blk: {
+                const app = arm.applicationEpoch();
+                break :blk .{ .aes_256_gcm_sha384 = .{
+                    .client_app_secret = app.client_app_secret,
+                    .server_app_secret = app.server_app_secret,
+                } };
+            },
         };
     }
 };
 
-// RFC 8446 §7.1 — erase obsolete handshake secrets.
-// Retain live traffic and resumption secrets until full cleanup.
+// RFC 8446 §7.1 — erase obsolete handshake secrets. Closing the handshake
+// epoch wipes the handshake secret and finished keys; the application epoch
+// keeps the live application secrets and wipes the retained handshake traffic
+// secrets only when `forgetHandshakeSecrets` runs.
 test "secret lifecycle preserves live epochs and clears owned secret fields" {
     const testing = std.testing;
     inline for (.{
@@ -520,34 +715,62 @@ test "secret lifecycle preserves live epochs and clears owned secret fields" {
         var arm: HashArm(parameters[0], parameters[1]) = .{
             .transcript = .init(.{}),
             .aead = parameters[2],
-            .handshake_secret = .init(@splat(0xa5)),
-            .client_finished_key = .init(@splat(0xa5)),
-            .server_finished_key = .init(@splat(0xa5)),
+            .epoch = .{ .handshake = .{
+                .handshake_secret = .init(@splat(0xa5)),
+                .client_hs_secret = .init(@splat(0xa5)),
+                .server_hs_secret = .init(@splat(0xa5)),
+                .client_finished_key = .init(@splat(0xa5)),
+                .server_finished_key = .init(@splat(0xa5)),
+            } },
+        };
+        const transcript = arm.transcript.peek();
+        arm.forgetHandshakeSecrets();
+        switch (arm.epoch) {
+            .handshake => |*h| {
+                inline for (.{
+                    "handshake_secret",
+                    "client_hs_secret",
+                    "server_hs_secret",
+                    "client_finished_key",
+                    "server_finished_key",
+                }) |field| try testing.expect(mem.allEqual(u8, &@field(h, field).data, 0));
+            },
+            .application => unreachable,
+        }
+        try testing.expectEqual(parameters[2], arm.aead);
+        try testing.expectEqualSlices(u8, &transcript, &arm.transcript.peek());
+
+        // The application epoch carries the application secrets and the
+        // retained handshake traffic secrets until they are erased.
+        arm.epoch = .{ .application = .{
             .client_app_secret = .init(@splat(0xa5)),
             .server_app_secret = .init(@splat(0xa5)),
             .resumption_master = .init(@splat(0xa5)),
             .resumption_master_valid = true,
-        };
-        const transcript = arm.transcript.peek();
-        const obsolete = .{ "handshake_secret", "client_finished_key", "server_finished_key" };
-        const retained = .{ "client_app_secret", "server_app_secret", "resumption_master" };
+            .client_hs_secret = .init(@splat(0xa5)),
+            .server_hs_secret = .init(@splat(0xa5)),
+        } };
         arm.forgetHandshakeSecrets();
-        inline for (obsolete) |field|
-            try testing.expect(mem.allEqual(u8, &@field(arm, field).data, 0));
-        inline for (retained) |field|
-            try testing.expect(mem.allEqual(u8, &@field(arm, field).data, 0xa5));
-        try testing.expect(arm.resumption_master_valid);
+        const app = arm.applicationEpoch();
+        inline for (.{ "client_hs_secret", "server_hs_secret" }) |field|
+            try testing.expect(mem.allEqual(u8, &@field(app, field).data, 0));
+        inline for (.{
+            "client_app_secret",
+            "server_app_secret",
+            "resumption_master",
+        }) |field|
+            try testing.expect(mem.allEqual(u8, &@field(app, field).data, 0xa5));
+        try testing.expect(arm.resumptionMasterValid());
         try testing.expectEqual(parameters[2], arm.aead);
         try testing.expectEqualSlices(u8, &transcript, &arm.transcript.peek());
         arm.forgetResumptionMaster();
-        try testing.expect(mem.allEqual(u8, &arm.resumption_master.data, 0));
-        try testing.expect(!arm.resumption_master_valid);
-        try testing.expect(mem.allEqual(u8, &arm.client_app_secret.data, 0xa5));
-        try testing.expect(mem.allEqual(u8, &arm.server_app_secret.data, 0xa5));
+        try testing.expect(mem.allEqual(u8, &arm.resumptionMasterPrk().data, 0));
+        try testing.expect(!arm.resumptionMasterValid());
+        try testing.expect(mem.allEqual(u8, &app.client_app_secret.data, 0xa5));
+        try testing.expect(mem.allEqual(u8, &app.server_app_secret.data, 0xa5));
         arm.secureZero();
-        inline for (obsolete ++ retained) |field|
-            try testing.expect(mem.allEqual(u8, &@field(arm, field).data, 0));
-        try testing.expect(!arm.resumption_master_valid);
+        const raw: *const [@sizeOf(@TypeOf(arm))]u8 = @ptrCast(&arm);
+        try testing.expect(mem.allEqual(u8, raw, 0));
     }
 }
 
@@ -558,9 +781,11 @@ test "AppSecrets: compact copy of application traffic secrets ratchets independe
     const suite: Suite = .{ .sha256 = .{
         .transcript = .init(.{}),
         .aead = .aes_128_gcm_sha256,
-        .client_app_secret = .init(@splat(0x66)),
-        .server_app_secret = .init(@splat(0x77)),
-        .resumption_master_valid = true,
+        .epoch = .{ .application = .{
+            .client_app_secret = .init(@splat(0x66)),
+            .server_app_secret = .init(@splat(0x77)),
+            .resumption_master_valid = true,
+        } },
     } };
     try testing.expectEqual(@as(usize, 98), @sizeOf(AppSecrets));
     var app = suite.appSecrets();
@@ -577,7 +802,7 @@ test "AppSecrets: compact copy of application traffic secrets ratchets independe
     try testing.expectEqualSlices(
         u8,
         &@as([32]u8, @splat(0x66)),
-        &suite.sha256.client_app_secret.data,
+        &suite.sha256.applicationEpoch().client_app_secret.data,
     );
 }
 
@@ -589,10 +814,12 @@ test "ClientAppSecrets: compact copy ratchets both directions and derives ticket
     const arm: HashArm(hkdf.HkdfSha256, Sha256) = .{
         .transcript = .init(.{}),
         .aead = .aes_128_gcm_sha256,
-        .client_app_secret = .init(@splat(0x66)),
-        .server_app_secret = .init(@splat(0x77)),
-        .resumption_master = .init(@splat(0x88)),
-        .resumption_master_valid = true,
+        .epoch = .{ .application = .{
+            .client_app_secret = .init(@splat(0x66)),
+            .server_app_secret = .init(@splat(0x77)),
+            .resumption_master = .init(@splat(0x88)),
+            .resumption_master_valid = true,
+        } },
     };
     const suite: Suite = .{ .sha256 = arm };
     try testing.expectEqual(@as(usize, 148), @sizeOf(ClientAppSecrets));
@@ -607,7 +834,7 @@ test "ClientAppSecrets: compact copy ratchets both directions and derives ticket
     var expected_psk: [48]u8 = undefined;
     defer crypto.secureZero(u8, &expected_psk);
     {
-        var key: hkdf.HkdfSha256.Keyed = .init(&arm.resumption_master.data);
+        var key: hkdf.HkdfSha256.Keyed = .init(&arm.resumptionMasterPrk().data);
         defer key.secureZero();
         hkdf.HkdfSha256.expandLabelKeyed(
             expected_psk[0..hkdf.HkdfSha256.prk_len],

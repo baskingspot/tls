@@ -584,9 +584,9 @@ NVMe/TCP uses this shape: TLS 1.3, an external PSK, identity version 0, no certi
 ## Certificate policy
 
 The client validates the server certificate chain against a caller-owned policy.
-The `Config` struct seeds `policy` at init time from `host_name`, `now_sec`,
-`bundle`, and `insecure_no_chain_anchor`; `policy` remains public for advanced
-overrides after init:
+The `Config` struct seeds the policy at init time from `host_name`, `now_sec`,
+`bundle`, and `insecure_no_chain_anchor`; `core.policy` remains public for
+advanced overrides after init:
 
 ```zig
 var hs: tls.ClientHandshake = .init(.{
@@ -597,7 +597,7 @@ var hs: tls.ClientHandshake = .init(.{
     .random = random,
 });
 // Advanced override (optional):
-// hs.policy.insecure_no_chain_anchor = true;  // test/demo only
+// hs.core.policy.insecure_no_chain_anchor = true;  // test/demo only
 ```
 
 A client policy without `bundle` rejects the server Certificate unless the

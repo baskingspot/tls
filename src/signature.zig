@@ -158,6 +158,20 @@ pub const OfferedSchemes = struct {
         }
     }
 
+    /// Capture an in-memory slice of SignatureScheme values.
+    pub fn captureSchemes(
+        self: *OfferedSchemes,
+        schemes: []const SignatureScheme,
+    ) void {
+        self.clear();
+        for (schemes) |scheme| self.insert(scheme);
+    }
+
+    pub fn insert(self: *OfferedSchemes, scheme: SignatureScheme) void {
+        const index = schemeIndex(scheme) orelse return;
+        self.set.set(index);
+    }
+
     pub fn contains(self: OfferedSchemes, scheme: SignatureScheme) bool {
         const index = schemeIndex(scheme) orelse return false;
         return self.set.isSet(index);
@@ -179,6 +193,16 @@ test "OfferedSchemes: captures an explicitly signable but unadvertised scheme" {
     try testing.expect(offered.contains(.ecdsa_secp256r1_sha256));
     try testing.expect(offered.contains(.rsa_pss_rsae_sha512));
     try testing.expect(!offered.contains(.rsa_pss_rsae_sha384));
+
+    // RFC 8446 §4.2.3 — in-memory scheme lists populate the same 2-byte mask.
+    var listed: OfferedSchemes = .empty;
+    listed.captureSchemes(&.{ .rsa_pss_rsae_sha512, .ed25519 });
+    try testing.expect(listed.contains(.rsa_pss_rsae_sha512));
+    try testing.expect(listed.contains(.ed25519));
+    try testing.expect(!listed.contains(.ecdsa_secp256r1_sha256));
+    listed.insert(.ecdsa_secp256r1_sha256);
+    try testing.expect(listed.contains(.ecdsa_secp256r1_sha256));
+    try testing.expectEqual(@as(usize, 2), @sizeOf(OfferedSchemes));
 }
 
 /// The largest CertificateVerify signature any scheme produces, for callers

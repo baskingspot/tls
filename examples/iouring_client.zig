@@ -73,8 +73,8 @@ pub fn main(init: std.process.Init) !void {
     defer bundle.deinit(gpa);
     const cert_start: u32 = @intCast(bundle.bytes.items.len);
     try bundle.bytes.appendSlice(gpa, trust_anchor_der);
-    try bundle.parseCert(gpa, cert_start, hs.policy.now_sec);
-    hs.policy.bundle = &bundle;
+    try bundle.parseCert(gpa, cert_start, hs.core.policy.now_sec);
+    hs.core.policy.bundle = &bundle;
 
     var out: tls.ClientHandshake.OutBuffer = .empty;
     var storage: tls.RecordBuffer.Storage = .empty;

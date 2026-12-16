@@ -289,12 +289,15 @@ test "server storage: established slots exclude handshake scratch" {
     // #270 shrank ServerHandshake below its old 4x headroom; the live slot is
     // still less than half the handshake engine on every backend. #269 removed
     // the inline 2,594-byte leaf public key: ServerHandshake 4,760 -> 2,416
-    // OpenSSL, 4,144 AWS-LC, 4,112 BoringSSL, and 3,872 native.
+    // OpenSSL, 4,144 AWS-LC, 4,112 BoringSSL, and 3,872 native. #274 shrank
+    // the suite, dropped the parsed peer-share array, and trimmed unused
+    // handshake fields: 2,080 OpenSSL, 3,808 AWS-LC, 3,776 BoringSSL, 3,536
+    // native.
     const server_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .openssl, .@"openssl-approved" => 2416,
-        .@"aws-lc", .@"aws-lc-approved" => 4144,
-        .boringssl => 4112,
-        .native => 3872,
+        .openssl, .@"openssl-approved" => 2080,
+        .@"aws-lc", .@"aws-lc-approved" => 3808,
+        .boringssl => 3776,
+        .native => 3536,
     };
     try testing.expect(@sizeOf(tls.ServerHandshake) <= server_handshake_ceiling);
     try testing.expect(@sizeOf(Server) * 2 < @sizeOf(tls.ServerHandshake));
@@ -302,7 +305,8 @@ test "server storage: established slots exclude handshake scratch" {
     // #270 shares one 34,544-byte storage array for ClientHello reassembly and
     // the ServerHello response; splitting it back into separate reassembly and
     // flight-output arrays adds 20,354 bytes. #269 adds the 2,592-byte leaf
-    // key storage to the scratch: OpenSSL 39,608 B, native 41,072 B.
+    // key storage to the scratch: OpenSSL 39,608 B, native 41,072 B. #274
+    // shrinks the engine by 336 B: OpenSSL 39,272 B, native 40,736 B.
     try testing.expect(@sizeOf(Server.HandshakeScratch) < 42 * 1024);
 }
 
@@ -315,18 +319,19 @@ test "client storage: established slots exclude handshake scratch" {
     try testing.expect(@sizeOf(TransportClient) <= @sizeOf(tls.EstablishedClientSession) + 144);
     // #269 removed the inline 2,594-byte leaf public key and phase-scoped the
     // client KEM keys: ClientHandshake 4,720 -> 2,104 OpenSSL, 3,832 AWS-LC,
-    // 3,800 BoringSSL, and 3,696 native.
+    // 3,800 BoringSSL, and 3,696 native. #274 shrinks it 336 B more: 1,768
+    // OpenSSL, 3,496 AWS-LC, 3,464 BoringSSL, and 3,360 native.
     const client_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .openssl, .@"openssl-approved" => 2104,
-        .@"aws-lc", .@"aws-lc-approved" => 3832,
-        .boringssl => 3800,
-        .native => 3696,
+        .openssl, .@"openssl-approved" => 1768,
+        .@"aws-lc", .@"aws-lc-approved" => 3496,
+        .boringssl => 3464,
+        .native => 3360,
     };
     try testing.expect(@sizeOf(tls.ClientHandshake) <= client_handshake_ceiling);
     try testing.expect(@sizeOf(TransportClient) * 2 < @sizeOf(tls.ClientHandshake));
     try testing.expect(@sizeOf(TransportClient.HandshakeScratch) > @sizeOf(tls.ClientHandshake));
-    // OpenSSL 70,232 B, native 71,824 B: the engine plus 64 KiB reassembly
-    // and the 2,592-byte leaf key storage.
+    // OpenSSL 69,896 B, native 71,488 B: the engine plus 64 KiB reassembly
+    // and the 2,592-byte leaf key storage. (#274 took 336 B off the engine.)
     try testing.expect(@sizeOf(TransportClient.HandshakeScratch) < 73 * 1024);
     // OpenSSL 33,936 B, native 34,864 B: compact client, record, and out.
     try testing.expect(@sizeOf(SocketClient) < 36 * 1024);

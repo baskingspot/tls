@@ -2756,7 +2756,11 @@ test "sendTestFlight: client decrypts the authenticated flight and Finished" {
     try testing.expectEqual(.finished, fin.type);
     const th = transcript.peek();
     switch (server.core.suite) {
-        .sha256 => |*s| try finished.verify(Sha256, fin.raw, &s.server_finished_key.data, &th),
+        .sha256 => |*s| {
+            var finished_key = s.serverFinishedKey();
+            defer finished_key.secureZero();
+            try finished.verify(Sha256, fin.raw, &finished_key.data, &th);
+        },
         .sha384 => unreachable,
         else => unreachable,
     }
@@ -2828,7 +2832,7 @@ test "sendServerFlight: encryption failure rolls back the whole flight" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -3045,7 +3049,7 @@ test "sendServerFlight: optional client auth sends CertificateRequest" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     injectClientHelloForTest(&client, ch);
     try client.processServerHello(sh_record[frame.header_len..]);
     const dec = try client.rx.decrypt(flight_out[0..flight_record.len]);
@@ -3078,9 +3082,8 @@ fn encryptAllZeroInnerForTest(tx: *RecordLayer, inner_len: usize, out: []u8) ![]
 fn expectHandshakeSecretsZero(server: *const ServerHandshake) !void {
     switch (server.core.suite) {
         inline .sha256, .sha384 => |*s| {
-            try testing.expect(mem.allEqual(u8, mem.asBytes(&s.handshake_secret), 0));
-            try testing.expect(mem.allEqual(u8, mem.asBytes(&s.client_finished_key), 0));
-            try testing.expect(mem.allEqual(u8, mem.asBytes(&s.server_finished_key), 0));
+            try testing.expect(mem.allEqual(u8, &s.clientHandshakeSecret().data, 0));
+            try testing.expect(mem.allEqual(u8, &s.serverHandshakeSecret().data, 0));
         },
         else => unreachable,
     }
@@ -3113,11 +3116,13 @@ fn connectedTestServerConfigure(recognized_suite: ?CipherSuite) !ServerHandshake
     var fin_plain: [64]u8 = undefined;
     const fin = switch (server.core.suite) {
         inline .sha256, .sha384 => |*s| blk: {
+            var client_finished_key = s.clientFinishedKey();
+            defer client_finished_key.secureZero();
             const th = s.transcript.peek();
             break :blk try finished.encode(
                 @TypeOf(s.transcript),
                 &fin_plain,
-                &s.client_finished_key.data,
+                &client_finished_key.data,
                 &th,
             );
         },
@@ -3169,11 +3174,13 @@ test "traffic secrets: server retains handshake and application secrets on reque
     var fin_plain: [64]u8 = undefined;
     const fin = switch (server.core.suite) {
         inline .sha256, .sha384 => |*s| blk: {
+            var client_finished_key = s.clientFinishedKey();
+            defer client_finished_key.secureZero();
             const th = s.transcript.peek();
             break :blk try finished.encode(
                 @TypeOf(s.transcript),
                 &fin_plain,
-                &s.client_finished_key.data,
+                &client_finished_key.data,
                 &th,
             );
         },
@@ -3234,11 +3241,13 @@ test "processClientFinishedMessage: the bare entry reaches the same state" {
     var fin_plain: [64]u8 = undefined;
     const fin = switch (by_record.core.suite) {
         inline .sha256, .sha384 => |*arm| blk: {
+            var client_finished_key = arm.clientFinishedKey();
+            defer client_finished_key.secureZero();
             const th = arm.transcript.peek();
             break :blk try finished.encode(
                 @TypeOf(arm.transcript),
                 &fin_plain,
-                &arm.client_finished_key.data,
+                &client_finished_key.data,
                 &th,
             );
         },
@@ -3316,7 +3325,7 @@ test "extras: both directions carry an opaque extension end to end" {
         .peer_extensions = &client_sink,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -3403,7 +3412,7 @@ test "required extension: a client that requires one rejects a server that omits
         .required_extensions = &.{0x0039},
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -3452,7 +3461,7 @@ fn connectedTestPairWithRecordLimit(
         .record_size_limit = client_limit,
     });
     errdefer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -3951,7 +3960,7 @@ test "server-issued NewSessionTicket resumes and can be renewed" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.startWithPsk(&client_out, .{ .resumption = .{
         .ticket = &session,
@@ -4231,7 +4240,7 @@ test "processClientFinished: optional client auth accepts empty Certificate" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -4302,7 +4311,7 @@ test "processClientFinished: required client auth rejects empty Certificate" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -4385,7 +4394,7 @@ test "processClientFinished: required client auth verifies ML-DSA-65 client CV" 
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_signer = try signature.PrivateKey.fromPem(
         .mldsa65,
         fixtures.mldsa65_leaf_key_pem,
@@ -4463,7 +4472,7 @@ test "processClientFinished: required client auth verifies real client Certifica
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     // Client credentials: the client fixture has clientAuth EKU so the
     // server's leaf EKU/KU enforcement (leaf_usage=.client_auth) accepts it.
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
@@ -4591,7 +4600,7 @@ test "processClientFinished: bad client Finished does not retain identity" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
@@ -4668,7 +4677,7 @@ test "processClientFinished: client identity requires caller-owned storage" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
@@ -4730,7 +4739,7 @@ test "processClientFinished: required client auth rejects forged CertificateVeri
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     // Present the client fixture cert (clientAuth EKU) but sign with a DISTINCT
     // private key (all-zeros scalar is invalid for P-256; use a deterministic
     // non-fixture scalar).
@@ -4795,7 +4804,7 @@ fn expectServerLeafStorageRejected(policy: ClientAuthPolicy, storage: ?[]u8) !vo
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
@@ -5721,11 +5730,11 @@ test "sendServerFlight: client processes CertificateVerify and Finished" {
     });
     defer client.deinit();
     client.core.alpn = &.{"h2"};
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     injectClientHelloForTest(&client, ch);
     try client.processServerHello(sh_record[frame.header_len..]);
     const dec = try client.rx.decrypt(flight_out[0..flight_record.len]);
-    try client.processFlight(dec.content, client.policy);
+    try client.processFlight(dec.content, client.core.policy);
     try testing.expectEqual(.send_finished, client.state());
     try testing.expectEqualStrings("h2", client.selectedAlpnProtocol().?);
 }
@@ -5750,11 +5759,13 @@ test "processClientFinished: verifies Finished and installs app keys" {
     var fin_plain: [64]u8 = undefined;
     const fin = switch (server.core.suite) {
         inline .sha256, .sha384 => |*s| blk: {
+            var client_finished_key = s.clientFinishedKey();
+            defer client_finished_key.secureZero();
             const th = s.transcript.peek();
             break :blk try finished.encode(
                 @TypeOf(s.transcript),
                 &fin_plain,
-                &s.client_finished_key.data,
+                &client_finished_key.data,
                 &th,
             );
         },
@@ -5795,11 +5806,13 @@ test "public Finished paths reject trailing and non-Finished handshake messages"
             var plain: [64]u8 = undefined;
             const fin = switch (server.core.suite) {
                 inline .sha256, .sha384 => |*s| blk: {
+                    var client_finished_key = s.clientFinishedKey();
+                    defer client_finished_key.secureZero();
                     const th = s.transcript.peek();
                     break :blk try finished.encode(
                         @TypeOf(s.transcript),
                         &plain,
-                        &s.client_finished_key.data,
+                        &client_finished_key.data,
                         &th,
                     );
                 },
@@ -5898,11 +5911,13 @@ test "processClientFinished: rejects bad verify_data" {
     var fin_plain: [64]u8 = undefined;
     const fin = switch (server.core.suite) {
         inline .sha256, .sha384 => |*s| blk: {
+            var client_finished_key = s.clientFinishedKey();
+            defer client_finished_key.secureZero();
             const th = s.transcript.peek();
             break :blk try finished.encode(
                 @TypeOf(s.transcript),
                 &fin_plain,
-                &s.client_finished_key.data,
+                &client_finished_key.data,
                 &th,
             );
         },
@@ -6484,7 +6499,7 @@ test "handleRecord: KeyUpdate flood is rejected" {
 
     const H = hkdf.HkdfSha256;
     var client_secret: H.TrafficSecret = switch (server.core.suite) {
-        .sha256 => |s| s.client_app_secret,
+        .sha256 => |s| s.clientAppSecret().*,
         .sha384 => unreachable,
         else => unreachable,
     };
@@ -6558,8 +6573,8 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
 // 2,344 B on every libcrypto lane. Keep the strong ratio on every backend.
 test "EstablishedSession: struct stays compact against the handshake engine" {
     const ratio = switch (backend.active) {
-        .openssl, .@"openssl-approved" => 12,
-        .@"aws-lc", .@"aws-lc-approved", .boringssl => 3,
+        .openssl, .@"openssl-approved" => 11,
+        .@"aws-lc", .@"aws-lc-approved", .boringssl => 2,
         .native => 3,
     };
     try testing.expect(@sizeOf(EstablishedSession) * ratio < @sizeOf(ServerHandshake));
@@ -6610,6 +6625,14 @@ fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
 // KEM keys: ServerHandshake 4,760 -> 2,416 and ClientHandshake 4,720 -> 2,104
 // on OpenSSL (AWS-LC 4,144/3,832, BoringSSL 4,112/3,800, native 3,872/3,696),
 // and `handshake_core.Server` 4,408 -> 2,064 (native 4,448 -> 2,112).
+// #274 replaced the flat eight-secret HashArm with a tagged handshake /
+// application epoch (`Suite` 616 -> 472 OpenSSL and AWS-LC, 608 -> 464
+// BoringSSL, 656 -> 512 native), self-described peer-share storage instead of
+// a parsed-share array, the offered-signature bitset, and the single policy
+// copy: ServerHandshake 2,416 -> 2,080 OpenSSL (AWS-LC 3,808, BoringSSL
+// 3,776, native 3,536), ClientHandshake 2,104 -> 1,768 OpenSSL (AWS-LC
+// 3,496, BoringSSL 3,464, native 3,360), and `handshake_core.Server`
+// 2,064 -> 1,728 OpenSSL (AWS-LC 1,728, BoringSSL 1,720, native 1,776).
 test "per-connection structs stay within their measured sizes" {
     const Ceiling = struct {
         server: usize,
@@ -6623,42 +6646,42 @@ test "per-connection structs stay within their measured sizes" {
     };
     const ceiling: Ceiling = switch (backend.active) {
         .openssl, .@"openssl-approved" => .{
-            .server = 2416,
-            .core_server = 2064,
+            .server = 2080,
+            .core_server = 1728,
             .established = 176,
-            .client = 2104,
+            .client = 1768,
             .established_client = 224,
-            .suite = 616,
+            .suite = 472,
             .record_tx = 32,
             .record_rx = 32,
         },
         .@"aws-lc", .@"aws-lc-approved" => .{
-            .server = 4144,
-            .core_server = 2064,
+            .server = 3808,
+            .core_server = 1728,
             .established = 1328,
-            .client = 3832,
+            .client = 3496,
             .established_client = 1376,
-            .suite = 616,
+            .suite = 472,
             .record_tx = 608,
             .record_rx = 608,
         },
         .boringssl => .{
-            .server = 4112,
-            .core_server = 2056,
+            .server = 3776,
+            .core_server = 1720,
             .established = 1312,
-            .client = 3800,
+            .client = 3464,
             .established_client = 1360,
-            .suite = 608,
+            .suite = 464,
             .record_tx = 600,
             .record_rx = 600,
         },
         .native => .{
-            .server = 3872,
-            .core_server = 2112,
+            .server = 3536,
+            .core_server = 1776,
             .established = 1104,
-            .client = 3696,
+            .client = 3360,
             .established_client = 1152,
-            .suite = 656,
+            .suite = 512,
             .record_tx = 496,
             .record_rx = 496,
         },
@@ -7282,7 +7305,7 @@ fn expectInMemoryAuthenticatedHandshake(suite: CipherSuite) !void {
     });
     defer client.deinit();
     client.core.alpn = &.{"h2"};
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_out: [2048]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -7351,7 +7374,7 @@ fn expectInMemoryKeyUpdateRoundTrip(suite: CipherSuite) !void {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();
@@ -7640,7 +7663,7 @@ test "external PSK decline falls through to certificates" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var certificate_storage: [1024]u8 = undefined;
     client.bindStorage(.{ .peer_certificate = &certificate_storage });
     var client_out: [4096]u8 = undefined;
@@ -8144,8 +8167,10 @@ test "PSK offer with only psk_ke disables resumption and ticket issuance" {
     } };
     switch (server.core.suite) {
         inline .sha256, .sha384 => |*s| {
-            s.resumption_master = .init(@splat(0x42));
-            s.resumption_master_valid = true;
+            s.epoch = .{ .application = .{
+                .resumption_master = .init(@splat(0x42)),
+                .resumption_master_valid = true,
+            } };
         },
         else => unreachable,
     }
@@ -8166,7 +8191,7 @@ test "client authentication policy declines PSK resumption" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
@@ -8454,7 +8479,7 @@ fn expectInMemoryPskResumption(
     const client_config = try pskClientConfig(hybrid_group, hybrid_groups, path);
     var client: ClientHandshake = .init(client_config);
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
 
     var ticket: ClientHandshake.SessionTicket = .init(0x262a6494, 0, cipher_suite, null);
     ticket.identity.appendSliceAssumeCapacity(&identity);
@@ -8606,7 +8631,7 @@ test "PSK fast-path rejects bare Finished when server did NOT select PSK" {
         .now_sec = 0,
         .random = .zero,
     });
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     defer client.deinit();
     var ticket: ClientHandshake.SessionTicket = .init(0x262a6494, 0, .aes_128_gcm_sha256, null);
     ticket.identity.appendSliceAssumeCapacity(&identity_bytes);
@@ -8640,7 +8665,7 @@ test "PSK fast-path rejects bare Finished when server did NOT select PSK" {
     // Empty EncryptedExtensions handshake plaintext (as processHandshakeRecord
     // would feed after record decryption).
     const empty_ee = [_]u8{ 0x08, 0x00, 0x00, 0x02, 0x00, 0x00 };
-    try client.processFlight(&empty_ee, client.policy);
+    try client.processFlight(&empty_ee, client.core.policy);
     try testing.expectEqual(ClientHandshake.State.wait_cert_or_cr, client.state());
 
     // A bare Finished must be rejected — the server must send a full
@@ -8648,7 +8673,7 @@ test "PSK fast-path rejects bare Finished when server did NOT select PSK" {
     const bad_finished: [4 + 32]u8 = .{ 0x14, 0x00, 0x00, 0x20 } ++ @as([32]u8, @splat(0xaa));
     try testing.expectError(
         error.UnexpectedMessage,
-        client.processFlight(&bad_finished, client.policy),
+        client.processFlight(&bad_finished, client.core.policy),
     );
     try testing.expectEqual(ClientHandshake.State.wait_cert_or_cr, client.state());
     try testing.expect(client.state() != .wait_cv);
@@ -8677,7 +8702,7 @@ test "in-memory 0-RTT early data uses the resumption limit epoch" {
         .record_size_limit = 16385,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var ticket: ClientHandshake.SessionTicket = .init(0x262a6494, 0, .aes_128_gcm_sha256, 16384);
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
@@ -8824,7 +8849,7 @@ test "0-RTT: accepted early data distinguishes authentication and handshake erro
             .random = .zero,
         });
         defer client.deinit();
-        client.policy.insecure_no_chain_anchor = true;
+        client.core.policy.insecure_no_chain_anchor = true;
         var ticket: ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, 1024);
         ticket.identity.appendSliceAssumeCapacity("early-ticket");
         ticket.psk.appendSliceAssumeCapacity(&(@as([32]u8, @splat(0x42))));
@@ -8911,7 +8936,7 @@ test "0-RTT: server rejects early data exceeding max_early_data_size" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var ticket: ClientHandshake.SessionTicket = .init(0x262a6494, 0, .aes_128_gcm_sha256, 10);
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
@@ -9022,7 +9047,7 @@ test "0-RTT: no PSK selected means early data is skipped and 1-RTT completes" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var ticket: ClientHandshake.SessionTicket = .init(0x262a6494, 0, .aes_128_gcm_sha256, 16384);
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
@@ -9209,7 +9234,7 @@ test "0-RTT: failed ClientHello after PSK selection resets negotiation state" {
         .random = .zero,
     });
     defer client2.deinit();
-    client2.policy.insecure_no_chain_anchor = true;
+    client2.core.policy.insecure_no_chain_anchor = true;
     var client2_out: [4096]u8 = undefined;
     const ch2_record = try client2.start(&client2_out);
     client2.completeWrite();
@@ -9658,7 +9683,7 @@ test "0-RTT: declined early records in flight are skipped and 1-RTT completes" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     // The client's ticket copy permits 0-RTT, so it offers early_data and
     // installs early_tx; the server's lookup entry has max_early_data_size
     // null, so the offer is declined.
@@ -9794,7 +9819,7 @@ test "0-RTT: required client auth declines PSK, skips early data, completes 1-RT
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
@@ -9910,7 +9935,7 @@ test "0-RTT: decline skip budget exhaustion aborts the handshake" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var ticket: ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, 16384);
     ticket.identity.appendSliceAssumeCapacity(identity);
     ticket.psk.appendSliceAssumeCapacity(&psk);
@@ -9983,7 +10008,7 @@ test "0-RTT: corrupted record after the skip window aborts" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var ticket: ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, 16384);
     ticket.identity.appendSliceAssumeCapacity(identity);
     ticket.psk.appendSliceAssumeCapacity(&psk);
@@ -10092,7 +10117,7 @@ test "0-RTT: HRR decline skips in-flight early data and the retry handshake comp
         .hybrid = .{ .supported_groups = hybrid_groups, .initial_key_share = null },
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var ticket: ClientHandshake.SessionTicket = .init(0x262a6494, 0, .aes_128_gcm_sha256, 16384);
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
@@ -10291,7 +10316,7 @@ test "0-RTT: default decline-skip budget covers a full max-size early record" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var ticket: ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, 16384);
     ticket.identity.appendSliceAssumeCapacity(identity);
     ticket.psk.appendSliceAssumeCapacity(&psk);
@@ -10425,7 +10450,7 @@ test "0-RTT: HRR decline skip budget exhaustion aborts the handshake" {
         .hybrid = .{ .supported_groups = &group_storage, .initial_key_share = null },
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     // Budget sized to exactly one "hello 0-rtt" record's wire payload:
     // plaintext + inner content type + AEAD tag.
     const skip_limit: u32 = @intCast("hello 0-rtt".len + 1 + aead.tag_len);
@@ -10496,7 +10521,7 @@ test "0-RTT: HRR decline skip rejects malformed application_data records" {
         .hybrid = .{ .supported_groups = &group_storage, .initial_key_share = null },
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var server: ServerHandshake = .init(
         .{
             .hybrid_groups = &group_storage,
@@ -10576,7 +10601,7 @@ test "0-RTT: HRR skip window closes at ClientHello2" {
         .hybrid = .{ .supported_groups = &group_storage, .initial_key_share = null },
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var server: ServerHandshake = .init(
         .{
             .hybrid_groups = &group_storage,
@@ -10663,7 +10688,7 @@ test "0-RTT: server declines, client sends no EndOfEarlyData" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     // Ticket has max_early_data_size so the client installs early_tx and
     // offers early_data. The server's PSK lookup will return
     // max_early_data_size=null, declining 0-RTT.
@@ -10773,7 +10798,7 @@ test "0-RTT: client rejects server-sent EndOfEarlyData" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var out: [4096]u8 = undefined;
     _ = try client.start(&out);
     client.completeWrite();
@@ -10782,7 +10807,7 @@ test "0-RTT: client rejects server-sent EndOfEarlyData" {
     // because, after EE, the wait_cert_or_cr state does not accept it.
     try testing.expectError(
         error.UnexpectedMessage,
-        client.processFlight(flight, client.policy),
+        client.processFlight(flight, client.core.policy),
     );
 }
 
@@ -10808,7 +10833,7 @@ test "0-RTT: processClientFinished rejects Finished before EndOfEarlyData" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var ticket: ClientHandshake.SessionTicket = .init(0x262a6494, 0, .aes_128_gcm_sha256, 16384);
     ticket.identity.appendSliceAssumeCapacity(&identity);
     ticket.psk.appendSliceAssumeCapacity(&psk.data);
@@ -10999,7 +11024,7 @@ fn expectHrrKemHandshake(first_flight: HrrFirstFlight, short_retry: bool) !void 
             .standalone => &kem_groups,
         },
     });
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     defer client.deinit();
     var client_out: [4096]u8 = undefined;
     const ch1_record = try client.start(&client_out);
@@ -11134,7 +11159,7 @@ test "default policies negotiate X25519MLKEM768 end to end" {
         .now_sec = 0,
         .random = .zero,
     });
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     defer client.deinit();
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
@@ -11168,7 +11193,7 @@ test "client reports a classical group when the server declines the hybrid" {
         .now_sec = 0,
         .random = .zero,
     });
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     defer client.deinit();
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
@@ -11209,7 +11234,7 @@ test "client strict hybrid policy rejects a classical ServerHello" {
             .classical_fallback = .reject,
         },
     });
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     defer client.deinit();
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
@@ -11246,7 +11271,7 @@ test "in-memory classical handshake on deferred keypairs reaches app data" {
         // classical first flight instead of the post-quantum default.
         .hybrid = .empty,
     });
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     defer client.deinit();
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
@@ -11326,7 +11351,7 @@ fn expectStandaloneKemHandshake(group: NamedGroup) !void {
         .random = .zero,
         .kem_groups = &enabled_groups,
     });
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     defer client.deinit();
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
@@ -11389,7 +11414,7 @@ test "standalone ML-KEM-1024 negotiates through HRR" {
         .kem_groups = &enabled_groups,
         .key_share_groups = &classical_share,
     });
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     defer client.deinit();
     var client_out: [4096]u8 = undefined;
     const ch1_record = try client.start(&client_out);
@@ -11443,7 +11468,7 @@ test "empty standalone KEM policy preserves the shipped default" {
         .now_sec = 0,
         .random = .zero,
     });
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     defer client.deinit();
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
@@ -11490,7 +11515,7 @@ test "in-memory RFC 10024 hybrid group matrix reaches app data" {
                 .initial_key_share = group,
             },
         });
-        client.policy.insecure_no_chain_anchor = true;
+        client.core.policy.insecure_no_chain_anchor = true;
         defer client.deinit();
 
         var client_out: [4096]u8 = undefined;
@@ -11549,7 +11574,7 @@ fn negotiatePqGroup(group: NamedGroup) !void {
         } else .empty,
         .kem_groups = if (is_hybrid) &.{} else &enabled_groups,
     });
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     defer client.deinit();
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
@@ -11757,7 +11782,7 @@ test "in-memory HRR round trip reaches app data" {
         .hybrid = .empty,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
 
     // ClientHello1: advertise x25519 + secp256r1 in supported_groups but send
     // a GREASE key_share (patch the X25519 key_share group to 0x6a6a) so the
@@ -12397,11 +12422,13 @@ test "handleRecord: reassembles fragmented client Finished across encrypted reco
     var fin_plain: [64]u8 = undefined;
     const fin = switch (server.core.suite) {
         inline .sha256, .sha384 => |*s| blk: {
+            var client_finished_key = s.clientFinishedKey();
+            defer client_finished_key.secureZero();
             const th = s.transcript.peek();
             break :blk try finished.encode(
                 @TypeOf(s.transcript),
                 &fin_plain,
-                &s.client_finished_key.data,
+                &client_finished_key.data,
                 &th,
             );
         },
@@ -12490,7 +12517,7 @@ fn expectFragmentedClientAuthFlight(scenario: FragmentedClientAuthFlight) !void 
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     client.core.credentials = try .init(
         .init(&.{clientEcdsaCertDer()}),
         client_signer.signer(),
@@ -12591,7 +12618,7 @@ test "handleRecord: unfragmented mTLS client flight needs no reassembly" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     client.core.credentials = try .init(
         .init(&.{clientEcdsaCertDer()}),
         client_signer.signer(),
@@ -12653,7 +12680,7 @@ test "handleRecord: fragmented mTLS client flight without reassembly is rejected
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     client.core.credentials = try .init(
         .init(&.{clientEcdsaCertDer()}),
         client_signer.signer(),
@@ -12730,11 +12757,13 @@ test "handleRecord: rejects interleaved alert during Finished fragment reassembl
     var fin_plain: [64]u8 = undefined;
     const fin = switch (server.core.suite) {
         inline .sha256, .sha384 => |*s| blk: {
+            var client_finished_key = s.clientFinishedKey();
+            defer client_finished_key.secureZero();
             const th = s.transcript.peek();
             break :blk try finished.encode(
                 @TypeOf(s.transcript),
                 &fin_plain,
-                &s.client_finished_key.data,
+                &client_finished_key.data,
                 &th,
             );
         },
@@ -12787,11 +12816,13 @@ test "handleRecord: rejects plaintext alert during Finished fragment reassembly"
     var fin_plain: [64]u8 = undefined;
     const fin = switch (server.core.suite) {
         inline .sha256, .sha384 => |*s| blk: {
+            var client_finished_key = s.clientFinishedKey();
+            defer client_finished_key.secureZero();
             const th = s.transcript.peek();
             break :blk try finished.encode(
                 @TypeOf(s.transcript),
                 &fin_plain,
-                &s.client_finished_key.data,
+                &client_finished_key.data,
                 &th,
             );
         },
@@ -13296,7 +13327,7 @@ test "deinit leaves the server's leaf key storage to the caller" {
         .random = .zero,
     });
     defer client.deinit();
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     var client_out: [4096]u8 = undefined;
     const ch_record = try client.start(&client_out);
     client.completeWrite();

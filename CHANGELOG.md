@@ -23,6 +23,21 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `ClientHandshake.policy` is removed; the single
+  `certificate.Policy` lives in `ClientHandshake.core.policy`, and
+  `processFlight(payload, policy)` still overrides it per flight.
+  `certificate.verifyCertificateVerify` now takes `?signature.OfferedSchemes`
+  (the 2-byte mask `handshake_core.Client` retains) instead of a
+  `SignatureScheme` slice. The handshake suite state is a tagged handshake /
+  application epoch union, and the server keeps no parsed peer-share array;
+  `handshake_core.peer_share_storage_len` grows by 17 bytes for a self-describing
+  entry header. On aarch64-linux `Suite` shrinks 616 -> 472 bytes on OpenSSL and
+  AWS-LC (608 -> 464 BoringSSL, 656 -> 512 native), `ServerHandshake` 2,416 ->
+  2,080 and `ClientHandshake` 2,104 -> 1,768 on OpenSSL (AWS-LC 3,808 / 3,496,
+  BoringSSL 3,776 / 3,464, native 3,536 / 3,360), `handshake_core.Client`
+  1,712 -> 1,432 (BoringSSL 1,704 -> 1,424, native 1,904 -> 1,616), and
+  `handshake_core.Server` 2,064 -> 1,728 (BoringSSL 2,056 -> 1,720, native
+  2,112 -> 1,776) (#274).
 - **Breaking:** `ClientHandshake` and `ServerHandshake` no longer embed a
   2,594-byte leaf public key in their phase union. Certificate-authenticated
   callers bind `Config.leaf_key_storage` (or `StorageBinding.leaf_key_storage`)

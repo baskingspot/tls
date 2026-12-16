@@ -260,7 +260,7 @@ pub fn clientInitInsecureImpl(
     // self-referential slice stays valid until baskingspot_tls_client_deinit.
     if (host_to_use) |h| {
         @memcpy(c.host_name_buf[0..h.len], h);
-        c.handshake.policy.host_name = c.host_name_buf[0..h.len];
+        c.handshake.core.policy.host_name = c.host_name_buf[0..h.len];
     }
     return .ok;
 }
@@ -1227,7 +1227,7 @@ test "capi: init installs the caller's clock and keeps the leaf purpose policy" 
     ));
     defer _ = clientDeinitImpl(&storage);
 
-    const policy = asClient(&storage).?.policy;
+    const policy = asClient(&storage).?.core.policy;
     try testing.expectEqual(@as(i64, now_sec), policy.now_sec);
     try testing.expectEqual(.server_auth, policy.leaf_usage);
     try testing.expect(policy.insecure_no_chain_anchor);

@@ -82,26 +82,10 @@ fn deriveHandshakeSecrets(
     suite: *suite_state.Suite,
     dhe: []const u8,
     psk: ?[]const u8,
-) aead.Error!void {
+) void {
     switch (suite.*) {
         .buffering => unreachable,
-        inline .sha256, .sha384 => |*arm| {
-            const H = @TypeOf(arm.*).Hkdf;
-            arm.handshake_secret = H.handshakeSecretFor(psk, dhe);
-            const th: H.TranscriptHash = .init(arm.transcript.peek());
-            var handshake_key: H.Keyed = .init(&arm.handshake_secret.data);
-            defer handshake_key.secureZero();
-            arm.client_hs_secret = H.deriveSecretKeyed(&handshake_key, "c hs traffic", &th);
-            arm.server_hs_secret = H.deriveSecretKeyed(&handshake_key, "s hs traffic", &th);
-            // The Finished MAC needs the finished key derived from the same
-            // traffic secret; no record layer is wanted here.
-            var server_key: H.Keyed = .init(&arm.server_hs_secret.data);
-            defer server_key.secureZero();
-            H.finishedKeyKeyed(&server_key, &arm.server_finished_key);
-            var client_key: H.Keyed = .init(&arm.client_hs_secret.data);
-            defer client_key.secureZero();
-            H.finishedKeyKeyed(&client_key, &arm.client_finished_key);
-        },
+        inline .sha256, .sha384 => |*arm| arm.deriveHandshake(psk, dhe),
     }
 }
 
@@ -115,8 +99,14 @@ fn copyHandshakeSecrets(suite: *const suite_state.Suite) ?HandshakeSecrets {
                 .client = @splat(0),
                 .server = @splat(0),
             };
-            @memcpy(secrets.client[0..secrets.len], arm.client_hs_secret.data[0..secrets.len]);
-            @memcpy(secrets.server[0..secrets.len], arm.server_hs_secret.data[0..secrets.len]);
+            @memcpy(
+                secrets.client[0..secrets.len],
+                arm.clientHandshakeSecret().data[0..secrets.len],
+            );
+            @memcpy(
+                secrets.server[0..secrets.len],
+                arm.serverHandshakeSecret().data[0..secrets.len],
+            );
             break :blk secrets;
         },
     };
@@ -286,6 +276,14 @@ pub const Error = error{
         PskTooLong,
     };
 
+/// RFC 6066 §3 — SNI value from the configured host name. An address literal
+/// is never sent as server_name.
+fn sniHost(policy: *const certificate.Policy) ?[]const u8 {
+    const name = policy.host_name orelse return null;
+    if (Certificate.Parsed.isAddressLiteral(name)) return null;
+    return name;
+}
+
 pub const Client = struct {
     /// Transcript and key schedule. The client starts buffering both candidate
     /// hashes because the suite is unknown until ServerHello (RFC 8446 §4.4.1).
@@ -295,8 +293,6 @@ pub const Client = struct {
     /// ALPN protocols offered, in preference order. Borrowed from the caller;
     /// the selected protocol is a slice of this list.
     alpn: []const []const u8,
-    /// The SNI value to preserve across HelloRetryRequest.
-    server_name: ?[]const u8,
     /// The extensions offered in ClientHello, used to validate the response.
     offered: extension_type.OfferedExtensions,
     /// RFC 8449 §4 — retained verbatim across HelloRetryRequest.
@@ -310,7 +306,7 @@ pub const Client = struct {
     /// Client credentials, used only after a CertificateRequest.
     credentials: ?Credentials,
     /// CertificateVerify schemes offered in ClientHello.signature_algorithms.
-    offered_client_signature_schemes: OfferedSignatureSchemesBuffer,
+    offered_client_signature_schemes: signature.OfferedSchemes,
     /// Effective certificate signature schemes from ClientHello.
     offered_cert_signature_schemes: signature.OfferedCertificateSchemes,
     queue: level.Queue,
@@ -347,8 +343,6 @@ pub const Client = struct {
     /// The most recent peer alert remains available during and after the handshake.
     last_alert: ?alert.Alert,
 
-    const OfferedSignatureSchemesBuffer = buffer.Array(SignatureScheme, 64);
-    const OfferedSuitesBuffer = buffer.Array(CipherSuite, 8);
     const LegacySessionIdBuffer = buffer.Array(u8, 32);
 
     const EarlySecret = struct {
@@ -375,8 +369,11 @@ pub const Client = struct {
     };
 
     const ClientHelloOffer = struct {
+        /// The SNI value carried by the first flight (or configured), repeated
+        /// verbatim in ClientHello2 after a HelloRetryRequest (RFC 8446 §4.1.2).
+        server_name: ?[]const u8,
         legacy_session_id: LegacySessionIdBuffer,
-        suites: OfferedSuitesBuffer,
+        suites: std.EnumSet(CipherSuite),
         groups: client_hello.SupportedGroups,
         key_shares: client_hello.SupportedGroups,
     };
@@ -472,10 +469,6 @@ pub const Client = struct {
             .psk_suite = null,
             .psk_alpn = "",
             .alpn = &.{},
-            .server_name = if (policy.host_name) |name|
-                if (Certificate.Parsed.isAddressLiteral(name)) null else name
-            else
-                null,
             .early = null,
             .keypairs = null,
             .hybrid = .empty,
@@ -752,11 +745,12 @@ pub const Client = struct {
             .suites = .empty,
             .groups = .empty,
             .key_shares = .empty,
+            .server_name = sniHost(&self.policy),
         };
         const parsed = client_hello.parse(msg, .{}) catch {
-            self.offered_client_signature_schemes.appendSlice(
+            self.offered_client_signature_schemes.captureSchemes(
                 capabilities.current.certificate_verify_schemes,
-            ) catch unreachable;
+            );
             self.offered_cert_signature_schemes.captureSchemes(
                 capabilities.current.certificate_signature_schemes,
             );
@@ -766,7 +760,7 @@ pub const Client = struct {
         self.record_size_limit = parsed.record_size_limit;
         // Encoders retain the caller's configured hostname. The parsed name
         // borrows the ClientHello buffer, which may be reused for ClientHello2.
-        if (self.server_name == null) self.server_name = parsed.server_name;
+        if (offer.server_name == null) offer.server_name = parsed.server_name;
         self.offered_cert_signature_schemes.capture(parsed.certificateSignatureSchemes());
         offer.legacy_session_id.appendSlice(parsed.legacy_session_id) catch
             return error.HandshakeBufferTooShort;
@@ -780,25 +774,19 @@ pub const Client = struct {
         while (suite_index < parsed.cipher_suites.len) : (suite_index += 2) {
             const wire_suite = memx.readInt(u16, parsed.cipher_suites[suite_index..][0..2]);
             const suite = CipherSuite.fromWire(wire_suite) orelse continue;
-            offer.suites.append(suite) catch return error.HandshakeBufferTooShort;
+            offer.suites.insert(suite);
         }
-        try self.captureOfferedSchemes(parsed.signature_schemes);
+        self.captureOfferedSchemes(parsed.signature_schemes);
         return offer;
     }
 
-    fn captureOfferedSchemes(self: *Client, wire_schemes: []const u8) Error!void {
+    fn captureOfferedSchemes(self: *Client, wire_schemes: []const u8) void {
         var index: u32 = 0;
         while (index < wire_schemes.len) : (index += 2) {
             const wire_scheme = memx.readInt(u16, wire_schemes[index..][0..2]);
             const scheme: SignatureScheme = @fromBackingInt(wire_scheme);
             if (!capabilities.supportsCertificateVerifyScheme(scheme)) continue;
-            if (mem.findScalar(
-                SignatureScheme,
-                self.offered_client_signature_schemes.constSlice(),
-                scheme,
-            ) != null) continue;
-            self.offered_client_signature_schemes.append(scheme) catch
-                return error.HandshakeBufferTooShort;
+            self.offered_client_signature_schemes.insert(scheme);
         }
     }
 
@@ -915,11 +903,8 @@ pub const Client = struct {
 
     fn validateServerHelloOffer(self: *const Client, parsed: server_hello.ServerHello) Error!void {
         const waiting = &self.phase.wait_server_hello;
-        if (mem.findScalar(
-            CipherSuite,
-            waiting.offer.suites.constSlice(),
-            parsed.cipher_suite,
-        ) == null) return error.UnsupportedCipherSuite;
+        if (!waiting.offer.suites.contains(parsed.cipher_suite))
+            return error.UnsupportedCipherSuite;
         if (!waiting.offer.groups.contains(parsed.key_share.group()))
             return error.UnsupportedKeyShareGroup;
         if (self.hybrid.classical_fallback == .reject and
@@ -1118,7 +1103,7 @@ pub const Client = struct {
             msg,
             leaf,
             transcript.slice(),
-            self.offered_client_signature_schemes.constSlice(),
+            self.offered_client_signature_schemes,
         );
         self.suite.update(msg);
         const saved_flight = verified.flight;
@@ -1159,7 +1144,6 @@ pub const Client = struct {
         );
         self.keypairs = keypairs;
         self.alpn = alpn;
-        self.server_name = host;
         const encoded = try client_hello.encode(out, .{
             .random = random,
             .cipher_suites = self.cipher_suites,
@@ -1178,6 +1162,7 @@ pub const Client = struct {
             .extra_extensions = extras,
         });
         try self.start(encoded);
+        self.phase.wait_server_hello.offer.server_name = host;
         self.installServerHelloKemKeys(&new_kem, &new_standalone);
         return encoded;
     }
@@ -1362,7 +1347,6 @@ pub const Client = struct {
         );
         self.keypairs = keypairs;
         self.alpn = alpn;
-        self.server_name = host;
         const result = try client_hello.encodeWithPsk(out, .{
             .random = random,
             .cipher_suites = self.cipher_suites,
@@ -1387,6 +1371,7 @@ pub const Client = struct {
         });
         patchInitialPskBinder(psk, suite, kind, result);
         try self.start(result.msg);
+        self.phase.wait_server_hello.offer.server_name = host;
         self.phase.wait_server_hello.psk = .{
             .secret = psk,
             .identity = identity,
@@ -1424,11 +1409,8 @@ pub const Client = struct {
             hrr,
             waiting.offer.legacy_session_id.constSlice(),
         );
-        if (mem.findScalar(
-            CipherSuite,
-            waiting.offer.suites.constSlice(),
-            parsed.cipher_suite,
-        ) == null) return error.UnsupportedCipherSuite;
+        if (!waiting.offer.suites.contains(parsed.cipher_suite))
+            return error.UnsupportedCipherSuite;
         const selected_group = parsed.selected_group orelse return error.IllegalParameter;
         // RFC 8446 §4.1.4 — the HHR may only name a group ClientHello1
         // advertised, and one it did not already key. The record adapter in
@@ -1581,7 +1563,7 @@ pub const Client = struct {
             .p384_public_key = if (keypairs.p384) |pair| pair.public_key else null,
             .selected_group = group,
             .cookie = retry.cookie,
-            .server_name = self.server_name,
+            .server_name = retry.offer.server_name,
             .alpn_protocols = self.alpn,
             .hybrid_groups = self.hybrid.supported_groups,
             .hybrid_share = share,
@@ -1646,12 +1628,16 @@ pub const Client = struct {
         const transcript = self.transcriptHash();
         const msg = switch (self.suite) {
             .buffering => return error.UnexpectedMessage,
-            inline .sha256, .sha384 => |*arm| try finished.encode(
-                @TypeOf(arm.transcript),
-                out[position..],
-                &arm.client_finished_key.data,
-                transcript.slice(),
-            ),
+            inline .sha256, .sha384 => |*arm| blk: {
+                var key = arm.clientFinishedKey();
+                defer key.secureZero();
+                break :blk try finished.encode(
+                    @TypeOf(arm.transcript),
+                    out[position..],
+                    &key.data,
+                    transcript.slice(),
+                );
+            },
         };
         try self.deriveApplicationSecrets(app_transcript.slice());
         self.suite.update(msg);
@@ -1726,40 +1712,20 @@ pub const Client = struct {
 
     fn deriveHandshakeKeys(self: *Client, dhe: []const u8, psk: ?[]const u8) Error!void {
         if (self.suite == .buffering) return error.UnexpectedMessage;
-        try deriveHandshakeSecrets(&self.suite, dhe, psk);
+        deriveHandshakeSecrets(&self.suite, dhe, psk);
     }
 
     fn deriveApplicationSecrets(self: *Client, transcript_hash: []const u8) Error!void {
         switch (self.suite) {
             .buffering => return error.UnexpectedMessage,
-            inline .sha256, .sha384 => |*arm| {
-                const H = @TypeOf(arm.*).Hkdf;
-                var bytes: [H.prk_len]u8 = undefined;
-                @memcpy(&bytes, transcript_hash[0..H.prk_len]);
-                const transcript: H.TranscriptHash = .init(bytes);
-                var master = H.masterSecret(arm.handshake_secret);
-                defer master.secureZero();
-                var key: H.Keyed = .init(&master.data);
-                defer key.secureZero();
-                arm.client_app_secret = H.deriveSecretKeyed(&key, "c ap traffic", &transcript);
-                arm.server_app_secret = H.deriveSecretKeyed(&key, "s ap traffic", &transcript);
-            },
+            inline .sha256, .sha384 => |*arm| arm.deriveApplicationSecrets(transcript_hash),
         }
     }
 
     fn deriveResumptionMaster(self: *Client) void {
         switch (self.suite) {
             .buffering => {},
-            inline .sha256, .sha384 => |*arm| {
-                const H = @TypeOf(arm.*).Hkdf;
-                const transcript: H.TranscriptHash = .init(arm.transcript.peek());
-                var master = H.masterSecret(arm.handshake_secret);
-                defer master.secureZero();
-                var key: H.Keyed = .init(&master.data);
-                defer key.secureZero();
-                arm.resumption_master = H.deriveSecretKeyed(&key, "res master", &transcript);
-                arm.resumption_master_valid = true;
-            },
+            inline .sha256, .sha384 => |*arm| arm.deriveResumptionMaster(),
         }
     }
 
@@ -1775,8 +1741,8 @@ pub const Client = struct {
             .buffering => unreachable,
             inline .sha256, .sha384 => |*arm| {
                 const len = @TypeOf(arm.*).Hkdf.prk_len;
-                keep.setClientApplication(arm.client_app_secret.data[0..len]);
-                keep.setServerApplication(arm.server_app_secret.data[0..len]);
+                keep.setClientApplication(arm.clientAppSecret().data[0..len]);
+                keep.setServerApplication(arm.serverAppSecret().data[0..len]);
             },
         }
     }
@@ -1789,15 +1755,24 @@ pub const Client = struct {
         if (!self.isConnected()) return null;
         return switch (self.suite) {
             .buffering => null,
-            inline .sha256, .sha384 => |*arm| blk: {
-                var secrets: HandshakeSecrets = .{
-                    .len = @TypeOf(arm.*).Hkdf.prk_len,
-                    .client = @splat(0),
-                    .server = @splat(0),
-                };
-                @memcpy(secrets.client[0..secrets.len], arm.client_app_secret.data[0..secrets.len]);
-                @memcpy(secrets.server[0..secrets.len], arm.server_app_secret.data[0..secrets.len]);
-                break :blk secrets;
+            inline .sha256, .sha384 => |*arm| switch (arm.epoch) {
+                .handshake => null,
+                .application => blk: {
+                    var secrets: HandshakeSecrets = .{
+                        .len = @TypeOf(arm.*).Hkdf.prk_len,
+                        .client = @splat(0),
+                        .server = @splat(0),
+                    };
+                    @memcpy(
+                        secrets.client[0..secrets.len],
+                        arm.clientAppSecret().data[0..secrets.len],
+                    );
+                    @memcpy(
+                        secrets.server[0..secrets.len],
+                        arm.serverAppSecret().data[0..secrets.len],
+                    );
+                    break :blk secrets;
+                },
             },
         };
     }
@@ -1806,10 +1781,10 @@ pub const Client = struct {
         return switch (self.suite) {
             .buffering => null,
             inline .sha256, .sha384 => |*arm| blk: {
-                if (!arm.resumption_master_valid) break :blk null;
+                if (!arm.resumptionMasterValid()) break :blk null;
                 var out: [48]u8 = @splat(0);
                 const len = @TypeOf(arm.*).Hkdf.prk_len;
-                @memcpy(out[0..len], arm.resumption_master.data[0..len]);
+                @memcpy(out[0..len], arm.resumptionMasterPrk().data[0..len]);
                 break :blk out;
             },
         };
@@ -1818,13 +1793,8 @@ pub const Client = struct {
     pub fn resumptionPsk(self: *const Client, nonce: []const u8, out: []u8) Error!void {
         switch (self.suite) {
             .buffering => return error.UnexpectedMessage,
-            inline .sha256, .sha384 => |*arm| {
-                if (!arm.resumption_master_valid) return error.UnexpectedMessage;
-                const H = @TypeOf(arm.*).Hkdf;
-                var key: H.Keyed = .init(&arm.resumption_master.data);
-                defer key.secureZero();
-                H.expandLabelKeyed(out[0..H.prk_len], "resumption", nonce, &key);
-            },
+            inline .sha256, .sha384 => |*arm| arm.resumptionPsk(nonce, out) catch
+                return error.UnexpectedMessage,
         }
     }
 
@@ -1933,12 +1903,16 @@ pub const Client = struct {
     fn verifyFinished(self: *Client, msg: []const u8, transcript_hash: []const u8) Error!void {
         switch (self.suite) {
             .buffering => return error.UnexpectedMessage,
-            inline .sha256, .sha384 => |*arm| try finished.verify(
-                @TypeOf(arm.transcript),
-                msg,
-                &arm.server_finished_key.data,
-                transcript_hash,
-            ),
+            inline .sha256, .sha384 => |*arm| {
+                var key = arm.serverFinishedKey();
+                defer key.secureZero();
+                try finished.verify(
+                    @TypeOf(arm.transcript),
+                    msg,
+                    &key.data,
+                    transcript_hash,
+                );
+            },
         }
     }
 
@@ -2282,15 +2256,15 @@ test "core client: a wrong-level ServerHello is refused" {
 /// The server's plaintext half: accept the ClientHello, queue the ServerHello,
 /// derive the same handshake traffic secrets the client derives.
 /// Storage for every classical, RFC 10024 hybrid, and standalone KEM share a
-/// ClientHello can carry. Two bytes retain each group tag without truncation.
-pub const peer_share_storage_len = 32 + 65 + 97 +
+/// ClientHello can carry. Each entry is `group: u16 || length: u16 || bytes`,
+/// after a one-byte entry count, so the storage describes itself and the
+/// server needs no parsed-share array beside it. The maximum is eight entries:
+/// three classical, three hybrid, and two standalone KEM shares.
+const max_peer_shares = 8;
+pub const peer_share_storage_len = 1 + 32 + 65 + 97 +
     3 * hybrid_kex.max_client_share_len +
-    2 * kem_kex.max_client_share_len + 16;
-
-pub const PeerShare = struct {
-    group: kex.NamedGroup,
-    bytes: []const u8,
-};
+    2 * kem_kex.max_client_share_len +
+    max_peer_shares * 4;
 
 pub const Server = struct {
     suite: suite_state.Suite,
@@ -2303,8 +2277,6 @@ pub const Server = struct {
     /// Certificate and CertificateVerify. Empty until `useLeafKeyStorage`;
     /// only needed when `client_auth != .none`.
     leaf_key_storage: []u8,
-    peer_shares: [8]PeerShare,
-    peer_share_count: u8,
     allowed_extensions: []const extension_type.ExtraExtension,
     extension_sink: ?*extension_type.ExtensionSink,
     send_extensions: []const extension_type.ExtraExtension,
@@ -2573,8 +2545,6 @@ pub const Server = struct {
             .keypairs = null,
             .peer_share_storage = &.{},
             .leaf_key_storage = &.{},
-            .peer_shares = undefined,
-            .peer_share_count = 0,
             .allowed_extensions = &.{},
             .extension_sink = null,
             .send_extensions = &.{},
@@ -2600,7 +2570,6 @@ pub const Server = struct {
         if (self.keypairs) |*keypairs| keypairs.secureZero();
         self.keypairs = null;
         self.zeroPhaseSecrets();
-        self.peer_share_count = 0;
         self.peer_share_storage = &.{};
         self.suite.secureZero();
         self.queue.clear();
@@ -3210,9 +3179,9 @@ pub const Server = struct {
     }
 
     fn retainPeerShares(self: *Server, parsed: client_hello.Parsed) Error!void {
-        self.peer_share_count = 0;
         if (self.peer_share_storage.len == 0) return;
-        var used: u32 = 0;
+        self.peer_share_storage[0] = 0;
+        var used: u32 = 1;
         const classical = [_]struct { group: kex.NamedGroup, bytes: ?[]const u8 }{
             .{ .group = .x25519, .bytes = if (parsed.public_key) |key| &key.data else null },
             .{
@@ -3239,20 +3208,19 @@ pub const Server = struct {
         bytes: []const u8,
         used: *u32,
     ) Error!void {
-        const required: u32 = @intCast(bytes.len + 2);
+        const count = self.peer_share_storage[0];
+        if (count == max_peer_shares) return error.PeerShareStorageTooSmall;
+        const required: u32 = @intCast(4 + bytes.len);
         assert(used.* <= self.peer_share_storage.len);
         if (required > self.peer_share_storage.len - used.*)
             return error.PeerShareStorageTooSmall;
-        if (self.peer_share_count == self.peer_shares.len) return error.PeerShareStorageTooSmall;
-        memx.writeInt(u16, self.peer_share_storage[used.*..][0..2], @backingInt(group));
-        used.* += 2;
-        @memcpy(self.peer_share_storage[used.*..][0..bytes.len], bytes);
-        self.peer_shares[self.peer_share_count] = .{
-            .group = group,
-            .bytes = self.peer_share_storage[used.*..][0..bytes.len],
-        };
-        used.* += @intCast(bytes.len);
-        self.peer_share_count += 1;
+        assert(bytes.len <= std.math.maxInt(u16));
+        const entry = self.peer_share_storage[used.*..];
+        memx.writeInt(u16, entry[0..2], @backingInt(group));
+        memx.writeInt(u16, entry[2..4], @intCast(bytes.len));
+        @memcpy(entry[4..][0..bytes.len], bytes);
+        used.* += required;
+        self.peer_share_storage[0] = count + 1;
     }
 
     pub const group_preference = [_]kex.NamedGroup{ .x25519, .secp256r1, .secp384r1 };
@@ -3368,8 +3336,21 @@ pub const Server = struct {
     }
 
     fn peerShare(self: *const Server, group: kex.NamedGroup) ?[]const u8 {
-        for (self.peer_shares[0..self.peer_share_count]) |share| {
-            if (share.group == group) return share.bytes;
+        const storage = self.peer_share_storage;
+        if (storage.len == 0) return null;
+        const count = storage[0];
+        assert(count <= max_peer_shares);
+        var offset: usize = 1;
+        var index: u8 = 0;
+        while (index < count) : (index += 1) {
+            assert(offset + 4 <= storage.len);
+            const tag = memx.readInt(u16, storage[offset..][0..2]);
+            const len: usize = memx.readInt(u16, storage[offset + 2 ..][0..2]);
+            const start = offset + 4;
+            const end = start + len;
+            assert(end <= storage.len);
+            if (tag == @backingInt(group)) return storage[start..end];
+            offset = end;
         }
         return null;
     }
@@ -3637,7 +3618,7 @@ pub const Server = struct {
             negotiation.pending_psk_secret.constSlice()
         else
             null;
-        try deriveHandshakeSecrets(&self.suite, dhe, psk);
+        deriveHandshakeSecrets(&self.suite, dhe, psk);
         // The PSK is never needed past handshake-secret derivation; wipe it
         // before transitioning out of wait_server_hello.
         negotiation.pending_psk_secret.secureZero();
@@ -3875,12 +3856,16 @@ pub const Server = struct {
         const transcript = self.transcriptHash();
         const msg = switch (self.suite) {
             .buffering => return error.UnexpectedMessage,
-            inline .sha256, .sha384 => |*arm| try finished.encode(
-                @TypeOf(arm.transcript),
-                out[position.*..],
-                &arm.server_finished_key.data,
-                transcript.slice(),
-            ),
+            inline .sha256, .sha384 => |*arm| blk: {
+                var key = arm.serverFinishedKey();
+                defer key.secureZero();
+                break :blk try finished.encode(
+                    @TypeOf(arm.transcript),
+                    out[position.*..],
+                    &key.data,
+                    transcript.slice(),
+                );
+            },
         };
         try self.queue.push(.{ .message = .{ .level = .handshake, .bytes = msg } });
         position.* += @intCast(msg.len);
@@ -4002,12 +3987,14 @@ pub const Server = struct {
         assert(verify.leaf_len <= self.leaf_key_storage.len);
         const leaf = self.leaf_key_storage[0..verify.leaf_len];
         const transcript = self.transcriptHash();
+        var offered: signature.OfferedSchemes = .empty;
+        offered.captureSchemes(capabilities.current.certificate_verify_schemes);
         try certificate.verifyCertificateVerify(
             .client,
             msg,
             leaf,
             transcript.slice(),
-            capabilities.current.certificate_verify_schemes,
+            offered,
         );
         self.suite.update(msg);
         const saved_flight = verify.flight;
@@ -4018,12 +4005,16 @@ pub const Server = struct {
         const transcript = self.transcriptHash();
         switch (self.suite) {
             .buffering => return error.UnexpectedMessage,
-            inline .sha256, .sha384 => |*arm| try finished.verify(
-                @TypeOf(arm.transcript),
-                msg,
-                &arm.client_finished_key.data,
-                transcript.slice(),
-            ),
+            inline .sha256, .sha384 => |*arm| {
+                var key = arm.clientFinishedKey();
+                defer key.secureZero();
+                try finished.verify(
+                    @TypeOf(arm.transcript),
+                    msg,
+                    &key.data,
+                    transcript.slice(),
+                );
+            },
         }
         self.suite.update(msg);
         self.deriveResumptionMaster();
@@ -4062,21 +4053,24 @@ pub const Server = struct {
             .wait_client_hello, .wait_client_hello2, .wait_server_hello, .wait_flight => null,
             else => switch (self.suite) {
                 .buffering => null,
-                inline .sha256, .sha384 => |*arm| blk: {
-                    var secrets: HandshakeSecrets = .{
-                        .len = @TypeOf(arm.*).Hkdf.prk_len,
-                        .client = @splat(0),
-                        .server = @splat(0),
-                    };
-                    @memcpy(
-                        secrets.client[0..secrets.len],
-                        arm.client_app_secret.data[0..secrets.len],
-                    );
-                    @memcpy(
-                        secrets.server[0..secrets.len],
-                        arm.server_app_secret.data[0..secrets.len],
-                    );
-                    break :blk secrets;
+                inline .sha256, .sha384 => |*arm| switch (arm.epoch) {
+                    .handshake => null,
+                    .application => blk: {
+                        var secrets: HandshakeSecrets = .{
+                            .len = @TypeOf(arm.*).Hkdf.prk_len,
+                            .client = @splat(0),
+                            .server = @splat(0),
+                        };
+                        @memcpy(
+                            secrets.client[0..secrets.len],
+                            arm.clientAppSecret().data[0..secrets.len],
+                        );
+                        @memcpy(
+                            secrets.server[0..secrets.len],
+                            arm.serverAppSecret().data[0..secrets.len],
+                        );
+                        break :blk secrets;
+                    },
                 },
             },
         };
@@ -4085,34 +4079,14 @@ pub const Server = struct {
     fn deriveApplicationSecrets(self: *Server, transcript_hash: []const u8) Error!void {
         switch (self.suite) {
             .buffering => return error.UnexpectedMessage,
-            inline .sha256, .sha384 => |*arm| {
-                const H = @TypeOf(arm.*).Hkdf;
-                var bytes: [H.prk_len]u8 = undefined;
-                @memcpy(&bytes, transcript_hash[0..H.prk_len]);
-                const transcript: H.TranscriptHash = .init(bytes);
-                var master = H.masterSecret(arm.handshake_secret);
-                defer master.secureZero();
-                var key: H.Keyed = .init(&master.data);
-                defer key.secureZero();
-                arm.client_app_secret = H.deriveSecretKeyed(&key, "c ap traffic", &transcript);
-                arm.server_app_secret = H.deriveSecretKeyed(&key, "s ap traffic", &transcript);
-            },
+            inline .sha256, .sha384 => |*arm| arm.deriveApplicationSecrets(transcript_hash),
         }
     }
 
     fn deriveResumptionMaster(self: *Server) void {
         switch (self.suite) {
             .buffering => {},
-            inline .sha256, .sha384 => |*arm| {
-                const H = @TypeOf(arm.*).Hkdf;
-                const transcript: H.TranscriptHash = .init(arm.transcript.peek());
-                var master = H.masterSecret(arm.handshake_secret);
-                defer master.secureZero();
-                var key: H.Keyed = .init(&master.data);
-                defer key.secureZero();
-                arm.resumption_master = H.deriveSecretKeyed(&key, "res master", &transcript);
-                arm.resumption_master_valid = true;
-            },
+            inline .sha256, .sha384 => |*arm| arm.deriveResumptionMaster(),
         }
     }
 
@@ -4173,12 +4147,8 @@ pub const Server = struct {
         switch (self.suite) {
             .buffering => return error.UnexpectedMessage,
             inline .sha256, .sha384 => |*arm| {
-                if (!arm.resumption_master_valid) return error.UnexpectedMessage;
-                const H = @TypeOf(arm.*).Hkdf;
-                var key: H.Keyed = .init(&arm.resumption_master.data);
-                defer key.secureZero();
-                H.expandLabelKeyed(out[0..H.prk_len], "resumption", nonce, &key);
-                return out[0..H.prk_len];
+                arm.resumptionPsk(nonce, out) catch return error.UnexpectedMessage;
+                return out[0..@TypeOf(arm.*).Hkdf.prk_len];
             },
         }
     }

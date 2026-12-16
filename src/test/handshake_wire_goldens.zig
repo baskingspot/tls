@@ -222,7 +222,7 @@ fn goldenClient(keypairs: tls.KeyPairs) tls.ClientHandshake {
     });
     // The pinned transcript is about the record path, not the trust store, and
     // `host_name = null` already disables the reference-identity check.
-    client.policy.insecure_no_chain_anchor = true;
+    client.core.policy.insecure_no_chain_anchor = true;
     return client;
 }
 
