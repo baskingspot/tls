@@ -6,6 +6,7 @@ const assert = std.debug.assert;
 const print = std.debug.print;
 const mem = std.mem;
 const testing = std.testing;
+const builtin = @import("builtin");
 
 const backend = @import("crypto");
 const Sha256 = backend.sha2.Sha256;
@@ -6679,16 +6680,19 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
 // ServerHandshake per worker and one EstablishedSession per live connection.
 // #275 shrank the session to the two directional layers plus application
 // secrets: 176 B on OpenSSL (was 808 B), 1,328 B on AWS-LC, 1,312 B on
-// BoringSSL, and 1,104 B on native. #269 removed the inline 2,594-byte leaf
-// public key from `handshake_core.Server.Phase`, shrinking the engine by
-// 2,344 B on every libcrypto lane. Keep the strong ratio on every backend.
+// BoringSSL, and 1,104 B on native aarch64 (1,408 B on native x86_64, where
+// crypto's AES-GCM key cache is 576 B aligned to 64). #269 removed the inline
+// 2,594-byte leaf public key from `handshake_core.Server.Phase`, shrinking the
+// engine by 2,344 B on every libcrypto lane. Keep the strong ratio on every
+// backend: 3 on aarch64 native (1,104 / 3,536 = 3.20x), 2 on x86_64 native
+// (1,408 / 4,032 = 2.86x) like the other inline-context backends.
 test "EstablishedSession: struct stays compact against the handshake engine" {
-    const ratio = switch (backend.active) {
+    const ratio: usize = switch (backend.active) {
         .openssl, .@"openssl-approved" => 11,
         .@"aws-lc", .@"aws-lc-approved", .boringssl => 2,
-        .native => 3,
+        .native => if (builtin.cpu.arch == .x86_64) 2 else 3,
     };
-    try testing.expect(@sizeOf(EstablishedSession) * ratio < @sizeOf(ServerHandshake));
+    comptime assert(@sizeOf(EstablishedSession) * ratio < @sizeOf(ServerHandshake));
 }
 
 fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
@@ -6727,7 +6731,8 @@ fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
 // no-reassembly fallback (-16,320 bytes with this layout). #275 replaced the
 // bidirectional RecordLayer with directional 32-byte OpenSSL contexts and the
 // full Suite with 98-byte AppSecrets (server -168 B, established -632 B on
-// OpenSSL; native sizes follow the crypto package's 464-byte AeadContext).
+// OpenSSL; native sizes follow the crypto package's 464-byte aarch64 / 576-byte
+// x86_64 AeadContext).
 // #271 moved the client's selected ALPN to the caller's offered slice,
 // dropping the 256-byte inline buffer from ClientHandshake (4,976 -> 4,720
 // OpenSSL, 6,528 -> 6,272 native), and added EstablishedClientSession (224
@@ -6754,6 +6759,32 @@ test "per-connection structs stay within their measured sizes" {
         suite: usize,
         record_tx: usize,
         record_rx: usize,
+    };
+    // Native x86_64 carries crypto's 576-byte, 64-byte-aligned AES-GCM key
+    // cache on each directional record layer (vs 464 B aligned to 16 on
+    // aarch64): Tx/Rx grow 144 B each and the engines round to 64-byte
+    // alignment. Measured sizes, Zig 0.17.1 Linux.
+    const native_ceiling: Ceiling = switch (builtin.cpu.arch) {
+        .x86_64 => .{
+            .server = 4032,
+            .core_server = 1776,
+            .established = 1408,
+            .client = 3840,
+            .established_client = 1472,
+            .suite = 512,
+            .record_tx = 640,
+            .record_rx = 640,
+        },
+        else => .{
+            .server = 3536,
+            .core_server = 1776,
+            .established = 1104,
+            .client = 3360,
+            .established_client = 1152,
+            .suite = 512,
+            .record_tx = 496,
+            .record_rx = 496,
+        },
     };
     const ceiling: Ceiling = switch (backend.active) {
         .openssl, .@"openssl-approved" => .{
@@ -6786,25 +6817,18 @@ test "per-connection structs stay within their measured sizes" {
             .record_tx = 600,
             .record_rx = 600,
         },
-        .native => .{
-            .server = 3536,
-            .core_server = 1776,
-            .established = 1104,
-            .client = 3360,
-            .established_client = 1152,
-            .suite = 512,
-            .record_tx = 496,
-            .record_rx = 496,
-        },
+        .native => native_ceiling,
     };
-    try testing.expect(@sizeOf(ServerHandshake) <= ceiling.server);
-    try testing.expect(@sizeOf(handshake_core.Server) <= ceiling.core_server);
-    try testing.expect(@sizeOf(EstablishedSession) <= ceiling.established);
-    try testing.expect(@sizeOf(ClientHandshake) <= ceiling.client);
-    try testing.expect(@sizeOf(EstablishedClientSession) <= ceiling.established_client);
-    try testing.expect(@sizeOf(Suite) <= ceiling.suite);
-    try testing.expect(@sizeOf(RecordLayer.Tx) <= ceiling.record_tx);
-    try testing.expect(@sizeOf(RecordLayer.Rx) <= ceiling.record_rx);
+    comptime {
+        assert(@sizeOf(ServerHandshake) <= ceiling.server);
+        assert(@sizeOf(handshake_core.Server) <= ceiling.core_server);
+        assert(@sizeOf(EstablishedSession) <= ceiling.established);
+        assert(@sizeOf(ClientHandshake) <= ceiling.client);
+        assert(@sizeOf(EstablishedClientSession) <= ceiling.established_client);
+        assert(@sizeOf(Suite) <= ceiling.suite);
+        assert(@sizeOf(RecordLayer.Tx) <= ceiling.record_tx);
+        assert(@sizeOf(RecordLayer.Rx) <= ceiling.record_rx);
+    }
 }
 
 // RFC 8446 §4.6.3, §5.1, §6.1 — the extracted session runs the same connected

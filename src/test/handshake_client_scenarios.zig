@@ -5,6 +5,7 @@ const crypto = std.crypto;
 const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
+const builtin = @import("builtin");
 
 const Sha256 = @import("crypto").sha2.Sha256;
 const fixtures = @import("fixtures");
@@ -1844,13 +1845,16 @@ test "extractEstablished: ticket matches the handshake engine with SNI and ALPN"
 //   OpenSSL    Client 1,432 / Phase 224 / ClientHandshake 1,768
 //   AWS-LC     Client 1,432 / Phase 224 / ClientHandshake 3,496
 //   BoringSSL  Client 1,424 / Phase 224 / ClientHandshake 3,464
-//   native     Client 1,616 / Phase 360 / ClientHandshake 3,360
+//   native     Client 1,616 / Phase 360 / ClientHandshake 3,360 aarch64,
+//              3,840 x86_64 (the directional record layers carry crypto's
+//              576-byte 64-byte-aligned AES-GCM key cache)
 test "client core and record engine stay within their measured sizes" {
     const Ceiling = struct {
         core_client: usize,
         client_phase: usize,
         client_handshake: usize,
     };
+    const native_handshake_ceiling: usize = if (builtin.cpu.arch == .x86_64) 3840 else 3360;
     const ceiling: Ceiling = switch (capabilities.active_backend) {
         .openssl, .@"openssl-approved" => .{
             .core_client = 1432,
@@ -1870,10 +1874,12 @@ test "client core and record engine stay within their measured sizes" {
         .native => .{
             .core_client = 1616,
             .client_phase = 360,
-            .client_handshake = 3360,
+            .client_handshake = native_handshake_ceiling,
         },
     };
-    try testing.expect(@sizeOf(tls.handshake_core.Client) <= ceiling.core_client);
-    try testing.expect(@sizeOf(tls.handshake_core.Client.Phase) <= ceiling.client_phase);
-    try testing.expect(@sizeOf(ClientHandshake) <= ceiling.client_handshake);
+    comptime {
+        assert(@sizeOf(tls.handshake_core.Client) <= ceiling.core_client);
+        assert(@sizeOf(tls.handshake_core.Client.Phase) <= ceiling.client_phase);
+        assert(@sizeOf(ClientHandshake) <= ceiling.client_handshake);
+    }
 }

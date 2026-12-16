@@ -846,7 +846,12 @@ test "ClientAppSecrets: compact copy ratchets both directions and derives ticket
     var from_app: [48]u8 = undefined;
     defer crypto.secureZero(u8, &from_app);
     try app.resumptionPsk("nonce", &from_app);
-    try testing.expectEqualSlices(u8, &expected_psk, &from_app);
+    // SHA-256 derives only prk_len bytes; the buffer tail is untouched.
+    try testing.expectEqualSlices(
+        u8,
+        expected_psk[0..hkdf.HkdfSha256.prk_len],
+        from_app[0..hkdf.HkdfSha256.prk_len],
+    );
 
     // An invalid master refuses ticket derivation instead of deriving garbage.
     app.aes_128_gcm_sha256.resumption_master_valid = false;

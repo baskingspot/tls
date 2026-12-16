@@ -9,6 +9,7 @@ const crypto = std.crypto;
 const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
+const builtin = @import("builtin");
 
 const backend = @import("crypto");
 const Sha256 = backend.sha2.Sha256;
@@ -5649,23 +5650,27 @@ fn expectSameSessionTicket(expected: SessionTicket, actual: SessionTicket) !void
 // one ClientHandshake per worker and one EstablishedClientSession per live
 // connection. 224 B on OpenSSL (vs 4,720 B ClientHandshake before #269, 1,768 B
 // after #274), 1,376 / 3,496 on AWS-LC, 1,360 / 3,464 on BoringSSL, and
-// 1,152 / 3,360 on native.
+// 1,152 / 3,360 on native aarch64 (1,472 / 3,840 on native x86_64, where the
+// crypto package's AES-GCM key cache is 576 B aligned to 64, not 464 B
+// aligned to 16).
 test "EstablishedClientSession: struct stays compact against the handshake engine" {
     const ratio = switch (backend.active) {
         .openssl, .@"openssl-approved" => 7,
         .@"aws-lc", .@"aws-lc-approved", .boringssl => 2,
         .native => 2,
     };
-    try testing.expect(@sizeOf(EstablishedClientSession) * ratio < @sizeOf(ClientHandshake));
     // The #271 OpenSSL target is <= 240 bytes; other lanes track the inline
     // backend AEAD context sizes.
     const ceiling: usize = switch (backend.active) {
         .openssl, .@"openssl-approved" => 240,
         .@"aws-lc", .@"aws-lc-approved" => 1392,
         .boringssl => 1376,
-        .native => 1184,
+        .native => if (builtin.cpu.arch == .x86_64) 1472 else 1152,
     };
-    try testing.expect(@sizeOf(EstablishedClientSession) <= ceiling);
+    comptime {
+        assert(@sizeOf(EstablishedClientSession) * ratio < @sizeOf(ClientHandshake));
+        assert(@sizeOf(EstablishedClientSession) <= ceiling);
+    }
 }
 
 // RFC 8446 §4.6.3, §5.1, §6.1 — the extracted client session runs the same

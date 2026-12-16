@@ -4,6 +4,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Io = std.Io;
 const testing = std.testing;
+const builtin = @import("builtin");
 
 const fixtures = @import("fixtures");
 const tls = @import("tls");
@@ -279,63 +280,80 @@ const suites = [_]tls.CipherSuite{
 // A live connection owns only its compact session; handshake-sized storage is
 // pooled independently by concurrent handshakes rather than by live slots.
 test "server storage: established slots exclude handshake scratch" {
-    try testing.expect(@sizeOf(Server) < 4 * 1024);
     // #275 flattened Engine/Established/state into inline fields, encoded
     // pending plaintext as an offset and length, and folded resumed into the
-    // flag set: OpenSSL 312 B, BoringSSL 1,448 B, AWS-LC 1,464 B, and native
-    // 1,248 B, at most 144 B over the embedded EstablishedSession.
-    try testing.expect(@sizeOf(Server) <= @sizeOf(tls.EstablishedSession) + 144);
-    try testing.expectEqual(@as(usize, 24), @sizeOf(tls.RecordBuffer));
+    // flag set: OpenSSL 312 B, BoringSSL 1,448 B, AWS-LC 1,464 B, native
+    // 1,248 B on aarch64 and 1,600 B on x86_64. The tail over the embedded
+    // EstablishedSession is at most 144 B rounded up to the slot alignment:
+    // native x86_64's 64-byte alignment rounds it to 192 B.
+    const server_slack: usize = comptime std.mem.alignForward(usize, 144, @alignOf(Server));
     // #270 shrank ServerHandshake below its old 4x headroom; the live slot is
     // still less than half the handshake engine on every backend. #269 removed
     // the inline 2,594-byte leaf public key: ServerHandshake 4,760 -> 2,416
     // OpenSSL, 4,144 AWS-LC, 4,112 BoringSSL, and 3,872 native. #274 shrank
     // the suite, dropped the parsed peer-share array, and trimmed unused
     // handshake fields: 2,080 OpenSSL, 3,808 AWS-LC, 3,776 BoringSSL, 3,536
-    // native.
+    // native aarch64, and 4,032 native x86_64 (crypto's x86_64 AES-GCM cache
+    // is 576 B aligned to 64, vs 464 B aligned to 16 on aarch64).
     const server_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
         .openssl, .@"openssl-approved" => 2080,
         .@"aws-lc", .@"aws-lc-approved" => 3808,
         .boringssl => 3776,
-        .native => 3536,
+        .native => if (builtin.cpu.arch == .x86_64) 4032 else 3536,
     };
-    try testing.expect(@sizeOf(tls.ServerHandshake) <= server_handshake_ceiling);
-    try testing.expect(@sizeOf(Server) * 2 < @sizeOf(tls.ServerHandshake));
-    try testing.expect(@sizeOf(Server.HandshakeScratch) > @sizeOf(tls.ServerHandshake));
     // #270 shares one 34,544-byte storage array for ClientHello reassembly and
     // the ServerHello response; splitting it back into separate reassembly and
     // flight-output arrays adds 20,354 bytes. #269 adds the 2,592-byte leaf
     // key storage to the scratch: OpenSSL 39,608 B, native 41,072 B. #274
-    // shrinks the engine by 336 B: OpenSSL 39,272 B, native 40,736 B.
-    try testing.expect(@sizeOf(Server.HandshakeScratch) < 42 * 1024);
+    // shrinks the engine by 336 B: OpenSSL 39,272 B, native 40,736 B aarch64
+    // and 41,280 B x86_64.
+    comptime {
+        assert(@sizeOf(Server) < 4 * 1024);
+        assert(@sizeOf(Server) <= @sizeOf(tls.EstablishedSession) + server_slack);
+        assert(@sizeOf(tls.RecordBuffer) == 24);
+        assert(@sizeOf(tls.ServerHandshake) <= server_handshake_ceiling);
+        assert(@sizeOf(Server) * 2 < @sizeOf(tls.ServerHandshake));
+        assert(@sizeOf(Server.HandshakeScratch) > @sizeOf(tls.ServerHandshake));
+        assert(@sizeOf(Server.HandshakeScratch) < 42 * 1024);
+    }
 }
 
 // #271 — a live client owns only its compact established session; the client
 // handshake engine and its reassembly buffer live in worker scratch, and the
 // eager SocketClient keeps its handshake scratch on init's stack.
 test "client storage: established slots exclude handshake scratch" {
-    // OpenSSL 368 B, native 1,296 B: exactly 144 B over the embedded
-    // EstablishedClientSession, mirroring Server.
-    try testing.expect(@sizeOf(TransportClient) <= @sizeOf(tls.EstablishedClientSession) + 144);
+    // OpenSSL 368 B, native 1,296 B on aarch64 and 1,664 B on x86_64: the
+    // 144-byte tail over the embedded EstablishedClientSession rounds up to
+    // the slot alignment (192 B on 64-byte-aligned x86_64), mirroring Server.
+    const client_slack: usize = comptime std.mem.alignForward(
+        usize,
+        144,
+        @alignOf(TransportClient),
+    );
     // #269 removed the inline 2,594-byte leaf public key and phase-scoped the
     // client KEM keys: ClientHandshake 4,720 -> 2,104 OpenSSL, 3,832 AWS-LC,
     // 3,800 BoringSSL, and 3,696 native. #274 shrinks it 336 B more: 1,768
-    // OpenSSL, 3,496 AWS-LC, 3,464 BoringSSL, and 3,360 native.
+    // OpenSSL, 3,496 AWS-LC, 3,464 BoringSSL, and 3,360 native aarch64,
+    // 3,840 native x86_64.
     const client_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
         .openssl, .@"openssl-approved" => 1768,
         .@"aws-lc", .@"aws-lc-approved" => 3496,
         .boringssl => 3464,
-        .native => 3360,
+        .native => if (builtin.cpu.arch == .x86_64) 3840 else 3360,
     };
-    try testing.expect(@sizeOf(tls.ClientHandshake) <= client_handshake_ceiling);
-    try testing.expect(@sizeOf(TransportClient) * 2 < @sizeOf(tls.ClientHandshake));
-    try testing.expect(@sizeOf(TransportClient.HandshakeScratch) > @sizeOf(tls.ClientHandshake));
-    // OpenSSL 69,896 B, native 71,488 B: the engine plus 64 KiB reassembly
-    // and the 2,592-byte leaf key storage. (#274 took 336 B off the engine.)
-    try testing.expect(@sizeOf(TransportClient.HandshakeScratch) < 73 * 1024);
-    // OpenSSL 33,936 B, native 34,864 B: compact client, record, and out.
-    try testing.expect(@sizeOf(SocketClient) < 36 * 1024);
-    try testing.expect(@sizeOf(SocketClient) < @sizeOf(tls.ClientHandshake) + 32 * 1024);
+    // OpenSSL 69,896 B, native 71,488 B aarch64 and 72,000 B x86_64: the
+    // engine plus 64 KiB reassembly and the 2,592-byte leaf key storage.
+    // (#274 took 336 B off the engine.) OpenSSL 33,936 B, native 34,864 B
+    // aarch64 and 35,264 B x86_64: compact client, record, and out.
+    comptime {
+        assert(@sizeOf(TransportClient) <= @sizeOf(tls.EstablishedClientSession) + client_slack);
+        assert(@sizeOf(tls.ClientHandshake) <= client_handshake_ceiling);
+        assert(@sizeOf(TransportClient) * 2 < @sizeOf(tls.ClientHandshake));
+        assert(@sizeOf(TransportClient.HandshakeScratch) > @sizeOf(tls.ClientHandshake));
+        assert(@sizeOf(TransportClient.HandshakeScratch) < 73 * 1024);
+        assert(@sizeOf(SocketClient) < 36 * 1024);
+        assert(@sizeOf(SocketClient) < @sizeOf(tls.ClientHandshake) + 32 * 1024);
+    }
 }
 
 // RFC 8446 §4.1, §4.4.4, §5.1. ALPN follows RFC 7301 §3.2.

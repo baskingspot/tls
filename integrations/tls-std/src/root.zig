@@ -29,6 +29,7 @@ const testing = std.testing;
 const mem = std.mem;
 const crypto = std.crypto;
 const posix = std.posix;
+const builtin = @import("builtin");
 
 const tls = @import("tls");
 /// Re-export tls so consumers of tls-std can reach the core if needed.
@@ -2399,7 +2400,8 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // Crypto now keeps both native ML-KEM key pairs and both standalone groups
     // are advertised. #275 replaced RecordLayer with directional layers and
     // EstablishedSession's Suite with AppSecrets, and crypto a6b830f shrank
-    // native KemKey to 65 B and AeadContext to 464 B. On aarch64-linux the
+    // native KemKey to 65 B and AeadContext to 464 B on aarch64 (576 B aligned
+    // to 64 on x86_64). On aarch64-linux the
     // largest layouts now measure OpenSSL Client 153_416 / Server 83_128 /
     // Scratch 37_536, AWS-LC 155_144 / 84_280 / 39_264, BoringSSL 155_112 /
     // 84_264 / 39_232, and native 154_976 / 84_080 / 38_992. The ceilings keep
@@ -2422,11 +2424,19 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // limit, and `sendPreparedApplicationData` encrypts it in place. A 27-byte
     // `control_out` carries post-handshake control records (KeyUpdate,
     // close_notify, alerts) so the reader cannot touch staged TX plaintext.
-    // On aarch64-linux Client/Server measure OpenSSL 66_800 / 66_768 and
-    // native 67_744 / 67_712. The ceilings leave 336 bytes over the native
-    // measurement for the larger AWS-LC/BoringSSL and x86_64 layouts.
-    try testing.expect(@sizeOf(Client) <= 68_080);
-    try testing.expect(@sizeOf(Server) <= 68_048);
+    // On aarch64-linux Client/Server measure OpenSSL 66_800 / 66_768,
+    // AWS-LC 67_952 / 67_920, BoringSSL 67_936 / 67_904, and native
+    // 67_744 / 67_712. Native x86_64 measures 68_160 / 68_096 because
+    // crypto's x86_64 AES-GCM key cache is 576 B aligned to 64 (vs 464 B
+    // aligned to 16 on aarch64), adding 144 B per directional record layer.
+    const client_ceiling: usize = switch (tls.capabilities.active_backend) {
+        .native => if (builtin.cpu.arch == .x86_64) 68_160 else 67_744,
+        else => 68_080,
+    };
+    const server_ceiling: usize = switch (tls.capabilities.active_backend) {
+        .native => if (builtin.cpu.arch == .x86_64) 68_096 else 67_712,
+        else => 68_048,
+    };
 
     // #169 — a finished server connection carries the compact session, not the
     // handshake engine or its handshake reassembly buffer. Both live in the
@@ -2442,42 +2452,33 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // aarch64 AWS-LC; #274 shrinks the engine 336 B and #273 drops the
     // connection 16,360 B, so 107_640 leaves headroom for the larger x86_64
     // layout.
-    try testing.expect(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 107_640);
     // One scratch per worker, and it is the engine plus the handshake
     // reassembly buffer and the 2,592-byte leaf key storage. #269 measures
     // 39,512 on aarch64 AWS-LC; #274 shrinks the engine by 336 B, so the
-    // scratch drops with it and 39_600 keeps headroom for x86_64.
+    // scratch drops with it (native aarch64 38_912, x86_64 39_424) and 39_600
+    // keeps headroom for x86_64.
     const server_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
         .openssl, .@"openssl-approved" => 2080,
         .@"aws-lc", .@"aws-lc-approved" => 3808,
         .boringssl => 3776,
-        .native => 3536,
+        .native => if (builtin.cpu.arch == .x86_64) 4032 else 3536,
     };
-    try testing.expect(@sizeOf(tls.ServerHandshake) <= server_handshake_ceiling);
-    try testing.expect(@sizeOf(Server.Scratch) >= @sizeOf(tls.ServerHandshake));
-    try testing.expect(@sizeOf(Server.Scratch) <= 39_600);
-    // #270 shrank the engine below the old 8x-over-ServerEngine ratio; the
-    // compact switch target still stays smaller than the handshake engine it
-    // replaces.
-    try testing.expect(@sizeOf(ServerEngine) < @sizeOf(tls.ServerHandshake));
 
     // #271 — the client connection carries the compact session, not the
     // handshake engine or its reassembly buffer; both live in `Client.Scratch`.
+    // Native measures ClientEngine(false) at 1,200 B on aarch64 / 1,600 B on
+    // x86_64 and ClientHandshake at 3,360 B / 3,840 B, the x86_64 growth
+    // coming from crypto's 576-byte, 64-byte-aligned AES-GCM key cache.
     const client_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
         .openssl, .@"openssl-approved" => 1768,
         .@"aws-lc", .@"aws-lc-approved" => 3496,
         .boringssl => 3464,
-        .native => 3360,
+        .native => if (builtin.cpu.arch == .x86_64) 3840 else 3360,
     };
-    try testing.expect(@sizeOf(tls.ClientHandshake) <= client_handshake_ceiling);
-    try testing.expect(@sizeOf(ClientEngine(false)) < @sizeOf(tls.ClientHandshake));
-    try testing.expect(@sizeOf(Client.Scratch) >= @sizeOf(tls.ClientHandshake));
-    try testing.expect(@sizeOf(Client.Scratch) <= 72 * 1024);
     // Client plus its worker scratch must not exceed what one client slot used
     // to cost; #273 shrinks the finished connection by 16,360 bytes and the
     // ceiling leaves headroom for the larger AWS-LC/BoringSSL and x86_64
     // layouts.
-    try testing.expect(@sizeOf(Client) + @sizeOf(Client.Scratch) <= 140_240);
 
     // Retaining the peer chain for `info()` costs the handshake-sized buffer
     // plus the retained slice table inside the engine.
@@ -2486,45 +2487,45 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     const Introspecting = ClientWith(.{
         .peer_chain_storage = tls.ClientHandshake.recommended_handshake_storage,
     });
-    try testing.expectEqual(
-        @as(usize, tls.ClientHandshake.recommended_handshake_storage) + peer_chain_overhead,
-        @sizeOf(Introspecting) - @sizeOf(Client),
-    );
-
-    // Every other knob is just as literal.
     const BiggerRead = ClientWith(.{ .read_buffer = 2 * frame.max_plaintext_len });
-    try testing.expectEqual(
-        @as(usize, frame.max_plaintext_len),
-        @sizeOf(BiggerRead) - @sizeOf(Client),
-    );
-
-    // Server-side client-identity retention costs exactly its storage, and
-    // nothing on the client.
     const Identifying = ServerWith(.{ .client_identity_storage = 2048 });
-    try testing.expectEqual(
-        @as(usize, 2048),
-        @sizeOf(Identifying) - @sizeOf(Server),
-    );
     const IdentifyingClient = ClientWith(.{ .client_identity_storage = 2048 });
-    try testing.expectEqual(@sizeOf(Client), @sizeOf(IdentifyingClient));
-
-    // So a caller opening thousands of connections can trade look-ahead for
-    // connection footprint, and reassembly headroom for worker scratch.
     const Lean = ClientWith(.{
         .record_storage = RecordBuffer.min_storage,
         .reassembly_storage = 2 * frame.max_plaintext_len,
     });
-    try testing.expect(@sizeOf(Lean) < @sizeOf(Client) - 16_000);
-    try testing.expect(@sizeOf(Lean.Scratch) < @sizeOf(Client.Scratch) - 32_000);
 
-    // write_buffer sizes the Writer's slice of `out`; it adds no storage of
-    // its own to either stream.
-    try testing.expectEqual(
-        @sizeOf(Client),
-        @sizeOf(ClientWith(.{ .write_buffer = 4096 })),
-    );
-    try testing.expectEqual(
-        @sizeOf(Server),
-        @sizeOf(ServerWith(.{ .write_buffer = 4096 })),
-    );
+    comptime {
+        assert(@sizeOf(Client) <= client_ceiling);
+        assert(@sizeOf(Server) <= server_ceiling);
+        assert(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 107_640);
+        assert(@sizeOf(tls.ServerHandshake) <= server_handshake_ceiling);
+        assert(@sizeOf(Server.Scratch) >= @sizeOf(tls.ServerHandshake));
+        assert(@sizeOf(Server.Scratch) <= 39_600);
+        // #270 shrank the engine below the old 8x-over-ServerEngine ratio; the
+        // compact switch target still stays smaller than the handshake engine it
+        // replaces.
+        assert(@sizeOf(ServerEngine) < @sizeOf(tls.ServerHandshake));
+        assert(@sizeOf(tls.ClientHandshake) <= client_handshake_ceiling);
+        assert(@sizeOf(ClientEngine(false)) < @sizeOf(tls.ClientHandshake));
+        assert(@sizeOf(Client.Scratch) >= @sizeOf(tls.ClientHandshake));
+        assert(@sizeOf(Client.Scratch) <= 72 * 1024);
+        assert(@sizeOf(Client) + @sizeOf(Client.Scratch) <= 140_240);
+        assert(@sizeOf(Introspecting) - @sizeOf(Client) ==
+            @as(usize, tls.ClientHandshake.recommended_handshake_storage) + peer_chain_overhead);
+        // Every other knob is just as literal.
+        assert(@sizeOf(BiggerRead) - @sizeOf(Client) == @as(usize, frame.max_plaintext_len));
+        // Server-side client-identity retention costs exactly its storage, and
+        // nothing on the client.
+        assert(@sizeOf(Identifying) - @sizeOf(Server) == @as(usize, 2048));
+        assert(@sizeOf(Client) == @sizeOf(IdentifyingClient));
+        // So a caller opening thousands of connections can trade look-ahead for
+        // connection footprint, and reassembly headroom for worker scratch.
+        assert(@sizeOf(Lean) < @sizeOf(Client) - 16_000);
+        assert(@sizeOf(Lean.Scratch) < @sizeOf(Client.Scratch) - 32_000);
+        // write_buffer sizes the Writer's slice of `out`; it adds no storage of
+        // its own to either stream.
+        assert(@sizeOf(Client) == @sizeOf(ClientWith(.{ .write_buffer = 4096 })));
+        assert(@sizeOf(Server) == @sizeOf(ServerWith(.{ .write_buffer = 4096 })));
+    }
 }
