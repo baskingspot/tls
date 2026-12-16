@@ -5,6 +5,20 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `tls_std.ClientOptions.advertised_groups` and `key_share_groups`: forward
+  group-offer and key-share pinning to `ClientHandshake.Config` and validate
+  both in `ClientOptions.validate()`, so a `tls_std` client can emit a
+  post-quantum-only ClientHello with no classical fallback.
+
+### Fixed
+
+- `tls_std.Client.connect` now registers generated P-384 keypairs through
+  `KeyPairs.useP384` (and generates P-384 when `advertised_groups` or
+  `key_share_groups` names `.secp384r1`), instead of assigning `keypairs.p384`
+  without marking it derived.
+
 ## [0.9.0] - 2026-12-16
 
 ### Added
