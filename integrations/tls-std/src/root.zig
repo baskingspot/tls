@@ -1673,12 +1673,13 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                         };
                     defer keypairs.secureZero();
                     if (options.requiresP384()) {
-                        const p384_keypair = tls.p384.KeyPair.generate() catch |err| {
+                        var p384_keypair = tls.p384.KeyPair.generate() catch |err| {
                             s.abortBeforeInit(io, sock);
                             return switch (err) {
                                 error.LibcryptoFailed, error.IdentityElement => error.InternalError,
                             };
                         };
+                        defer p384_keypair.secureZero();
                         keypairs.useP384(p384_keypair);
                     }
 
