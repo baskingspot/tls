@@ -5,6 +5,8 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-16
+
 ### Added
 
 - Native crypto reaches RSA-PSS CertificateVerify signing and loads unencrypted

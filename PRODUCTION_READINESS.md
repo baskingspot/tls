@@ -2,7 +2,7 @@
 
 This page answers one question: what does tls actually do, and what proves it?
 
-It is not a release note and not a roadmap. Tags through v0.8.0 exist, but the
+It is not a release note and not a roadmap. Tags through v0.9.0 exist, but the
 API is not frozen. The claims below bind to the commits that produced their
 evidence; a later commit inherits nothing automatically.
 
