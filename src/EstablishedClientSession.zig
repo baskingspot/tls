@@ -42,21 +42,20 @@ const CipherSuite = root.CipherSuite;
 const ClientAppSecrets = @import("suite_state.zig").ClientAppSecrets;
 const wire = @import("wire.zig");
 
+pub const AlertError = handshake.AlertError;
+pub const ReceiveError = handshake.ClientReceiveError;
+/// Connected-state event shapes shared with the handshake engines.
+pub const Event = handshake.Event;
+pub const KeyUpdateRequest = handshake.KeyUpdateRequest;
+pub const ReceiveEvent = handshake.ReceiveEvent;
+pub const SendError = handshake.SendError;
+
 // Private on purpose: a pub self-alias is a self-referential declaration, and
 // test.zig's refAllDeclsRecursive follows it as an unbounded runtime
 // recursion (root.EstablishedClientSession.EstablishedClientSession...).
 // Callers reach this type through the root export of this file, like
 // ServerHandshake and ClientHandshake.
 const EstablishedClientSession = @This();
-
-/// Connected-state event shapes shared with the handshake engines.
-pub const Event = handshake.Event;
-pub const ReceiveEvent = handshake.ReceiveEvent;
-pub const KeyUpdateRequest = handshake.KeyUpdateRequest;
-
-pub const ReceiveError = handshake.ClientReceiveError;
-pub const SendError = handshake.SendError;
-pub const AlertError = handshake.AlertError;
 pub const HandleError = ReceiveError || SendError;
 pub const TicketError = error{ NoResumptionSecret, TicketIdentityTooLong };
 
