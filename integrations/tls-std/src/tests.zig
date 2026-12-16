@@ -137,6 +137,8 @@ const ServerCtx = struct {
     fd: posix.fd_t,
     steps: []const Step,
     alpn: []const []const u8 = &.{},
+    hybrid_groups: []const tls_core.kex.NamedGroup =
+        tls_core.capabilities.recommended_server_groups,
     read_total: usize = 0,
     err: ?anyerror = null,
     done: Gate = .{},
@@ -168,6 +170,7 @@ fn serverRun(ctx: *ServerCtx) void {
         .cert_chain = &.{test_cert_der},
         .signer = key.signer(),
         .alpn = ctx.alpn,
+        .hybrid_groups = ctx.hybrid_groups,
     }, scratch) catch |err| {
         ctx.err = err;
         return;
@@ -2420,4 +2423,224 @@ fn writeFully(fd: posix.fd_t, bytes: []const u8) !void {
         if (n <= 0) return error.WriteZero;
         rest = rest[@intCast(n)..];
     }
+}
+
+const CaptureClientHelloCtx = struct {
+    fd: posix.fd_t,
+    storage: tls_core.RecordBuffer.Storage = .empty,
+    record_len: usize = 0,
+    err: ?anyerror = null,
+};
+
+fn captureClientHelloRun(ctx: *CaptureClientHelloCtx) void {
+    defer _ = std.c.close(ctx.fd);
+    var rb: tls_core.RecordBuffer = .init(&ctx.storage.buffer);
+    while (true) {
+        const maybe_record = rb.next() catch |err| {
+            ctx.err = err;
+            return;
+        };
+        if (maybe_record) |record| {
+            ctx.record_len = record.len;
+            return;
+        }
+        const n = readSome(ctx.fd, rb.writable()) catch |err| {
+            ctx.err = err;
+            return;
+        };
+        rb.advance(n);
+    }
+}
+
+// RFC 8446 §4.2.7, §4.2.8 — ClientOptions.validate checks advertised_groups
+// and key_share_groups before any socket work.
+test "option preflight validates advertised_groups and key_share_groups" {
+    const empty_advertised: tls.Client.Options = .{
+        .host = test_host,
+        .verify = .insecure,
+        .advertised_groups = &.{},
+    };
+    try testing.expectError(error.EmptyAdvertisedGroups, empty_advertised.validate());
+
+    const empty_shares: tls.Client.Options = .{
+        .host = test_host,
+        .verify = .insecure,
+        .key_share_groups = &.{},
+    };
+    try testing.expectError(error.EmptyKeyShareGroups, empty_shares.validate());
+
+    const share_not_advertised: tls.Client.Options = .{
+        .host = test_host,
+        .verify = .insecure,
+        .hybrid = .empty,
+        .advertised_groups = &.{.secp256r1},
+        .key_share_groups = &.{.secp384r1},
+    };
+    try testing.expectError(error.InvalidHybridPolicy, share_not_advertised.validate());
+
+    const hybrid_without_policy: tls.Client.Options = .{
+        .host = test_host,
+        .verify = .insecure,
+        .hybrid = .empty,
+        .advertised_groups = &.{.x25519_mlkem768},
+    };
+    if (tls_core.capabilities.supportsHybridGroup(.client, .x25519_mlkem768)) {
+        try testing.expectError(error.InvalidHybridPolicy, hybrid_without_policy.validate());
+    } else {
+        try testing.expectError(error.HybridGroupUnavailable, hybrid_without_policy.validate());
+    }
+}
+
+// RFC 8446 §4.2.7, §4.2.8, RFC 10024 — pinning advertised_groups and
+// key_share_groups to a single hybrid group emits a ClientHello with only that
+// group in supported_groups and key_share, with no classical fallback.
+test "ClientOptions: advertised_groups pins a hybrid-only ClientHello on the wire" {
+    if (comptime !tls_core.capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
+        return error.SkipZigTest;
+
+    const io = testIo();
+    const pq_groups = [_]tls_core.kex.NamedGroup{.x25519_mlkem768};
+    const pq_hybrid: tls_core.ClientHandshake.HybridPolicy = .{
+        .supported_groups = &pq_groups,
+        .initial_key_share = .x25519_mlkem768,
+        .classical_fallback = .reject,
+    };
+
+    const share_configs = [_]?[]const tls_core.kex.NamedGroup{ &pq_groups, null };
+    for (share_configs) |key_share_groups| {
+        const fds = try socketPair();
+
+        var capture: CaptureClientHelloCtx = .{ .fd = fds[1] };
+        const peer = try std.Thread.spawn(.{}, captureClientHelloRun, .{&capture});
+
+        var conn: tls.Client = undefined;
+        const connect_result = conn.connect(io, streamFor(fds[0]), .{
+            .host = test_host,
+            .verify = .insecure,
+            .hybrid = pq_hybrid,
+            .advertised_groups = &pq_groups,
+            .key_share_groups = key_share_groups,
+        });
+        peer.join();
+        if (capture.err) |err| return err;
+        try testing.expectError(error.HandshakeProtocolError, connect_result);
+
+        try testing.expect(capture.record_len > frame.header_len);
+        const record = capture.storage.buffer[0..capture.record_len];
+        const parsed = try tls_core.client_hello.parse(record[frame.header_len..], .{});
+        try testing.expect(parsed.groups.contains(.x25519_mlkem768));
+        try testing.expect(!parsed.groups.contains(.x25519));
+        try testing.expect(!parsed.groups.contains(.secp256r1));
+        try testing.expect(!parsed.groups.contains(.secp384r1));
+        try testing.expect(!parsed.groups.contains(.secp256r1_mlkem768));
+        try testing.expect(!parsed.groups.contains(.secp384r1_mlkem1024));
+        try testing.expectEqual(@as(usize, 1), parsed.hybrid_key_shares.len);
+        try testing.expectEqual(.x25519_mlkem768, parsed.hybrid_key_shares.get(0).group);
+        try testing.expect(parsed.public_key == null);
+        try testing.expect(parsed.public_key_p256 == null);
+        try testing.expect(parsed.public_key_p384 == null);
+    }
+}
+
+// RFC 8446 §4.2.7, RFC 10024 — a hybrid-only client completes a handshake with
+// a hybrid-capable server and fails against a classical-only server.
+test "ClientOptions: hybrid-only connects to hybrid server and fails classical" {
+    if (comptime !tls_core.capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
+        return error.SkipZigTest;
+
+    const io = testIo();
+    const pq_groups = [_]tls_core.kex.NamedGroup{.x25519_mlkem768};
+    const pq_options: tls.Client.Options = .{
+        .host = test_host,
+        .verify = .insecure,
+        .hybrid = .{
+            .supported_groups = &pq_groups,
+            .initial_key_share = .x25519_mlkem768,
+            .classical_fallback = .reject,
+        },
+        .advertised_groups = &pq_groups,
+        .key_share_groups = &pq_groups,
+    };
+    try pq_options.validate();
+
+    // Hybrid-capable server succeeds on the pinned hybrid group.
+    {
+        const fds = try socketPair();
+        defer _ = std.c.close(fds[0]);
+
+        var sctx: ServerCtx = .{
+            .fd = fds[1],
+            .steps = &.{ .{ .send = "ok" }, .close },
+        };
+        const server = try spawnServer(&sctx);
+
+        var conn: tls.Client = undefined;
+        try conn.connect(io, streamFor(fds[0]), pq_options);
+        defer conn.deinit();
+
+        try testing.expectEqual(.x25519_mlkem768, conn.info().group);
+
+        var buf: [2]u8 = undefined;
+        const n = try conn.reader().readSliceShort(&buf);
+        try testing.expectEqualStrings("ok", buf[0..n]);
+
+        conn.close();
+        server.join();
+        if (sctx.err) |err| return err;
+    }
+
+    // Classical-only server cannot negotiate any group offered by the client.
+    {
+        const fds = try socketPair();
+        var sctx: ServerCtx = .{
+            .fd = fds[1],
+            .hybrid_groups = &.{},
+            .steps = &.{},
+        };
+        const server = try spawnServer(&sctx);
+
+        var conn: tls.Client = undefined;
+        try testing.expectError(
+            error.TlsAlertReceived,
+            conn.connect(io, streamFor(fds[0]), pq_options),
+        );
+        conn.deinit();
+        server.join();
+        // Server rejects the hybrid-only ClientHello with
+        // KeyExchangePolicyRejected, which tls.errors classifies as `.options`.
+        try testing.expectEqual(
+            @as(?anyerror, error.InvalidOptions),
+            sctx.err,
+        );
+    }
+}
+
+// RFC 8446 §4.2.7 — pinning a P-384 group without a hybrid P-384 policy still
+// generates and derives the P-384 keypair required by ClientHandshake.
+test "ClientOptions: advertised_groups with secp384r1 derives a P-384 keypair" {
+    const io = testIo();
+    const fds = try socketPair();
+
+    var capture: CaptureClientHelloCtx = .{ .fd = fds[1] };
+    const peer = try std.Thread.spawn(.{}, captureClientHelloRun, .{&capture});
+
+    var conn: tls.Client = undefined;
+    const connect_result = conn.connect(io, streamFor(fds[0]), .{
+        .host = test_host,
+        .verify = .insecure,
+        .hybrid = .empty,
+        .advertised_groups = &.{.secp384r1},
+    });
+    peer.join();
+    if (capture.err) |err| return err;
+    try testing.expectError(error.HandshakeProtocolError, connect_result);
+
+    const record = capture.storage.buffer[0..capture.record_len];
+    const parsed = try tls_core.client_hello.parse(record[frame.header_len..], .{});
+    try testing.expect(parsed.groups.contains(.secp384r1));
+    try testing.expect(!parsed.groups.contains(.x25519));
+    try testing.expect(!parsed.groups.contains(.secp256r1));
+    try testing.expect(parsed.public_key_p384 != null);
+    try testing.expect(parsed.public_key == null);
+    try testing.expect(parsed.public_key_p256 == null);
 }

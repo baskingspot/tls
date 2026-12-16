@@ -516,6 +516,17 @@ pub const ClientOptions = struct {
     /// RFC 10024 hybrid supported-groups and initial key-share policy.
     /// Defaults to `.recommended`; borrowed slices must outlive the handshake.
     hybrid: tls.ClientHandshake.HybridPolicy = .recommended,
+    /// Replaces supported_groups in the ClientHello, in order (RFC 8446 §4.2.7).
+    /// Null advertises the hybrid policy's groups and every present keypair.
+    /// Every entry in `key_share_groups` must appear here; a listed hybrid
+    /// group must appear in `hybrid.supported_groups`. Borrowed for the
+    /// handshake.
+    advertised_groups: ?[]const tls.kex.NamedGroup = null,
+    /// Replaces the ClientHello's key_share entries, in order (RFC 8446 §4.2.8).
+    /// Null shares one entry per advertised group this client can key. Every
+    /// listed group must be advertised, and a listed hybrid group must match
+    /// `hybrid.initial_key_share`. Borrowed for the handshake.
+    key_share_groups: ?[]const tls.kex.NamedGroup = null,
     /// Present this certificate chain (DER, leaf first) and sign
     /// CertificateVerify when the server sends a CertificateRequest. Without
     /// credentials the client sends an empty Certificate instead. An empty
@@ -523,12 +534,37 @@ pub const ClientOptions = struct {
     /// for the handshake. RFC 8446 §4.4.2, §4.4.3.
     client_credentials: ?ClientCredentials = null,
 
-    pub const ValidationError = tls.ClientHandshake.HybridPolicyError ||
+    pub const ValidationError = tls.ClientHandshake.Config.ValidationError ||
         error{EmptyClientCertificateChain};
 
-    /// Validate local hybrid and credential policy before socket creation.
+    fn requiresP384(self: ClientOptions) bool {
+        if (self.hybrid.requiresP384()) return true;
+        if (self.advertised_groups) |groups| {
+            if (mem.findScalar(tls.kex.NamedGroup, groups, .secp384r1) != null) return true;
+        }
+        if (self.key_share_groups) |groups| {
+            if (mem.findScalar(tls.kex.NamedGroup, groups, .secp384r1) != null) return true;
+        }
+        return false;
+    }
+
+    /// Validate local group, hybrid, and credential policy before socket creation.
     pub fn validate(self: ClientOptions) ValidationError!void {
-        try self.hybrid.validate();
+        const keypairs: tls.ClientHandshake.KeyPairs = if (self.requiresP384())
+            .initDeferredWithP384(.init(@splat(0)), .init(@splat(0)), .init(@splat(0)))
+        else
+            .initDeferred(.init(@splat(0)), .init(@splat(0)));
+        const config: tls.ClientHandshake.Config = .{
+            .keypairs = keypairs,
+            .host_name = self.host,
+            .now_sec = 0,
+            .random = .zero,
+            .alpn_protocols = self.alpn,
+            .hybrid = self.hybrid,
+            .advertised_groups = self.advertised_groups,
+            .key_share_groups = self.key_share_groups,
+        };
+        try config.validate();
         if (self.client_credentials) |credentials| {
             if (credentials.cert_chain.len == 0)
                 return error.EmptyClientCertificateChain;
@@ -1636,13 +1672,14 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                             };
                         };
                     defer keypairs.secureZero();
-                    if (options.hybrid.requiresP384()) {
-                        keypairs.p384 = tls.p384.KeyPair.generate() catch |err| {
+                    if (options.requiresP384()) {
+                        const p384_keypair = tls.p384.KeyPair.generate() catch |err| {
                             s.abortBeforeInit(io, sock);
                             return switch (err) {
                                 error.LibcryptoFailed, error.IdentityElement => error.InternalError,
                             };
                         };
+                        keypairs.useP384(p384_keypair);
                     }
 
                     const client_credentials: ?tls.ClientHandshake.ClientCredentials =
@@ -1660,6 +1697,8 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                         .random = random,
                         .alpn_protocols = options.alpn,
                         .hybrid = options.hybrid,
+                        .advertised_groups = options.advertised_groups,
+                        .key_share_groups = options.key_share_groups,
                         .credentials = client_credentials,
                     });
 

@@ -236,6 +236,14 @@ pub const Client = /* ClientWith(.{}) */ struct {
         /// RFC 10024 hybrid supported-groups and initial key-share policy.
         /// Defaults to `.recommended`; borrowed slices must outlive the handshake.
         hybrid: tls_core.ClientHandshake.HybridPolicy = .recommended,
+        /// Replaces supported_groups in the ClientHello, in order. Null
+        /// advertises the hybrid policy's groups and every present keypair.
+        /// Borrowed for the handshake.
+        advertised_groups: ?[]const tls_core.kex.NamedGroup = null,
+        /// Replaces the ClientHello's key_share entries, in order. Null shares
+        /// one entry per advertised group this client can key. Borrowed for
+        /// the handshake.
+        key_share_groups: ?[]const tls_core.kex.NamedGroup = null,
         /// Present this chain + signer when the server sends a
         /// CertificateRequest. An empty chain is `InvalidOptions` before any
         /// wire I/O. Borrowed for the handshake. RFC 8446 §4.4.2, §4.4.3.
