@@ -348,8 +348,11 @@ fn parseAlpn(ext: []const u8, offered: []const []const u8) ParseError![]const u8
     if (r.remaining().len < protocol_len) return error.InvalidExtensionLength;
     const protocol = r.assumeReadSlice(protocol_len);
     if (r.end != ext.len) return error.TooManyAlpnProtocols;
+    // Return the caller's own offered entry rather than the message bytes:
+    // the selection then borrows storage that outlives the record buffer, the
+    // same way client_hello.selectAlpn returns the server's offered slice.
     for (offered) |candidate| {
-        if (mem.eql(u8, candidate, protocol)) return protocol;
+        if (mem.eql(u8, candidate, protocol)) return candidate;
     }
     return error.UnofferedAlpnProtocol;
 }
@@ -651,11 +654,13 @@ fn fuzzParse(_: void, input: []const u8) !void {
         const parsed = parse(input, offer.alpn, offer.options) catch continue;
         if (parsed.alpn_protocol) |protocol| {
             try testing.expect(offer.alpn.len != 0);
-            try testing.expect(mem.eql(u8, protocol, "h2") or mem.eql(u8, protocol, "http/1.1"));
-            try testing.expect(@intFromPtr(protocol.ptr) >= @intFromPtr(input.ptr));
-            try testing.expect(
-                @intFromPtr(protocol.ptr) + protocol.len <= @intFromPtr(input.ptr) + input.len,
-            );
+            // The selection borrows the caller's offered entry, so it
+            // outlives the EncryptedExtensions bytes it was parsed from.
+            var matched = false;
+            for (offer.alpn) |candidate| {
+                if (protocol.ptr == candidate.ptr and protocol.len == candidate.len) matched = true;
+            }
+            try testing.expect(matched);
         }
     }
 }

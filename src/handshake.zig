@@ -13,6 +13,7 @@ const testing = std.testing;
 const alert = @import("alert.zig");
 const frame = @import("frame.zig");
 const fuzz_compat = @import("fuzz_compat.zig");
+const levels = @import("level.zig");
 const RecordLayer = @import("RecordLayer.zig");
 const wire = @import("wire.zig");
 
@@ -41,8 +42,9 @@ pub const key_update_total_len = handshake_header_len + key_update_body_len;
 
 /// What a handled inbound record yielded. One shape covers both the handshake
 /// and connected phases, for both roles. `new_session_ticket` is client-role
-/// only, because tickets are server-issued. A connected engine returns neither
-/// `write` nor `new_session_ticket`.
+/// only, because tickets are server-issued; a connected client engine returns
+/// it for post-handshake tickets. Connected engines never return `write`: a
+/// KeyUpdate response is carried in `KeyUpdateEvent.response`.
 pub const Event = union(enum) {
     /// Decrypted application data (a slice into the caller's record buffer).
     application_data: []const u8,
@@ -104,6 +106,12 @@ pub const ReceiveError =
     RecordLayer.DecryptError || alert.ParseError ||
     error{ UnexpectedEof, UnexpectedRecord, UnexpectedMessage, IllegalParameter } ||
     error{ TooManyKeyUpdates, PeerAlert };
+/// Client-role connected receive errors: the shared receive set plus the two
+/// post-handshake outcomes only a client sees — a NewSessionTicket flood
+/// (RFC 8446 §4.6.1) and a known handshake message delivered at the wrong
+/// encryption level (RFC 9001 §4.1.3).
+pub const ClientReceiveError = ReceiveError || NewSessionTicket.ParseError ||
+    error{ TooManyNewSessionTickets, WrongLevel };
 pub const AlertError = RecordLayer.EncryptError || error{ BufferTooShort, PendingWrite };
 
 /// True when the engine type has `field`. Asserts the helper was called on a
@@ -390,6 +398,339 @@ pub fn serverHandleConnected(
         // path below never produces this arm.
         .new_session_ticket => unreachable,
     };
+}
+
+/// The field set every connected client record path touches: traffic record
+/// layers, the TX latch, and the owed KeyUpdate response, plus either the
+/// handshake core (which owns the flood counters and peer alert) or the
+/// extracted client session's fields.
+fn requireClientShape(comptime T: type) void {
+    inline for (&.{ "rx", "tx", "pending_write", "key_update_obligation" }) |field| {
+        if (!requireEngineField(T, field))
+            @compileError("client connected helpers expect a " ++ field ++ " field");
+    }
+    if (!requireEngineField(T, "core") and !requireEngineField(T, "suite"))
+        @compileError("client connected helpers expect core or a suite field");
+}
+
+inline fn clientKeyUpdateCount(self: anytype) *u8 {
+    if (@hasField(@TypeOf(self.*), "core"))
+        return &self.core.phase.connected.key_update_count;
+    return &self.key_update_count;
+}
+
+inline fn clientNewSessionTicketCount(self: anytype) *u8 {
+    if (@hasField(@TypeOf(self.*), "core"))
+        return &self.core.phase.connected.new_session_ticket_count;
+    return &self.new_session_ticket_count;
+}
+
+inline fn clientLastAlertPtr(self: anytype) *?alert.Alert {
+    if (@hasField(@TypeOf(self.*), "core")) return &self.core.last_alert;
+    return &self.last_peer_alert;
+}
+
+inline fn clientRatchetServerRx(self: anytype) !RecordLayer.Rx {
+    if (@hasField(@TypeOf(self.*), "core")) return self.core.suite.ratchetServerRx();
+    return self.suite.ratchetServerRx();
+}
+
+inline fn clientRatchetClientTx(self: anytype) !RecordLayer.Tx {
+    if (@hasField(@TypeOf(self.*), "core")) return self.core.suite.ratchetClientTx();
+    return self.suite.ratchetClientTx();
+}
+
+/// RFC 8446 §4.6.1, §4.6.3 — non-empty application data resets both
+/// post-handshake burst budgets; empty records carry no data and do not.
+inline fn clientProvideApplicationData(self: anytype, plaintext: []const u8) void {
+    if (plaintext.len == 0) return;
+    clientKeyUpdateCount(self).* = 0;
+    clientNewSessionTicketCount(self).* = 0;
+}
+
+/// Traffic layers retired by one connected client control operation: the
+/// moved-from copies are wiped on rollback (the handshake or session still
+/// owns its originals) and freed after the staged state commits.
+const ClientConnectedRetired = struct {
+    rx: ?RecordLayer.Rx = null,
+    tx: ?RecordLayer.Tx = null,
+
+    fn deinit(self: *ClientConnectedRetired) void {
+        if (self.rx) |*layer| layer.deinit();
+        if (self.tx) |*layer| layer.deinit();
+        self.* = undefined;
+    }
+
+    fn secureZeroMovedFrom(self: *ClientConnectedRetired) void {
+        if (self.rx) |*layer| layer.secureZeroMovedFrom();
+        if (self.tx) |*layer| layer.secureZeroMovedFrom();
+    }
+};
+
+fn clientSendKeyUpdateInPlace(
+    self: anytype,
+    out: []u8,
+    request: KeyUpdateRequest,
+    retired_tx: *?RecordLayer.Tx,
+) SendError![]u8 {
+    comptime requireClientShape(@TypeOf(self));
+    var msg: [5]u8 = undefined;
+    var writer: wire.Writer = .init(&msg);
+    writer.appendAssumeCapacity(Type, .key_update);
+    writer.appendAssumeCapacity(u24, 1);
+    writer.appendAssumeCapacity(KeyUpdateRequest, request);
+    const record = try self.tx.encrypt(.handshake, &msg, out);
+    var next_tx = try clientRatchetClientTx(self);
+    // RFC 8449 §4 fixes the negotiated limit for every later traffic epoch.
+    next_tx.inner_limit = self.tx.inner_limit;
+    retired_tx.* = self.tx;
+    self.tx = next_tx;
+    if (request == .update_not_requested) self.key_update_obligation = .none;
+    self.pending_write.mark();
+    return record;
+}
+
+/// Serialize and encrypt a KeyUpdate under the current TX key, then ratchet
+/// the TX secret (RFC 8446 §4.6.3). Transactional: a failure leaves the TX
+/// layer, sequence number, and obligation unchanged.
+pub fn clientSendKeyUpdate(
+    self: anytype,
+    out: []u8,
+    request: KeyUpdateRequest,
+) SendError![]u8 {
+    comptime requireClientShape(@TypeOf(self));
+    assertConnected(self);
+    if (self.pending_write.isPending()) return error.PendingWrite;
+    var staged = self.*;
+    var retired_tx: ?RecordLayer.Tx = null;
+    errdefer if (retired_tx != null) staged.tx.deinit();
+    const record = try clientSendKeyUpdateInPlace(&staged, out, request, &retired_tx);
+    if (retired_tx) |*old| old.deinit();
+    self.* = staged;
+    return record;
+}
+
+/// Client-role post-handshake record payload: classify decrypted bytes into
+/// application data, a KeyUpdate, a NewSessionTicket, or an alert. The
+/// caller stages when a rollback is required.
+fn clientReceiveControlInPlace(
+    self: anytype,
+    content_type: frame.ContentType,
+    content: []u8,
+    retired_rx: *?RecordLayer.Rx,
+) ClientReceiveError!ReceiveEvent {
+    comptime requireClientShape(@TypeOf(self));
+    return switch (content_type) {
+        .application_data => blk: {
+            clientProvideApplicationData(self, content);
+            break :blk .{ .application_data = content };
+        },
+        .handshake => clientReceiveHandshake(self, content, retired_rx),
+        .alert => {
+            const parsed = try alert.parse(content);
+            // RFC 8446 §6.1 — close_notify is a clean close, not an error and
+            // never replaces the recorded peer alert.
+            if (parsed.isCloseNotify()) return .closed;
+            clientLastAlertPtr(self).* = parsed;
+            return error.PeerAlert;
+        },
+        else => error.UnexpectedRecord,
+    };
+}
+
+fn clientReceiveHandshake(
+    self: anytype,
+    content: []const u8,
+    retired_rx: *?RecordLayer.Rx,
+) ClientReceiveError!ReceiveEvent {
+    comptime requireClientShape(@TypeOf(self));
+    if (content.len == 0) return error.UnexpectedMessage;
+    var response = false;
+    var saw_key_update = false;
+    var ticket: ?NewSessionTicket = null;
+    var reader: Reader = .init(content);
+    while (try reader.next()) |msg| {
+        // RFC 8446 §5.1 — a KeyUpdate must be the last message in its record.
+        if (msg.type == .key_update and reader.r.remaining().len != 0)
+            return error.UnexpectedMessage;
+        try levels.check(msg.type, .application);
+        switch (msg.type) {
+            .key_update => {
+                const request = try parseKeyUpdate(msg.raw);
+                const count = clientKeyUpdateCount(self);
+                count.* +|= 1;
+                if (count.* > max_post_handshake_key_updates)
+                    return error.TooManyKeyUpdates;
+                var next_rx = try clientRatchetServerRx(self);
+                // RFC 8449 §4 fixes the negotiated limit for every later
+                // traffic epoch.
+                next_rx.inner_limit = self.rx.inner_limit;
+                retired_rx.* = self.rx;
+                self.rx = next_rx;
+                response = request == .update_requested;
+                saw_key_update = true;
+            },
+            .new_session_ticket => {
+                const count = clientNewSessionTicketCount(self);
+                count.* +|= 1;
+                if (count.* > max_post_handshake_new_session_tickets)
+                    return error.TooManyNewSessionTickets;
+                ticket = try NewSessionTicket.parse(msg.raw);
+            },
+            else => return error.UnexpectedMessage,
+        }
+    }
+    if (response) self.key_update_obligation = .response_owed;
+    if (saw_key_update) return .{ .key_update = if (response)
+        .update_requested
+    else
+        .update_not_requested };
+    if (ticket) |parsed| return .{ .new_session_ticket = parsed };
+    return .none;
+}
+
+/// Transactionally classify one already-decrypted post-handshake control
+/// payload (handshake, alert, or application data on the kTLS path).
+noinline fn clientReceiveControl(
+    self: anytype,
+    content_type: frame.ContentType,
+    content: []u8,
+) ClientReceiveError!ReceiveEvent {
+    @branchHint(.cold);
+    comptime requireClientShape(@TypeOf(self));
+    var staged = self.*;
+    var retired_rx: ?RecordLayer.Rx = null;
+    errdefer if (retired_rx != null) staged.rx.deinit();
+    const event = clientReceiveControlInPlace(
+        &staged,
+        content_type,
+        content,
+        &retired_rx,
+    ) catch |err| {
+        if (err == error.PeerAlert)
+            clientLastAlertPtr(self).* = clientLastAlertPtr(&staged).*;
+        return err;
+    };
+    if (retired_rx) |*old| old.deinit();
+    self.* = staged;
+    return event;
+}
+
+/// Client-role kTLS receive path: a payload already decrypted by the kernel.
+/// RX-only: safe while an unrelated TX record is in flight.
+pub fn clientReceivePlaintext(
+    self: anytype,
+    content_type: frame.ContentType,
+    content: []u8,
+) ClientReceiveError!ReceiveEvent {
+    comptime requireClientShape(@TypeOf(self));
+    assertConnected(self);
+    if (content_type == .application_data) {
+        clientProvideApplicationData(self, content);
+        return .{ .application_data = content };
+    }
+    return clientReceiveControl(self, content_type, content);
+}
+
+/// Client-role connected receive: decrypt and classify one complete record.
+/// RX-only: safe while an unrelated TX record is in flight. A received
+/// update_requested KeyUpdate sets the response obligation without producing
+/// the response — the caller serializes it against its own TX.
+pub fn clientReceiveRecord(
+    self: anytype,
+    record: []u8,
+) ClientReceiveError!ReceiveEvent {
+    comptime requireClientShape(@TypeOf(self));
+    assertConnected(self);
+    const saved_seq = self.rx.seq;
+    errdefer self.rx.seq = saved_seq;
+    const dec = try decryptProtected(&self.rx, record);
+    if (dec.content_type == .application_data) {
+        clientProvideApplicationData(self, dec.content);
+        return .{ .application_data = dec.content };
+    }
+    return clientReceiveControl(self, dec.content_type, dec.content);
+}
+
+noinline fn clientHandleConnectedPlaintext(
+    self: anytype,
+    content_type: frame.ContentType,
+    content: []u8,
+    out: []u8,
+    retired: *ClientConnectedRetired,
+) (ClientReceiveError || SendError)!Event {
+    @branchHint(.cold);
+    comptime requireClientShape(@TypeOf(self));
+    const received = try clientReceiveControlInPlace(
+        self,
+        content_type,
+        content,
+        &retired.rx,
+    );
+    return switch (received) {
+        .application_data => |data| .{ .application_data = data },
+        .key_update => |request| if (request == .update_requested) blk: {
+            const response = try clientSendKeyUpdateInPlace(
+                self,
+                out,
+                .update_not_requested,
+                &retired.tx,
+            );
+            break :blk .{ .key_update = .{ .response = response, .rx = true, .tx = true } };
+        } else .{ .key_update = .{ .response = null, .rx = true, .tx = false } },
+        .new_session_ticket => |ticket| .{ .new_session_ticket = ticket },
+        .none => .none,
+        .closed => .closed,
+    };
+}
+
+noinline fn clientHandleConnectedControl(
+    self: anytype,
+    content_type: frame.ContentType,
+    content: []u8,
+    out: []u8,
+) (ClientReceiveError || SendError)!Event {
+    @branchHint(.cold);
+    comptime requireClientShape(@TypeOf(self));
+    var staged = self.*;
+    var retired: ClientConnectedRetired = .{};
+    const event = clientHandleConnectedPlaintext(
+        &staged,
+        content_type,
+        content,
+        out,
+        &retired,
+    ) catch |err| {
+        retired.secureZeroMovedFrom();
+        if (retired.rx != null) staged.rx.deinit();
+        if (retired.tx != null) staged.tx.deinit();
+        if (err == error.PeerAlert)
+            clientLastAlertPtr(self).* = clientLastAlertPtr(&staged).*;
+        return err;
+    };
+    retired.deinit();
+    self.* = staged;
+    return event;
+}
+
+/// The client's connected handleRecord path: receive one record and, for an
+/// inbound update_requested KeyUpdate, produce the response record in `out`
+/// (RFC 8446 §4.6.3), encrypted under the old TX key.
+pub fn clientHandleConnected(
+    self: anytype,
+    record: []u8,
+    out: []u8,
+) (ClientReceiveError || SendError)!Event {
+    comptime requireClientShape(@TypeOf(self));
+    assertConnected(self);
+    const saved_seq = self.rx.seq;
+    errdefer self.rx.seq = saved_seq;
+    const dec = try decryptProtected(&self.rx, record);
+    if (dec.content_type == .application_data) {
+        clientProvideApplicationData(self, dec.content);
+        return .{ .application_data = dec.content };
+    }
+    return clientHandleConnectedControl(self, dec.content_type, dec.content, out);
 }
 
 /// Serialize and encrypt one alert under the current TX key. close_notify is

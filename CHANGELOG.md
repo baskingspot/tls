@@ -7,6 +7,15 @@ All notable changes to tls are recorded here. The format follows
 
 ### Added
 
+- `ClientHandshake.extractEstablished()` returns the compact
+  `tls.EstablishedClientSession` for a connected client (#271): both
+  application traffic secrets, the resumption master secret, negotiated group,
+  post-handshake flood counters, alerts, and the TX latch, with the same
+  KeyUpdate, `NewSessionTicket`/`deriveSessionTicket(nst, server_name, alpn)`,
+  alert, and alert-rollback behavior as the handshake engine. 224 bytes on
+  OpenSSL (4,720 for `ClientHandshake`, 21x smaller), 1,152 on native. The
+  handshake engine's moved-from record layers and suite are wiped and
+  `deinit()` no longer frees them.
 - `tls_std.ClientOptions.advertised_groups` and `key_share_groups`: forward
   group-offer and key-share pinning to `ClientHandshake.Config` and validate
   both in `ClientOptions.validate()`, so a `tls_std` client can emit a
@@ -14,6 +23,29 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `tls_nonblocking.Client.init()` now takes a
+  `*Client.HandshakeScratch` (holding the `ClientHandshake` and its 64 KiB
+  reassembly buffer) and `Config.reassembly` must be null. At
+  `handshake_complete` the client extracts `EstablishedClientSession` and
+  releases the scratch; the finished `tls_nonblocking.Client` drops from 5,080
+  to 368 bytes on OpenSSL (6,640 to 1,296 native) and `SocketClient`, whose
+  `init` keeps the scratch on its stack, from 104,176 to 33,936 bytes (105,744
+  to 34,864 native) (#271).
+- **Breaking:** `tls_std.Client.connect()` takes a worker `*Client.Scratch`
+  (`tls.ClientHandshakeScratch`) and extracts `EstablishedClientSession` on
+  return. A default `tls_std.Client` drops from 153,416 to 83,160 bytes on
+  OpenSSL (154,976 to 84,112 native). `ClientOptions.alpn` is now borrowed for
+  the connection's life because `selectedAlpn()` and `info()` reference the
+  chosen entry (#271).
+- **Breaking:** `ClientHandshake.selectedAlpnProtocol()` returns the matching
+  slice from `Config.alpn_protocols` rather than a copy into an inline 256-byte
+  buffer, so `Config.alpn_protocols` must outlive connected use (as
+  `ServerHandshake` already required). `ClientHandshake.State` gains
+  `.extracted` after `extractEstablished()` consumes the engine (#271).
+- The client connected record path lives in `handshake.zig` and is shared by
+  `ClientHandshake` and `EstablishedClientSession`. `ClientHandshake.handleRecord`
+  keeps at most one staged engine copy on the stack — the nested
+  `processFlight` and `clientFinished` staging copies are gone (#271).
 - **Breaking:** `EstablishedSession` now carries only the two application
   traffic secrets (`suite_state.AppSecrets`) and directional record layers
   (`RecordLayer.Rx` and `RecordLayer.Tx`) instead of the full handshake

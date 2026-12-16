@@ -288,6 +288,19 @@ engine is consumed (`.extracted`), its `deinit` stays safe, and pool reuse
 re-inits it for the next connection. Tickets are issued before extraction; the
 kTLS paths stay on the handshake engine.
 
+A connected client has the same split through
+`ClientHandshake.extractEstablished()` (#271): the compact
+`EstablishedClientSession` (224 bytes on OpenSSL against the handshake engine's
+4,720; 1,152 / 6,272 on native) carries the directional traffic layers, both
+application traffic secrets plus the RFC 8446 §7.5 resumption master secret,
+negotiated group, post-handshake KeyUpdate and NewSessionTicket flood counters,
+peer alert, response obligation, and TX latch. The client connected record path
+is shared code in `handshake.zig`, so KeyUpdate responses, rollback, and ticket
+derivation match the handshake engine. `deriveSessionTicket` takes the SNI
+name and selected ALPN explicitly because the selected ALPN is a slice of the
+caller's offered list (`Config.alpn_protocols`), which outlives the record
+buffer that carried EncryptedExtensions.
+
 ### Crypto backends
 
 Production crypto is a libcrypto-family backend. OpenSSL/libcrypto is the first

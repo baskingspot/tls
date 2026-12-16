@@ -235,6 +235,117 @@ pub const AppSecrets = union(CipherSuite) {
     }
 };
 
+/// The connected client's application traffic secrets plus the RFC 8446 §7.5
+/// resumption master secret, which a client needs after the handshake to
+/// derive a PSK from each post-handshake NewSessionTicket (§4.6.1).
+pub fn ClientAppArm(comptime Hkdf_: type) type {
+    return struct {
+        const Self = @This();
+        pub const Hkdf = Hkdf_;
+
+        client_app_secret: Hkdf.TrafficSecret = undefined,
+        server_app_secret: Hkdf.TrafficSecret = undefined,
+        resumption_master: Hkdf.Prk = undefined,
+        resumption_master_valid: bool,
+
+        pub inline fn secureZero(self: *Self) void {
+            crypto.secureZero(u8, mem.asBytes(self));
+        }
+
+        /// RFC 8446 §7.2 — the client's own send traffic secret ratchets when
+        /// it answers or initiates a KeyUpdate (§4.6.3).
+        pub fn ratchetClientTx(self: *Self, suite: CipherSuite) aead.Error!RecordLayer.Tx {
+            var next_secret = Hkdf.nextTrafficSecret(self.client_app_secret);
+            defer next_secret.secureZero();
+            const layer = try Hkdf.makeTxRecordLayer(suite, next_secret);
+            self.client_app_secret.secureZero();
+            self.client_app_secret = next_secret;
+            return layer;
+        }
+
+        /// RFC 8446 §7.2 — the peer server's traffic secret is this client's
+        /// receive secret, ratcheted when the server sends a KeyUpdate.
+        pub fn ratchetServerRx(self: *Self, suite: CipherSuite) aead.Error!RecordLayer.Rx {
+            var next_secret = Hkdf.nextTrafficSecret(self.server_app_secret);
+            defer next_secret.secureZero();
+            const layer = try Hkdf.makeRxRecordLayer(suite, next_secret);
+            self.server_app_secret.secureZero();
+            self.server_app_secret = next_secret;
+            return layer;
+        }
+
+        /// RFC 8446 §4.6.1, §7.5 — per-ticket PSK derived from the retained
+        /// resumption_master_secret and the ticket nonce.
+        pub fn resumptionPsk(
+            self: *const Self,
+            nonce: []const u8,
+            out: []u8,
+        ) error{NoResumptionSecret}!void {
+            if (!self.resumption_master_valid) return error.NoResumptionSecret;
+            var key: Hkdf.Keyed = .init(&self.resumption_master.data);
+            defer key.secureZero();
+            Hkdf.expandLabelKeyed(out[0..Hkdf.prk_len], "resumption", nonce, &key);
+        }
+    };
+}
+
+/// The two application traffic secrets and the resumption master secret a
+/// connected client retains for KeyUpdate ratcheting and NewSessionTicket
+/// derivation. 148 bytes with the suite tag, against the full client Suite.
+pub const ClientAppSecrets = union(CipherSuite) {
+    aes_128_gcm_sha256: ClientAppArm(hkdf.HkdfSha256),
+    chacha20_poly1305_sha256: ClientAppArm(hkdf.HkdfSha256),
+    aes_256_gcm_sha384: ClientAppArm(hkdf.HkdfSha384),
+
+    pub fn suite(self: *const ClientAppSecrets) CipherSuite {
+        return switch (self.*) {
+            .aes_128_gcm_sha256 => .aes_128_gcm_sha256,
+            .chacha20_poly1305_sha256 => .chacha20_poly1305_sha256,
+            .aes_256_gcm_sha384 => .aes_256_gcm_sha384,
+        };
+    }
+
+    pub fn secureZero(self: *ClientAppSecrets) void {
+        switch (self.*) {
+            inline else => |*arm| arm.secureZero(),
+        }
+    }
+
+    pub fn clientSecretBytes(self: *const ClientAppSecrets) []const u8 {
+        return switch (self.*) {
+            inline else => |*arm| &arm.client_app_secret.data,
+        };
+    }
+
+    pub fn serverSecretBytes(self: *const ClientAppSecrets) []const u8 {
+        return switch (self.*) {
+            inline else => |*arm| &arm.server_app_secret.data,
+        };
+    }
+
+    pub fn ratchetClientTx(self: *ClientAppSecrets) aead.Error!RecordLayer.Tx {
+        return switch (self.*) {
+            inline else => |*arm| arm.ratchetClientTx(self.suite()),
+        };
+    }
+
+    pub fn ratchetServerRx(self: *ClientAppSecrets) aead.Error!RecordLayer.Rx {
+        return switch (self.*) {
+            inline else => |*arm| arm.ratchetServerRx(self.suite()),
+        };
+    }
+
+    pub fn resumptionPsk(
+        self: *const ClientAppSecrets,
+        nonce: []const u8,
+        out: []u8,
+    ) error{NoResumptionSecret}!void {
+        return switch (self.*) {
+            inline else => |*arm| arm.resumptionPsk(nonce, out),
+        };
+    }
+};
+
 /// The unified handshake suite state: transcript plus key schedule, for both
 /// roles. The client starts in `buffering` because the hash is unknown until
 /// ServerHello; the server picks an arm at ClientHello and never buffers.
@@ -347,6 +458,33 @@ pub const Suite = union(enum) {
         };
     }
 
+    /// Copy the client's two application traffic secrets, the resumption
+    /// master secret, and the suite tag into the compact post-extraction state.
+    pub fn clientAppSecrets(self: *const Suite) ClientAppSecrets {
+        return switch (self.*) {
+            .buffering => unreachable,
+            inline .sha256 => |*arm| blk: {
+                const secrets: ClientAppArm(hkdf.HkdfSha256) = .{
+                    .client_app_secret = arm.client_app_secret,
+                    .server_app_secret = arm.server_app_secret,
+                    .resumption_master = arm.resumption_master,
+                    .resumption_master_valid = arm.resumption_master_valid,
+                };
+                break :blk switch (arm.aead) {
+                    .aes_128_gcm_sha256 => .{ .aes_128_gcm_sha256 = secrets },
+                    .chacha20_poly1305_sha256 => .{ .chacha20_poly1305_sha256 = secrets },
+                    .aes_256_gcm_sha384 => unreachable,
+                };
+            },
+            inline .sha384 => |*arm| .{ .aes_256_gcm_sha384 = .{
+                .client_app_secret = arm.client_app_secret,
+                .server_app_secret = arm.server_app_secret,
+                .resumption_master = arm.resumption_master,
+                .resumption_master_valid = arm.resumption_master_valid,
+            } },
+        };
+    }
+
     /// Copy only the two application traffic secrets and the suite tag into
     /// the compact post-extraction state.
     pub fn appSecrets(self: *const Suite) AppSecrets {
@@ -441,4 +579,58 @@ test "AppSecrets: compact copy of application traffic secrets ratchets independe
         &@as([32]u8, @splat(0x66)),
         &suite.sha256.client_app_secret.data,
     );
+}
+
+// RFC 8446 §7.1, §7.2, §7.5 — the client's extracted application secrets ratchet
+// each direction independently and derive ticket PSKs from the retained
+// resumption master secret.
+test "ClientAppSecrets: compact copy ratchets both directions and derives ticket PSKs" {
+    const testing = std.testing;
+    const arm: HashArm(hkdf.HkdfSha256, Sha256) = .{
+        .transcript = .init(.{}),
+        .aead = .aes_128_gcm_sha256,
+        .client_app_secret = .init(@splat(0x66)),
+        .server_app_secret = .init(@splat(0x77)),
+        .resumption_master = .init(@splat(0x88)),
+        .resumption_master_valid = true,
+    };
+    const suite: Suite = .{ .sha256 = arm };
+    try testing.expectEqual(@as(usize, 148), @sizeOf(ClientAppSecrets));
+    var app = suite.clientAppSecrets();
+    defer app.secureZero();
+    try testing.expectEqual(CipherSuite.aes_128_gcm_sha256, app.suite());
+    try testing.expectEqualSlices(u8, &@as([32]u8, @splat(0x66)), app.clientSecretBytes());
+    try testing.expectEqualSlices(u8, &@as([32]u8, @splat(0x77)), app.serverSecretBytes());
+
+    // A ticket PSK matches HKDF-Expand-Label over the retained resumption
+    // master secret.
+    var expected_psk: [48]u8 = undefined;
+    defer crypto.secureZero(u8, &expected_psk);
+    {
+        var key: hkdf.HkdfSha256.Keyed = .init(&arm.resumption_master.data);
+        defer key.secureZero();
+        hkdf.HkdfSha256.expandLabelKeyed(
+            expected_psk[0..hkdf.HkdfSha256.prk_len],
+            "resumption",
+            "nonce",
+            &key,
+        );
+    }
+    var from_app: [48]u8 = undefined;
+    defer crypto.secureZero(u8, &from_app);
+    try app.resumptionPsk("nonce", &from_app);
+    try testing.expectEqualSlices(u8, &expected_psk, &from_app);
+
+    // An invalid master refuses ticket derivation instead of deriving garbage.
+    app.aes_128_gcm_sha256.resumption_master_valid = false;
+    try testing.expectError(error.NoResumptionSecret, app.resumptionPsk("nonce", &from_app));
+
+    // Both ratchets advance only their own direction.
+    var rx = try app.ratchetServerRx();
+    defer rx.deinit();
+    try testing.expectEqualSlices(u8, &@as([32]u8, @splat(0x66)), app.clientSecretBytes());
+    try testing.expect(!mem.eql(u8, app.serverSecretBytes(), &@as([32]u8, @splat(0x77))));
+    var tx = try app.ratchetClientTx();
+    defer tx.deinit();
+    try testing.expect(!mem.eql(u8, app.clientSecretBytes(), &@as([32]u8, @splat(0x66))));
 }

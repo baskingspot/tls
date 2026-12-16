@@ -100,7 +100,6 @@ socket: net.Stream,
 client: Client = undefined,
 record: [tls.RecordBuffer.min_storage]u8 = undefined,
 out: [tls.frame.max_wire_record_len]u8 = undefined,
-reassembly: [Handshake.recommended_handshake_storage]u8 = undefined,
 bundle: Bundle = .empty,
 owns_bundle: bool = false,
 life: Life = .empty,
@@ -118,6 +117,15 @@ pinned: *SocketClient = undefined,
 /// Complete a TLS handshake over `socket`. The socket remains caller-owned on
 /// success and failure. A failed init releases every acquired TLS resource;
 /// `deinit` is safe afterward, and the caller can still close or reuse `socket`.
+///
+/// The handshake scratch (one `ClientHandshake` engine plus its 64 KiB
+/// reassembly buffer, about 72 KiB) lives on this call's stack frame, not in
+/// the finished `SocketClient`. It is released before `init` returns: on
+/// success `handshake_complete` extracts the compact session and deinits the
+/// engine, and on failure `errdefer self.deinit()` does. The `defer` below
+/// therefore zeroes only the caller-owned `reassembly` bytes, which the engine
+/// never erases (#81); `scratch.hs` must stay intact until `self.deinit()` has
+/// released its backend contexts.
 pub fn init(
     self: *SocketClient,
     allocator: Allocator,
@@ -151,19 +159,28 @@ pub fn init(
         .pem => &self.bundle,
         .bundle => |bundle| bundle,
     };
+    // The handshake runs to completion inside init and extracts the compact
+    // session, so the engine and its ~64 KiB reassembly buffer (about 72 KiB
+    // total) live on this stack frame instead of in every `SocketClient`.
+    // `scratch.hs` is wiped by `establish()` on success or by `self.deinit()`
+    // on failure; zeroing it here would corrupt the backend contexts that
+    // `self.deinit()` still has to release. The engine never erases
+    // caller-owned reassembly storage (#81), so this defer clears only that
+    // half.
+    var scratch: Client.HandshakeScratch = .init;
+    defer secureZero(u8, &scratch.reassembly);
     try self.client.init(&.{
         .ca = ca,
         .insecure_no_chain_anchor = options.insecure_no_chain_anchor,
         .host_name = options.host_name,
         .now_sec = options.now_sec,
         .alpn = options.alpn,
-    }, .{
+    }, &scratch, .{
         .keypairs = keypairs,
         .host_name = options.host_name,
         .now_sec = options.now_sec,
         .random = random,
         .alpn_protocols = options.alpn,
-        .reassembly = &self.reassembly,
     }, .{ .record = &self.record, .out = &self.out });
     self.life = .initialized;
 
@@ -197,7 +214,6 @@ pub fn deinit(self: *SocketClient) void {
     self.owns_bundle = false;
     secureZero(u8, &self.record);
     secureZero(u8, &self.out);
-    secureZero(u8, &self.reassembly);
 }
 
 pub fn reader(self: *SocketClient) *Io.Reader {
@@ -624,15 +640,15 @@ test "deadline wait: a cancel poll timeout is a retry and does not expire" {
 
 test "unexpected application data cannot spin the eager handshake" {
     var client: SocketClient = undefined;
+    var scratch: Client.HandshakeScratch = .init;
     // The rest of this client is undefined on purpose; the handshake reads the
     // cancel hook before its first step.
     client.cancel = null;
-    try client.client.init(&.{}, .{
+    try client.client.init(&.{}, &scratch, .{
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
-        .reassembly = &client.reassembly,
     }, .{ .record = &client.record, .out = &client.out });
     defer client.client.deinit();
     client.client.started = true;
@@ -645,13 +661,13 @@ test "unexpected application data cannot spin the eager handshake" {
 // application-data step.
 test "application data: a cancel hook ends a read instead of delivering it" {
     var client: SocketClient = undefined;
+    var scratch: Client.HandshakeScratch = .init;
     client.cancel = null;
-    try client.client.init(&.{}, .{
+    try client.client.init(&.{}, &scratch, .{
         .keypairs = try .init(.generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
-        .reassembly = &client.reassembly,
     }, .{ .record = &client.record, .out = &client.out });
     defer client.client.deinit();
     client.client.started = true;
@@ -713,12 +729,12 @@ test "deadline batches reap pending reads and preserve completions that race can
             .allocator = testing.allocator,
             .socket = .{ .socket = .{ .handle = -1, .address = undefined } },
         };
-        try client.client.init(&.{}, .{
+        var scratch: Client.HandshakeScratch = .init;
+        try client.client.init(&.{}, &scratch, .{
             .keypairs = try .init(.generate()),
             .host_name = null,
             .now_sec = 0,
             .random = .zero,
-            .reassembly = &client.reassembly,
         }, .{ .record = &client.record, .out = &client.out });
         defer client.client.deinit();
         const before = client.client.receiveBuffer().len;

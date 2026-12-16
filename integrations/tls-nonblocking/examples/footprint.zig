@@ -27,7 +27,6 @@ const ClientSlot = struct {
     client: transport.Client,
     record: [tls.RecordBuffer.min_storage]u8,
     out: [tls.frame.max_wire_record_len]u8,
-    reassembly: [tls.ClientHandshake.recommended_handshake_storage]u8,
 };
 
 pub fn main() void {
@@ -44,9 +43,11 @@ pub fn main() void {
         \\Client: {d} bytes
         \\Client RX record storage: {d} bytes
         \\Client TX record storage: {d} bytes
-        \\Client handshake reassembly: {d} bytes
+        \\Client established session: {d} bytes
+        \\Client handshake engine: {d} bytes
+        \\Client handshake scratch including engine and handshake reassembly: {d} bytes
         \\Client slot including alignment: {d} bytes
-        \\SocketClient including its buffers and reassembly: {d} bytes
+        \\SocketClient including its buffers: {d} bytes
         \\Excludes credentials, anchors, client-cert storage, and backend allocations.
         \\
     , .{
@@ -62,7 +63,9 @@ pub fn main() void {
         @sizeOf(transport.Client),
         tls.RecordBuffer.min_storage,
         tls.frame.max_wire_record_len,
-        tls.ClientHandshake.recommended_handshake_storage,
+        @sizeOf(tls.EstablishedClientSession),
+        @sizeOf(tls.ClientHandshake),
+        @sizeOf(transport.Client.HandshakeScratch),
         @sizeOf(ClientSlot),
         @sizeOf(transport.SocketClient),
     });

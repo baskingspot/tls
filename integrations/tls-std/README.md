@@ -65,8 +65,9 @@ consumer wiring.
    handshakes. A caller with thousands of connections can reduce
    look-ahead and reassembly capacity. Nothing is hidden or mandatory.
 7. **In-place init.** `Client`/`Server` are large and self-referential — the
-   record buffer, handshake reassembly buffer, and both `Io` interfaces point
-   into the struct. Declare `undefined`, `connect`/`accept` in place, never move
+   record buffer, optional peer-chain buffer, and both `Io` interfaces point
+   into the struct; the handshake reassembly buffer lives in the worker
+   scratch. Declare `undefined`, `connect`/`accept` in place, never move
    the value afterward (the `std.Thread.Pool` pattern). A moved Stream trips an
    assert in debug and safe builds instead of corrupting memory silently. The caller
    chooses placement (stack for one connection, heap/arena for many).
@@ -121,8 +122,8 @@ pub const Verify = union(enum) {
 
 The allocator lives in the `.system_bundle` payload rather than in `connect`'s
 signature, because that is the only mode that needs one. `connect` is therefore
-`connect(io, sock, options)` with no phantom parameter and no "ignored otherwise"
-caveat.
+`connect(io, sock, options, scratch)` with no phantom allocator parameter and
+no "ignored otherwise" caveat.
 
 ### Trust anchors
 
@@ -170,8 +171,9 @@ and discards the leaf; too small for the presented leaf surfaces as
 `error.HandshakeBufferTooShort` from `accept`.
 
 `peer_chain_storage` is `null` by default because retaining the verified chain
-for `info().peer_chain` costs one handshake-sized (64 KiB) buffer, and most
-callers never look at it. Opt in when you do:
+for `info().peer_chain` costs one handshake-sized (64 KiB) buffer plus the
+retained slice table inside the engine, and most callers never look at it. Opt
+in when you do:
 
 ```zig
 const IntrospectingClient = tls.ClientWith(.{
@@ -223,6 +225,8 @@ surprise).
 
 ```zig
 pub const Client = /* ClientWith(.{}) */ struct {
+    pub const Scratch = tls.ClientHandshakeScratch(65536);
+
     pub const Options = struct {
         /// SNI + certificate identity to verify: a DNS name, or an IPv4 or
         /// IPv6 address literal against iPAddress SANs. An address sends no
@@ -231,7 +235,9 @@ pub const Client = /* ClientWith(.{}) */ struct {
         host: ?[]const u8 = null,
         /// No default: a TLS client should not skip this by omission.
         verify: Verify,
-        /// ALPN protocols to offer (e.g. &.{ "h2", "http/1.1" }). Borrowed.
+        /// ALPN protocols to offer (e.g. &.{ "h2", "http/1.1" }). Borrowed for
+        /// the connection's life: `selectedAlpn` and `info()` reference the
+        /// chosen entry.
         alpn: []const []const u8 = &.{},
         /// RFC 10024 hybrid supported-groups and initial key-share policy.
         /// Defaults to `.recommended`; borrowed slices must outlive the handshake.
@@ -251,15 +257,17 @@ pub const Client = /* ClientWith(.{}) */ struct {
     };
 
     /// Wrap a CONNECTED `std.Io.net.Stream` and run the TLS 1.3 handshake to
-    /// completion. Moves the socket into `s`. Eager: all handshake errors
-    /// surface here. On failure the peer gets a fatal alert where one is
-    /// warranted, the socket is closed, and buffers are zeroed — a later
-    /// `deinit` is harmless but unnecessary.
+    /// completion. Moves the socket into `s`; `scratch` is worker-owned and
+    /// released on return. Eager: all handshake errors surface here. On
+    /// failure the peer gets a fatal alert where one is warranted, the socket
+    /// is closed, and buffers are zeroed — a later `deinit` is harmless but
+    /// unnecessary.
     pub fn connect(
         s: *Client,
         io: std.Io,
         stream: std.Io.net.Stream,
         options: Options,
+        scratch: *Scratch,
     ) ConnectError!void;
 
     pub fn reader(s: *Client) *std.Io.Reader;
@@ -567,12 +575,13 @@ pub fn main(init: std.process.Init) !void {
     const sock = try host_name.connect(io, 443, .{ .mode = .stream });
 
     // 2. TLS handshake to completion (eager — errors surface here).
+    var scratch: tls.Client.Scratch = .init; // one per worker
     var conn: tls.Client = undefined; // large + self-referential: init in place
     try conn.connect(io, sock, .{
         .host = "example.com",
         .verify = .{ .system_bundle = init.gpa },
         .alpn = &.{"http/1.1"},
-    });
+    }, &scratch);
     defer conn.deinit();
 
     // 3. Write via the Io.Writer.
@@ -634,30 +643,32 @@ pub fn serveOne(io: std.Io, listener: *std.Io.net.Server,
 
 `accept` builds the handshake engine and the handshake reassembly buffer
 inside `scratch`, drives the handshake there, and replaces the engine with the
-compact established session before it returns. A finished `tls.Server` is
-85,248 bytes with the default native buffers instead of 135,184: 49,936 fewer
-per connection, about 499 MB across 10,000 idle connections. The engine and
-its reassembly are one per worker, not one per connection.
+compact established session before it returns. `connect` does the same on the
+client side: the worker scratch holds `ClientHandshake` and reassembly, and
+the finished connection stores only `EstablishedClientSession`. On aarch64 with
+default buffers, a finished `tls.Server` is 83,128 bytes (OpenSSL) / 84,080
+(native) and a finished `tls.Client` is 83,160 / 84,112 — the engine and its
+reassembly are one per worker, not one per connection.
 
-Declare the scratch beside the accept loop and keep it for the worker's life.
-A worker handshakes one connection at a time, which a blocking accept loop
-already does; `accept` reinitializes both buffers on entry, so the same scratch
-serves every connection.
+Declare the scratch beside the accept/connect loop and keep it for the worker's
+life. A worker handshakes one connection at a time, which a blocking loop
+already does; `accept` and `connect` reinitialize both buffers on entry, so
+the same scratch serves every connection.
 
-`Config.reassembly_storage` sizes that scratch buffer on a server, not anything
-in the connection. A client still carries its reassembly in the connection,
-which handshakes once.
+`Config.reassembly_storage` sizes that scratch buffer for both roles, not
+anything in the connection.
 
 ### Composing with a hypothetical `http.zig`
 
 ```zig
 // http.zig takes *std.Io.Reader / *std.Io.Writer — it knows nothing about TLS.
+var scratch: tls.Client.Scratch = .init;
 var conn: tls.Client = undefined;
 try conn.connect(io, sock, .{
     .host = "example.com",
     .verify = .{ .system_bundle = gpa },
     .alpn = &.{"http/1.1"},
-});
+}, &scratch);
 defer conn.deinit();
 
 const resp = try http.get(io, conn.reader(), conn.writer(), "/");
@@ -723,8 +734,9 @@ straight into `Client.connect` with no adapter:
 var rt = try zio.Runtime.init(gpa, .{});
 defer rt.deinit();
 
+var scratch: tls.Client.Scratch = .init;
 var conn: tls.Client = undefined;
-try conn.connect(rt.io(), sock, .{ .host = host, .verify = .{ .system_bundle = gpa } });
+try conn.connect(rt.io(), sock, .{ .host = host, .verify = .{ .system_bundle = gpa } }, &scratch);
 ```
 
 A separate `tls-zio` package would be this file with `Io` replaced by `Io` — two

@@ -26,6 +26,9 @@ pub const der = @import("der.zig");
 /// Coarse classification of the handshake error sets, shared by every
 /// integration so there is one exhaustive table rather than one per wrapper.
 pub const errors = @import("errors.zig");
+/// The compact post-handshake client engine, constructed only by
+/// `ClientHandshake.extractEstablished` (#271).
+pub const EstablishedClientSession = @import("EstablishedClientSession.zig");
 /// The compact post-handshake server engine, constructed only by
 /// `ServerHandshake.extractEstablished` (#115).
 pub const EstablishedSession = @import("EstablishedSession.zig");

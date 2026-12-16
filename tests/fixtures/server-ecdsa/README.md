@@ -41,3 +41,20 @@ for line in text:
 pathlib.Path('scalar.bin').write_bytes(bytes.fromhex(''.join(out)))
 PY
 ```
+
+## Address-literal leaf
+
+`server_ecdsa_ip_cert_der` is a second self-signed leaf over the same
+`server_ecdsa_scalar` key with an `iPAddress` SAN instead of a DNS name, so an
+address-literal client host (`127.0.0.1`) verifies against it (RFC 9525 §6.2.1)
+while sending no SNI (RFC 6066 §3). Regenerate it from the key above:
+
+```sh
+openssl req -x509 -new -key server.key -sha256 -days 3650 \
+  -subj '/CN=ztls.server.test' -out ip.crt \
+  -addext 'basicConstraints=critical,CA:FALSE' \
+  -addext 'keyUsage=critical,digitalSignature' \
+  -addext 'extendedKeyUsage=serverAuth' \
+  -addext 'subjectAltName=IP:127.0.0.1'
+openssl x509 -in ip.crt -outform DER -out ip.der
+```

@@ -36,6 +36,7 @@ fn rawSection(comptime name: []const u8) []const u8 {
 
 pub const server_cert_der = decodeSection("server_cert_der");
 pub const server_ecdsa_cert_der = decodeSection("server_ecdsa_cert_der");
+pub const server_ecdsa_ip_cert_der = decodeSection("server_ecdsa_ip_cert_der");
 pub const server_ecdsa_scalar = decodeSection("server_ecdsa_scalar");
 pub const client_ecdsa_cert_der = decodeSection("client_ecdsa_cert_der");
 pub const client_ecdsa_scalar = decodeSection("client_ecdsa_scalar");

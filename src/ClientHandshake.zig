@@ -29,6 +29,7 @@ const p256 = ec_kex.p256;
 const p384 = ec_kex.p384;
 const encrypted_extensions = @import("encrypted_extensions.zig");
 const errors = @import("errors.zig");
+const EstablishedClientSession = @import("EstablishedClientSession.zig");
 const extension_type = @import("extension_type.zig");
 const OfferedExtensions = extension_type.OfferedExtensions;
 const finished = @import("finished.zig");
@@ -68,6 +69,9 @@ const wiremod = @import("wire.zig");
 const x25519 = @import("x25519.zig");
 
 pub const CertificateChain = certificate_chain.CertificateChain;
+/// One caller-owned resumption ticket, shared with
+/// `EstablishedClientSession.deriveSessionTicket`. RFC 8446 §4.6.1, §4.2.11.
+pub const SessionTicket = EstablishedClientSession.SessionTicket;
 pub const max_out_len = frame.max_wire_record_len;
 pub const OutBuffer = frame.OutBuffer;
 pub const KeyUpdateRequest = handshake.KeyUpdateRequest;
@@ -79,89 +83,11 @@ pub const HandshakeReader = handshake.Reader;
 pub const HandshakeType = handshake.Type;
 pub const Signer = signature.Signer;
 
+/// Maximum retained peer-chain certificates: leaf plus intermediates.
+pub const max_peer_chain_len = 8;
+pub const PeerChain = buffer.Array([]const u8, max_peer_chain_len);
+
 const ClientHandshake = @This();
-
-/// Caller-owned resumption ticket material derived from a NewSessionTicket.
-/// The caller stores these and offers them later in a pre_shared_key
-/// extension to resume a session. RFC 8446 §4.6.1, §4.2.11.
-pub const SessionTicket = struct {
-    /// Maximum ticket identity accepted from a server. Foreign servers
-    /// (such as OpenSSL) can emit tickets larger than this library's own
-    /// 256-byte server issuance cap.
-    pub const max_identity_len = 512;
-
-    /// Opaque ticket identity bytes (copied from the NewSessionTicket). The
-    /// caller owns this storage; tls copies into the fixed-capacity buffer.
-    identity: buffer.Array(u8, max_identity_len),
-    /// PSK derived from the resumption_master_secret and the ticket nonce
-    /// (HKDF-Expand-Label(resumption_master_secret, "resumption", nonce,
-    /// Hash.length)). RFC 8446 §4.6.1, §7.4/§7.5. Capacity covers SHA-384.
-    psk: buffer.Array(u8, 48),
-    /// RFC 8446 §4.6.1 — ticket_age_add added to the client's view of ticket
-    /// age to obfuscate it in the pre_shared_key extension.
-    ticket_age_add: u32,
-    /// RFC 8446 §4.6.1 — ticket lifetime in seconds.
-    ticket_lifetime: u32,
-    /// RFC 8446 §4.6.1, §4.2.10 — max_early_data_size from the early_data
-    /// extension, if present (for 0-RTT policy; #3).
-    max_early_data_size: ?u32,
-    /// Cipher suite of the session that issued this ticket. The PSK binder is
-    /// computed with this suite's hash (the hash under which the PSK was
-    /// derived), so the offering client must use the same hash even before the
-    /// new handshake negotiates a suite. RFC 8446 §4.2.11.2, §7.1.
-    cipher_suite: CipherSuite,
-    /// ALPN protocol selected in the session that issued this ticket. RFC 8446
-    /// §4.2.10 binds 0-RTT acceptance to the ticket's ALPN: when the server
-    /// accepts early_data, the negotiated ALPN must equal this value. Empty
-    /// means the issuing session negotiated no ALPN (ALPN protocols are never
-    /// empty, so empty is unambiguous).
-    alpn_protocol: buffer.Array(u8, 255),
-    /// SNI host name authenticated on the issuing connection (RFC 8446 §4.6.1).
-    /// Empty when the issuing connection sent no SNI.
-    server_name: buffer.Array(u8, 255),
-
-    /// A ticket with empty identity, PSK, ALPN, and server_name storage and
-    /// the given resumption metadata.
-    pub fn init(
-        ticket_age_add: u32,
-        ticket_lifetime: u32,
-        cipher_suite: CipherSuite,
-        max_early_data_size: ?u32,
-    ) SessionTicket {
-        return .{
-            .identity = .empty,
-            .psk = .empty,
-            .ticket_age_add = ticket_age_add,
-            .ticket_lifetime = ticket_lifetime,
-            .max_early_data_size = max_early_data_size,
-            .cipher_suite = cipher_suite,
-            .alpn_protocol = .empty,
-            .server_name = .empty,
-        };
-    }
-
-    /// True once `age_ms` reaches the ticket's RFC 8446 §4.6.1 lifetime
-    /// (clamped to seven days). A zero-lifetime ticket is immediately expired.
-    pub fn isExpired(self: *const SessionTicket, age_ms: u32) bool {
-        if (self.ticket_lifetime == 0) return true;
-        const max_sec: u64 = @min(self.ticket_lifetime, NewSessionTicket.max_ticket_lifetime_sec);
-        return @as(u64, age_ms) >= max_sec * 1000;
-    }
-
-    /// RFC 8446 §4.6.1 — a ticket must only be offered to the server identity
-    /// that issued it. DNS names compare ASCII case-insensitively.
-    pub fn matchesServerName(self: *const SessionTicket, server_name: ?[]const u8) bool {
-        const stored = self.server_name.constSlice();
-        const candidate = server_name orelse "";
-        return std.ascii.eqlIgnoreCase(stored, candidate);
-    }
-
-    /// Erase the ticket identity, PSK capacity, and metadata.
-    /// The ticket is invalid after this call.
-    pub fn secureZero(self: *SessionTicket) void {
-        crypto.secureZero(u8, mem.asBytes(self));
-    }
-};
 
 /// The ServerHello share for the group the first flight carried: X25519 by
 /// default, P-256 in an approved-only build.
@@ -524,7 +450,6 @@ const Core = handshake_core.Client;
 const Suite = suite_state.Suite;
 const CoreError = handshake_core.Error;
 const Level = level.Level;
-const SelectedAlpnBuffer = buffer.Array(u8, 255);
 const HandshakeBuffer = buffer.Slice(u8);
 
 /// Caller-owned client certificate chain and signer for client authentication.
@@ -561,7 +486,9 @@ pub const Config = struct {
     random: Random,
     bundle: ?*const crypto.Certificate.Bundle = null,
     insecure_no_chain_anchor: bool = false,
-    /// Caller-owned ALPN names, retained through a possible retry.
+    /// Caller-owned ALPN names, retained through a possible retry and for
+    /// `selectedAlpnProtocol()`: the selected protocol is a slice of this
+    /// list, not a copy.
     alpn_protocols: AlpnProtocols = &.{},
     /// RFC 8449 §4 — offer the largest TLSInnerPlaintext this client can receive.
     record_size_limit: ?u16 = null,
@@ -735,6 +662,12 @@ pub const State = enum {
     wait_finished,
     send_finished,
     connected,
+    extracted,
+};
+
+const Lifecycle = enum {
+    active,
+    extracted,
 };
 
 core: Core,
@@ -747,10 +680,10 @@ pending_write: PendingWrite,
 policy: certificate.Policy,
 handshake_buf: HandshakeBuffer,
 peer_certificate: HandshakeBuffer,
-peer_chain: buffer.Array([]const u8, 8),
-selected_alpn: SelectedAlpnBuffer,
+peer_chain: PeerChain,
 peer_extensions: ?*encrypted_extensions.ExtensionSink,
 key_update_obligation: handshake.KeyUpdateObligation,
+lifecycle: Lifecycle,
 
 fn requireDerivedKeyPairs(keypairs: *const KeyPairs) error{DeferredKeyPair}!void {
     if (!keypairs.allPublicKeysDerived()) return error.DeferredKeyPair;
@@ -789,9 +722,9 @@ pub fn init(config: Config) ClientHandshake {
         .handshake_buf = if (config.reassembly) |buf| .init(buf) else .empty,
         .peer_certificate = if (config.peer_cert_buffer) |buf| .init(buf) else .empty,
         .peer_chain = .empty,
-        .selected_alpn = .empty,
         .peer_extensions = config.peer_extensions,
         .key_update_obligation = .none,
+        .lifecycle = .active,
     };
 }
 
@@ -803,6 +736,7 @@ fn validateHybridPolicy(policy: HybridPolicy, keypairs: *const KeyPairs) ConfigE
 
 /// Bind storage only after a self-referential wrapper reaches its final address.
 pub fn bindStorage(self: *ClientHandshake, storage: StorageBinding) void {
+    assert(self.lifecycle == .active);
     if (storage.reassembly) |buf| {
         assert(self.handshake_buf.len == 0);
         self.handshake_buf = .init(buf);
@@ -815,24 +749,31 @@ pub fn bindStorage(self: *ClientHandshake, storage: StorageBinding) void {
 }
 
 pub fn deinit(self: *ClientHandshake) void {
-    const old_state = self.state();
-    switch (old_state) {
-        .start, .wait_sh => {},
-        else => {
-            self.rx.deinit();
-            self.tx.deinit();
+    switch (self.lifecycle) {
+        .active => {
+            switch (self.state()) {
+                .start, .wait_sh => {},
+                .extracted => unreachable,
+                else => {
+                    self.rx.deinit();
+                    self.tx.deinit();
+                },
+            }
+            if (self.early_tx) |*early| early.deinit();
         },
+        .extracted => {},
     }
-    if (self.early_tx) |*early| early.deinit();
     self.core.deinit();
     self.* = undefined;
 }
 
 pub fn completeWrite(self: *ClientHandshake) void {
+    assert(self.lifecycle == .active);
     self.pending_write.clear();
 }
 
 pub fn state(self: *const ClientHandshake) State {
+    if (self.lifecycle == .extracted) return .extracted;
     return switch (self.core.state()) {
         .start => .start,
         .wait_server_hello, .wait_client_hello2 => .wait_sh,
@@ -849,7 +790,7 @@ pub fn state(self: *const ClientHandshake) State {
 }
 
 pub fn isConnected(self: *const ClientHandshake) bool {
-    return self.core.isConnected();
+    return self.lifecycle == .active and self.core.isConnected();
 }
 
 /// True when the completed handshake resumed via a session ticket PSK
@@ -887,13 +828,13 @@ pub fn peerCertificateChain(self: *const ClientHandshake) []const []const u8 {
 }
 
 pub fn selectedAlpnProtocol(self: *const ClientHandshake) ?[]const u8 {
-    if (self.selected_alpn.len == 0) return null;
-    return self.selected_alpn.constSlice();
+    return self.core.selectedAlpn();
 }
 
 pub fn cipherSuite(self: *const ClientHandshake) CipherSuite {
     assert(self.state() != .start);
     assert(self.state() != .wait_sh);
+    assert(self.state() != .extracted);
     return self.core.selectedSuite().?;
 }
 
@@ -903,6 +844,43 @@ pub fn cipherSuite(self: *const ClientHandshake) CipherSuite {
 /// select X25519 even when this client offered post-quantum groups.
 pub fn negotiatedGroup(self: *const ClientHandshake) ?NamedGroup {
     return self.core.negotiatedGroup();
+}
+
+/// Move the connected state into the compact `EstablishedClientSession`.
+/// Consumes the handshake engine: the moved-from record layers are wiped
+/// (not freed), every handshake secret is erased, and `deinit` afterwards
+/// releases nothing the session owns. Requires a connected session with no
+/// record awaiting a write and no owed KeyUpdate response.
+pub fn extractEstablished(self: *ClientHandshake) EstablishedClientSession {
+    assert(self.isConnected());
+    assert(!self.hasPendingWrite());
+    assert(!self.hasPendingKeyUpdateResponse());
+    assert(self.early_tx == null);
+    const group = self.core.negotiatedGroup().?;
+    const connected = self.core.phase.connected;
+    var app_secrets = self.core.suite.clientAppSecrets();
+    defer app_secrets.secureZero();
+    var established = EstablishedClientSession.init(
+        self.rx,
+        self.tx,
+        app_secrets,
+        group,
+        connected.psk_kind,
+        connected.key_update_count,
+        connected.new_session_ticket_count,
+    );
+    established.last_peer_alert = self.core.lastAlert();
+    // The compact session owns copies of the application secrets; the
+    // handshake transcript, handshake secrets, and resumption master stay
+    // wiped here so the consumed engine retains no live key material. The
+    // husk also drops the caller's trust-bundle borrow.
+    self.policy.bundle = null;
+    self.core.policy.bundle = null;
+    self.core.suite.secureZero();
+    self.rx.secureZeroMovedFrom();
+    self.tx.secureZeroMovedFrom();
+    self.lifecycle = .extracted;
+    return established;
 }
 
 pub const StartError = CoreError || ConfigError || error{TicketServerNameMismatch};
@@ -1131,23 +1109,34 @@ fn makeRecordLayers(
 pub fn processServerHello(self: *ClientHandshake, msg: []const u8) ServerHelloError!void {
     assert(self.state() == .wait_sh);
     var staged = self.*;
+    try staged.processServerHelloInPlace(msg);
+    self.* = staged;
+}
+
+/// Accept ServerHello on an already-staged engine. The caller owns rollback:
+/// `handleHandshakeRecord` staged once, and public `processServerHello` stages
+/// once around this call.
+fn processServerHelloInPlace(self: *ClientHandshake, msg: []const u8) ServerHelloError!void {
+    assert(self.state() == .wait_sh);
     var slots: [8]level.Output = undefined;
-    staged.core.queue = .init(&slots);
-    try staged.core.provide(.plaintext, msg);
-    const secrets = staged.core.handshakeSecrets().?;
+    self.core.queue = .init(&slots);
+    try self.core.provide(.plaintext, msg);
+    const secrets = self.core.handshakeSecrets().?;
     const layers = try makeRecordLayers(
-        staged.core.selectedSuite().?,
+        self.core.selectedSuite().?,
         secrets,
         default_inner_limit,
         default_inner_limit,
     );
-    staged.rx = layers.rx;
-    staged.tx = layers.tx;
-    staged.discardCoreOutputs();
-    self.* = staged;
+    self.rx = layers.rx;
+    self.tx = layers.tx;
+    self.discardCoreOutputs();
 }
 
-fn processHelloRetryRequestTransactional(
+/// Accept HelloRetryRequest on an already-staged engine and emit ClientHello2.
+/// The caller owns rollback and retirement: `handleHandshakeRecord` staged
+/// once, and public `processHelloRetryRequest` stages once around this call.
+fn processHelloRetryRequestInPlace(
     self: *ClientHandshake,
     msg: []const u8,
     out: []u8,
@@ -1160,8 +1149,6 @@ fn processHelloRetryRequestTransactional(
     if (out.len < frame.header_len) return error.BufferTooShort;
 
     try self.validateHrrOffer(msg);
-    const saved_core = self.core;
-    errdefer self.core = saved_core;
     var slots: [8]level.Output = undefined;
     self.core.queue = .init(&slots);
     const group = try self.core.acceptHelloRetryRequest(.plaintext, msg);
@@ -1182,6 +1169,7 @@ fn processHelloRetryRequestTransactional(
     const header: frame.Header = .init(.handshake, @intCast(encoded.len));
     header.write(out[0..frame.header_len]);
     self.discardCoreOutputs();
+    assert(retired.early == null);
     retired.early = self.early_tx;
     self.secureZeroEarlyTxMovedFrom();
     return out[0 .. frame.header_len + encoded.len];
@@ -1192,9 +1180,12 @@ pub fn processHelloRetryRequest(
     msg: []const u8,
     out: []u8,
 ) HelloRetryRequestError!?[]const u8 {
+    var staged = self.*;
     var retired: RetiredLayers = .{};
-    const result = try self.processHelloRetryRequestTransactional(msg, out, &retired);
+    errdefer retired.secureZeroMovedFrom();
+    const result = try staged.processHelloRetryRequestInPlace(msg, out, &retired);
     retired.deinit();
+    self.* = staged;
     return result;
 }
 
@@ -1229,47 +1220,10 @@ pub const HandleError = ProcessError || ReceiveError || SendError || error{Pendi
 pub const AlertError = handshake.AlertError;
 
 pub fn handleRecord(self: *ClientHandshake, record: []u8, out: []u8) HandleError!Event {
+    assert(self.lifecycle == .active);
     if (self.pending_write.isPending()) return error.PendingWrite;
-    if (self.isConnected()) return self.handleConnectedRecord(record, out);
+    if (self.isConnected()) return handshake.clientHandleConnected(self, record, out);
     return self.handleHandshakeRecord(record, out);
-}
-
-fn handleConnectedRecord(self: *ClientHandshake, record: []u8, out: []u8) HandleError!Event {
-    const saved_seq = self.rx.seq;
-    errdefer self.rx.seq = saved_seq;
-    const dec = try handshake.decryptProtected(&self.rx, record);
-    if (dec.content_type == .application_data) {
-        try self.core.provideApplicationData(dec.content);
-        return .{ .application_data = dec.content };
-    }
-    return self.handleConnectedControlRecord(dec.content_type, dec.content, out);
-}
-
-noinline fn handleConnectedControlRecord(
-    self: *ClientHandshake,
-    content_type: frame.ContentType,
-    content: []u8,
-    out: []u8,
-) HandleError!Event {
-    @branchHint(.cold);
-    var staged = self.*;
-    var retired: RetiredLayers = .{};
-    const ev = staged.handleConnectedPlaintext(
-        content_type,
-        content,
-        out,
-        &retired,
-    ) catch |err| {
-        retired.secureZeroMovedFrom();
-        if (retired.rx != null) staged.rx.deinit();
-        if (retired.tx != null) staged.tx.deinit();
-        if (err == error.PeerAlert) self.core.last_alert = staged.core.last_alert;
-        return err;
-    };
-    if (ev == .key_update and ev.key_update.response != null) staged.pending_write.mark();
-    retired.deinit();
-    self.* = staged;
-    return ev;
 }
 
 noinline fn handleHandshakeRecord(
@@ -1319,6 +1273,7 @@ pub fn sendAlert(
     _ = alert.encode(&msg, alert_level, description) catch unreachable;
     const record = switch (self.state()) {
         .start, .wait_sh => alert.plaintextRecord(&msg, out),
+        .extracted => unreachable,
         else => try self.tx.encrypt(.alert, &msg, out),
     };
     self.pending_write.mark();
@@ -1394,21 +1349,17 @@ pub fn deriveSessionTicket(
     assert(self.isConnected());
     if (nst.ticket.len > SessionTicket.max_identity_len) return error.TicketIdentityTooLong;
     const suite = self.core.selectedSuite().?;
-    var ticket: SessionTicket = .init(
-        nst.ticket_age_add,
-        nst.ticket_lifetime,
-        suite,
-        nst.max_early_data_size,
-    );
-    ticket.identity.appendSliceAssumeCapacity(nst.ticket);
-    ticket.alpn_protocol.appendSliceAssumeCapacity(self.selected_alpn.constSlice());
-    if (self.sniName()) |name| ticket.server_name.appendSliceAssumeCapacity(name);
     var psk: [48]u8 = undefined;
     defer crypto.secureZero(u8, &psk);
     self.core.resumptionPsk(nst.ticket_nonce, &psk) catch return error.NoResumptionSecret;
     const len: u8 = if (suite == .aes_256_gcm_sha384) 48 else 32;
-    ticket.psk.appendSliceAssumeCapacity(psk[0..len]);
-    return ticket;
+    return SessionTicket.derive(
+        suite,
+        nst,
+        psk[0..len],
+        self.sniName(),
+        self.selectedAlpnProtocol(),
+    );
 }
 
 pub const ProcessError = frame.ParseError || RecordLayer.DecryptError || CoreError ||
@@ -1434,8 +1385,8 @@ fn processHandshakeRecord(
             if (self.state() != .wait_sh) return error.UnexpectedRecord;
             if (hdr.length() == 0) return error.UnexpectedRecord;
             const msg = record[frame.header_len..][0..hdr.length()];
-            if (try self.processHelloRetryRequestTransactional(msg, out, retired)) |ch2| return ch2;
-            try self.processServerHello(msg);
+            if (try self.processHelloRetryRequestInPlace(msg, out, retired)) |ch2| return ch2;
+            try self.processServerHelloInPlace(msg);
             return null;
         },
         .application_data => {
@@ -1445,9 +1396,9 @@ fn processHandshakeRecord(
             switch (dec.content_type) {
                 .handshake => {
                     if (dec.content.len == 0) return error.UnexpectedMessage;
-                    try self.processFlightTransactional(dec.content, self.policy, retired);
+                    try self.processFlightInPlace(dec.content, self.policy, retired);
                     return if (self.state() == .send_finished)
-                        try self.clientFinishedTransactional(out, retired)
+                        try self.clientFinishedInPlace(out, retired)
                     else
                         null;
                 },
@@ -1493,33 +1444,25 @@ fn validateHrrOffer(self: *const ClientHandshake, msg: []const u8) HelloRetryReq
     if (waiting.offer.key_shares.contains(group)) return error.IllegalParameter;
 }
 
-fn processFlightTransactional(
+/// Process one server-flight payload in place. The caller owns the staged
+/// copy: `handleHandshakeRecord` already staged, and public `processFlight`
+/// stages once so only one copy of the engine is live on the stack.
+fn processFlightInPlace(
     self: *ClientHandshake,
     payload: []const u8,
     policy: certificate.Policy,
     retired: *RetiredLayers,
 ) FlightError!void {
-    var staged = self.*;
-    staged.core.policy = policy;
+    self.core.policy = policy;
     var slots: [8]level.Output = undefined;
-    staged.core.queue = .init(&slots);
-    if (staged.handshake_buf.len != 0) {
-        try staged.appendHandshakeFragment(payload);
-        staged.processFlightBuffer() catch |err| {
-            if (err == error.MissingRequiredExtension)
-                self.core.missing_extension = staged.core.missing_extension;
-            return err;
-        };
+    self.core.queue = .init(&slots);
+    if (self.handshake_buf.len != 0) {
+        try self.appendHandshakeFragment(payload);
+        try self.processFlightBuffer(retired);
     } else {
-        staged.processFlightBytes(payload) catch |err| {
-            if (err == error.MissingRequiredExtension)
-                self.core.missing_extension = staged.core.missing_extension;
-            return err;
-        };
+        try self.processFlightBytes(payload, retired);
     }
-    staged.discardCoreOutputs();
-    if (staged.early_tx == null) retired.early = self.early_tx;
-    self.* = staged;
+    self.discardCoreOutputs();
 }
 
 pub fn processFlight(
@@ -1527,12 +1470,24 @@ pub fn processFlight(
     payload: []const u8,
     policy: certificate.Policy,
 ) FlightError!void {
+    assert(self.lifecycle == .active);
+    var staged = self.*;
     var retired: RetiredLayers = .{};
-    try self.processFlightTransactional(payload, policy, &retired);
+    errdefer retired.secureZeroMovedFrom();
+    staged.processFlightInPlace(payload, policy, &retired) catch |err| {
+        if (err == error.MissingRequiredExtension)
+            self.core.missing_extension = staged.core.missing_extension;
+        return err;
+    };
     retired.deinit();
+    self.* = staged;
 }
 
-fn processFlightBytes(self: *ClientHandshake, payload: []const u8) FlightError!void {
+fn processFlightBytes(
+    self: *ClientHandshake,
+    payload: []const u8,
+    retired: *RetiredLayers,
+) FlightError!void {
     if (payload.len == 0) return error.UnexpectedMessage;
     var reader: HandshakeReader = .init(payload);
     while (true) {
@@ -1542,7 +1497,7 @@ fn processFlightBytes(self: *ClientHandshake, payload: []const u8) FlightError!v
                 return;
             },
         } orelse return;
-        try self.processFlightMessage(msg);
+        try self.processFlightMessage(msg, retired);
         if (self.state() == .send_finished) {
             if (reader.r.remaining().len != 0) return error.UnexpectedMessage;
             return;
@@ -1550,7 +1505,7 @@ fn processFlightBytes(self: *ClientHandshake, payload: []const u8) FlightError!v
     }
 }
 
-fn processFlightBuffer(self: *ClientHandshake) FlightError!void {
+fn processFlightBuffer(self: *ClientHandshake, retired: *RetiredLayers) FlightError!void {
     var reader: HandshakeReader = .init(self.handshake_buf.constSlice());
     while (true) {
         const msg = reader.next() catch |err| switch (err) {
@@ -1563,7 +1518,7 @@ fn processFlightBuffer(self: *ClientHandshake) FlightError!void {
             self.handshake_buf.clear();
             return;
         };
-        try self.processFlightMessage(msg);
+        try self.processFlightMessage(msg, retired);
         if (self.state() == .send_finished) {
             if (reader.r.remaining().len != 0) return error.UnexpectedMessage;
             self.handshake_buf.clear();
@@ -1572,7 +1527,11 @@ fn processFlightBuffer(self: *ClientHandshake) FlightError!void {
     }
 }
 
-fn processFlightMessage(self: *ClientHandshake, msg: HandshakeReader.Message) FlightError!void {
+fn processFlightMessage(
+    self: *ClientHandshake,
+    msg: HandshakeReader.Message,
+    retired: *RetiredLayers,
+) FlightError!void {
     const before = self.core.state();
     self.core.provideHandshake(.handshake, msg.raw) catch |err| return switch (err) {
         error.WrongLevel => error.UnexpectedMessage,
@@ -1581,10 +1540,6 @@ fn processFlightMessage(self: *ClientHandshake, msg: HandshakeReader.Message) Fl
     if (before == .wait_certificate and msg.type == .certificate)
         try self.retainPeerCertificate(msg.raw);
     if (before == .wait_encrypted_extensions) {
-        if (self.core.selectedAlpn()) |protocol| {
-            self.selected_alpn.clear();
-            self.selected_alpn.appendSliceAssumeCapacity(protocol);
-        }
         if (self.peer_extensions) |sink| sink.* = self.core.extension_sink;
         // RFC 8449 §4 requires the server's response before either direction
         // changes. The response also activates the client's offered RX limit
@@ -1601,7 +1556,11 @@ fn processFlightMessage(self: *ClientHandshake, msg: HandshakeReader.Message) Fl
         );
         if (self.core.earlyDataStatus() == .accepted and self.early_tx == null)
             return error.UnexpectedMessage;
-        if (self.core.earlyDataStatus() == .not_accepted) self.secureZeroEarlyTxMovedFrom();
+        if (self.core.earlyDataStatus() == .not_accepted) {
+            assert(retired.early == null);
+            retired.early = self.early_tx;
+            self.secureZeroEarlyTxMovedFrom();
+        }
     }
 }
 
@@ -1638,68 +1597,78 @@ pub const ClientFinishedError = SendError || CoreError || error{
     SignatureSchemeNotOffered,
 };
 
-fn clientFinishedTransactional(
+/// Emit the client Finished in place on the already-staged engine. The
+/// caller owns rollback: `handleHandshakeRecord` staged once, and public
+/// `clientFinished` stages once around this call.
+fn clientFinishedInPlace(
     self: *ClientHandshake,
     out: []u8,
     retired: *RetiredLayers,
 ) ClientFinishedError![]const u8 {
     assert(self.state() == .send_finished);
-    var staged = self.*;
     var slots: [8]level.Output = undefined;
-    staged.core.queue = .init(&slots);
+    self.core.queue = .init(&slots);
     var out_pos: u32 = 0;
-    if (staged.core.earlyDataAccepted()) {
-        out_pos = try staged.sendEndOfEarlyData(out);
-        staged.core.queue = .init(&slots);
-    } else if (staged.early_tx != null) {
-        staged.secureZeroEarlyTxMovedFrom();
+    if (self.core.earlyDataAccepted()) {
+        out_pos = try self.sendEndOfEarlyData(out, retired);
+        self.core.queue = .init(&slots);
+    } else if (self.early_tx != null) {
+        assert(retired.early == null);
+        retired.early = self.early_tx;
+        self.secureZeroEarlyTxMovedFrom();
     }
     var plaintext: [frame.max_plaintext_len]u8 = undefined;
     defer crypto.secureZero(u8, &plaintext);
-    _ = staged.core.sendClientFinished(&plaintext) catch |err| return switch (err) {
+    _ = self.core.sendClientFinished(&plaintext) catch |err| return switch (err) {
         error.NoCommonSignatureScheme => error.SignatureSchemeNotOffered,
         else => err,
     };
-    const flight_len = staged.drainCoreMessageBytes();
+    const flight_len = self.drainCoreMessageBytes();
     const layers = try makeRecordLayers(
-        staged.core.selectedSuite().?,
-        staged.core.applicationSecrets().?,
-        staged.rx.inner_limit,
-        staged.tx.inner_limit,
+        self.core.selectedSuite().?,
+        self.core.applicationSecrets().?,
+        self.rx.inner_limit,
+        self.tx.inner_limit,
     );
     errdefer {
         var owned = layers;
         owned.rx.deinit();
         owned.tx.deinit();
     }
-    const record = try staged.tx.encrypt(
+    const record = try self.tx.encrypt(
         .handshake,
         plaintext[0..flight_len],
         out[out_pos..],
     );
-    staged.rx = layers.rx;
-    staged.tx = layers.tx;
+    assert(retired.rx == null);
+    assert(retired.tx == null);
     retired.rx = self.rx;
     retired.tx = self.tx;
-    if (self.early_tx != null) {
-        assert(retired.early == null);
-        retired.early = self.early_tx;
-    }
-    self.* = staged;
+    self.rx = layers.rx;
+    self.tx = layers.tx;
     return out[0 .. out_pos + record.len];
 }
 
 pub fn clientFinished(self: *ClientHandshake, out: []u8) ClientFinishedError![]const u8 {
+    var staged = self.*;
     var retired: RetiredLayers = .{};
-    const record = try self.clientFinishedTransactional(out, &retired);
+    errdefer retired.secureZeroMovedFrom();
+    const record = try staged.clientFinishedInPlace(out, &retired);
     retired.deinit();
+    self.* = staged;
     return record;
 }
 
-fn sendEndOfEarlyData(self: *ClientHandshake, out: []u8) ClientFinishedError!u32 {
+fn sendEndOfEarlyData(
+    self: *ClientHandshake,
+    out: []u8,
+    retired: *RetiredLayers,
+) ClientFinishedError!u32 {
     var msg: [4]u8 = undefined;
     _ = try self.core.sendEndOfEarlyData(&msg);
     const record = try self.early_tx.?.encrypt(.handshake, &msg, out);
+    assert(retired.early == null);
+    retired.early = self.early_tx;
     self.secureZeroEarlyTxMovedFrom();
     self.discardCoreOutputs();
     return @intCast(record.len);
@@ -1750,14 +1719,7 @@ pub const ReceiveError = RecordLayer.DecryptError || CoreError || alert.ParseErr
 
 pub fn receiveRecord(self: *ClientHandshake, record: []u8) ReceiveError!ReceiveEvent {
     assert(self.isConnected());
-    const saved_seq = self.rx.seq;
-    errdefer self.rx.seq = saved_seq;
-    const dec = try handshake.decryptProtected(&self.rx, record);
-    if (dec.content_type == .application_data) {
-        try self.core.provideApplicationData(dec.content);
-        return .{ .application_data = dec.content };
-    }
-    return self.receiveControlRecord(dec.content_type, dec.content);
+    return handshake.clientReceiveRecord(self, record);
 }
 
 pub fn receiveKtlsRecord(
@@ -1766,112 +1728,7 @@ pub fn receiveKtlsRecord(
     content: []u8,
 ) ReceiveError!ReceiveEvent {
     assert(self.isConnected());
-    if (content_type == .application_data) {
-        try self.core.provideApplicationData(content);
-        return .{ .application_data = content };
-    }
-    return self.receiveControlRecord(content_type, content);
-}
-
-noinline fn receiveControlRecord(
-    self: *ClientHandshake,
-    content_type: frame.ContentType,
-    content: []u8,
-) ReceiveError!ReceiveEvent {
-    @branchHint(.cold);
-    var staged = self.*;
-    var retired_rx: ?RecordLayer.Rx = null;
-    errdefer if (retired_rx != null) staged.rx.deinit();
-    const event = staged.receivePlaintextRecord(content_type, content, &retired_rx) catch |err| {
-        if (err == error.PeerAlert) self.core.last_alert = staged.core.last_alert;
-        return err;
-    };
-    if (retired_rx) |*old| old.deinit();
-    self.* = staged;
-    return event;
-}
-
-fn receivePlaintextRecord(
-    self: *ClientHandshake,
-    content_type: frame.ContentType,
-    content: []u8,
-    retired_rx: *?RecordLayer.Rx,
-) ReceiveError!ReceiveEvent {
-    var slots: [8]level.Output = undefined;
-    self.core.queue = .init(&slots);
-    switch (content_type) {
-        .application_data => {
-            try self.core.provideApplicationData(content);
-            self.discardCoreOutputs();
-            return .{ .application_data = content };
-        },
-        .handshake => return self.receiveHandshake(content, retired_rx),
-        .alert => {
-            try self.core.provideAlert(.application, content);
-            self.discardCoreOutputs();
-            const parsed = try alert.parse(content);
-            if (parsed.isCloseNotify()) return .closed;
-            return error.PeerAlert;
-        },
-        else => return error.UnexpectedRecord,
-    }
-}
-
-fn receiveHandshake(
-    self: *ClientHandshake,
-    content: []const u8,
-    retired_rx: *?RecordLayer.Rx,
-) ReceiveError!ReceiveEvent {
-    if (content.len == 0) return error.UnexpectedMessage;
-    var response = false;
-    var saw_key_update = false;
-    var reader: HandshakeReader = .init(content);
-    while (try reader.next()) |msg| {
-        if (msg.type == .key_update and reader.r.remaining().len != 0)
-            return error.UnexpectedMessage;
-        try self.core.provideApplication(.application, msg.raw);
-        if (msg.type == .key_update) {
-            const request = try handshake.parseKeyUpdate(msg.raw);
-            response = request == .update_requested;
-            saw_key_update = true;
-            const secrets = self.core.applicationSecrets().?;
-            const next_rx = try makeRxRecordLayerLimited(
-                self.core.selectedSuite().?,
-                secrets.server[0..secrets.len],
-                self.rx.inner_limit,
-            );
-            retired_rx.* = self.rx;
-            self.rx = next_rx;
-        }
-    }
-    self.discardCoreOutputs();
-    if (response) self.key_update_obligation = .response_owed;
-    if (saw_key_update) return .{ .key_update = if (response)
-        .update_requested
-    else
-        .update_not_requested };
-    if (self.core.lastTicket()) |ticket| return .{ .new_session_ticket = ticket };
-    return .none;
-}
-
-fn handleConnectedPlaintext(
-    self: *ClientHandshake,
-    content_type: frame.ContentType,
-    content: []u8,
-    out: []u8,
-    retired: *RetiredLayers,
-) (ReceiveError || SendError)!Event {
-    const received = try self.receivePlaintextRecord(content_type, content, &retired.rx);
-    return switch (received) {
-        .application_data => |data| .{ .application_data = data },
-        .key_update => |request| if (request == .update_requested) blk: {
-            const response = try self.sendKeyUpdateDirect(out, .update_not_requested, &retired.tx);
-            break :blk .{ .key_update = .{ .response = response, .rx = true, .tx = true } };
-        } else .{ .key_update = .{ .response = null, .rx = true, .tx = false } },
-        .new_session_ticket => |ticket| .{ .new_session_ticket = ticket },
-        .none => .none,
-        .closed => .closed,
-    };
+    return handshake.clientReceivePlaintext(self, content_type, content);
 }
 
 pub fn sendKeyUpdate(
@@ -1880,49 +1737,7 @@ pub fn sendKeyUpdate(
     request: KeyUpdateRequest,
 ) SendError![]const u8 {
     assert(self.isConnected());
-    if (self.pending_write.isPending()) return error.PendingWrite;
-    var staged = self.*;
-    var retired_tx: ?RecordLayer.Tx = null;
-    errdefer if (retired_tx != null) staged.tx.deinit();
-    const record = try staged.sendKeyUpdateDirect(out, request, &retired_tx);
-    if (retired_tx) |*old| old.deinit();
-    self.* = staged;
-    return record;
-}
-
-fn sendKeyUpdateDirect(
-    self: *ClientHandshake,
-    out: []u8,
-    request: KeyUpdateRequest,
-    retired_tx: *?RecordLayer.Tx,
-) SendError![]const u8 {
-    var msg: [5]u8 = undefined;
-    var slots: [4]level.Output = undefined;
-    self.core.queue = .init(&slots);
-    _ = self.core.sendKeyUpdate(request, &msg) catch |err| switch (err) {
-        error.BufferTooShort, error.QueueFull => unreachable,
-        error.UnexpectedMessage => return error.UnexpectedMessage,
-        error.AuthenticationFailed,
-        error.AeadSetupFailed,
-        error.AeadEncryptFailed,
-        error.InputAliasesOutput,
-        error.SliceLengthMismatch,
-        => |failure| return failure,
-        else => unreachable,
-    };
-    self.discardCoreOutputs();
-    const record = try self.tx.encrypt(.handshake, &msg, out);
-    const secrets = self.core.applicationSecrets().?;
-    const next_tx = try makeTxRecordLayerLimited(
-        self.core.selectedSuite().?,
-        secrets.client[0..secrets.len],
-        self.tx.inner_limit,
-    );
-    retired_tx.* = self.tx;
-    self.tx = next_tx;
-    if (request == .update_not_requested) self.key_update_obligation = .none;
-    self.pending_write.mark();
-    return record;
+    return handshake.clientSendKeyUpdate(self, out, request);
 }
 
 pub fn ratchetKtlsTx(
@@ -1930,33 +1745,7 @@ pub fn ratchetKtlsTx(
     request: KeyUpdateRequest,
 ) SendError!void {
     assert(self.isConnected());
-    if (self.pending_write.isPending()) return error.PendingWrite;
-    var staged = self.*;
-    var msg: [5]u8 = undefined;
-    var slots: [4]level.Output = undefined;
-    staged.core.queue = .init(&slots);
-    _ = staged.core.sendKeyUpdate(request, &msg) catch |err| switch (err) {
-        error.BufferTooShort, error.QueueFull => unreachable,
-        error.UnexpectedMessage => return error.UnexpectedMessage,
-        error.AuthenticationFailed,
-        error.AeadSetupFailed,
-        error.AeadEncryptFailed,
-        error.InputAliasesOutput,
-        error.SliceLengthMismatch,
-        => |failure| return failure,
-        else => unreachable,
-    };
-    staged.discardCoreOutputs();
-    const secrets = staged.core.applicationSecrets().?;
-    const next_tx = try makeTxRecordLayerLimited(
-        staged.core.selectedSuite().?,
-        secrets.client[0..secrets.len],
-        staged.tx.inner_limit,
-    );
-    self.tx.deinit();
-    staged.tx = next_tx;
-    if (request == .update_not_requested) staged.key_update_obligation = .none;
-    self.* = staged;
+    return handshake.ratchetKtlsTx(.client, self, request);
 }
 
 // Test-only helper: derive a standalone bidirectional layer from traffic
@@ -5694,4 +5483,695 @@ test "EncryptedExtensions: accepts 0-RTT when suite and ALPN match the ticket" {
     try hs.processFlight(&ee_alpn_match, hs.policy);
     try testing.expect(hs.core.earlyDataAccepted());
     try testing.expectEqualStrings("h2", hs.selectedAlpnProtocol().?);
+}
+
+// ---------------------------------------------------------------------------
+// EstablishedClientSession extraction (#271)
+// ---------------------------------------------------------------------------
+
+/// Test-only helper: a standalone bidirectional layer keyed like an
+/// `EstablishedClientSession`'s RX epoch (the peer server's TX key).
+fn testPeerLayerFromSessionRx(session: *const EstablishedClientSession) aead.Error!RecordLayer {
+    return testMirrorLayer(
+        session.suite.suite(),
+        session.suite.serverSecretBytes(),
+        session.rx.iv,
+        session.rx.seq,
+        session.rx.inner_limit,
+    );
+}
+
+/// Test-only helper: a standalone bidirectional layer keyed like an
+/// `EstablishedClientSession`'s TX epoch (this client's TX key).
+fn testPeerLayerFromSessionTx(session: *const EstablishedClientSession) aead.Error!RecordLayer {
+    return testMirrorLayer(
+        session.suite.suite(),
+        session.suite.clientSecretBytes(),
+        session.tx.iv,
+        session.tx.seq,
+        session.tx.inner_limit,
+    );
+}
+
+fn expectSameClientEvent(expected: Event, actual: Event) !void {
+    try testing.expectEqual(std.meta.activeTag(expected), std.meta.activeTag(actual));
+    switch (expected) {
+        .application_data => |data| {
+            try testing.expectEqualSlices(u8, data, actual.application_data);
+        },
+        .key_update => |update| {
+            try testing.expectEqual(update.rx, actual.key_update.rx);
+            try testing.expectEqual(update.tx, actual.key_update.tx);
+            if (update.response) |response| {
+                try testing.expectEqualSlices(u8, response, actual.key_update.response.?);
+            } else try testing.expect(actual.key_update.response == null);
+        },
+        .new_session_ticket => |ticket| {
+            const other = actual.new_session_ticket;
+            try testing.expectEqual(ticket.ticket_lifetime, other.ticket_lifetime);
+            try testing.expectEqual(ticket.ticket_age_add, other.ticket_age_add);
+            try testing.expectEqual(ticket.max_early_data_size, other.max_early_data_size);
+            try testing.expectEqualSlices(u8, ticket.ticket_nonce, other.ticket_nonce);
+            try testing.expectEqualSlices(u8, ticket.ticket, other.ticket);
+        },
+        .write, .none, .closed => {},
+    }
+}
+
+fn expectSameSessionTicket(expected: SessionTicket, actual: SessionTicket) !void {
+    try testing.expectEqualSlices(
+        u8,
+        expected.identity.constSlice(),
+        actual.identity.constSlice(),
+    );
+    try testing.expectEqualSlices(u8, expected.psk.constSlice(), actual.psk.constSlice());
+    try testing.expectEqual(expected.ticket_age_add, actual.ticket_age_add);
+    try testing.expectEqual(expected.ticket_lifetime, actual.ticket_lifetime);
+    try testing.expectEqual(expected.max_early_data_size, actual.max_early_data_size);
+    try testing.expectEqual(expected.cipher_suite, actual.cipher_suite);
+    try testing.expectEqualSlices(
+        u8,
+        expected.alpn_protocol.constSlice(),
+        actual.alpn_protocol.constSlice(),
+    );
+    try testing.expectEqualSlices(
+        u8,
+        expected.server_name.constSlice(),
+        actual.server_name.constSlice(),
+    );
+}
+
+// #271 — the client established session must stay compact: a client slot keeps
+// one ClientHandshake per worker and one EstablishedClientSession per live
+// connection. 224 B on OpenSSL (vs 4,720 B ClientHandshake, 21x smaller),
+// 1,376 B on AWS-LC, 1,360 B on BoringSSL, and 1,152 B on native.
+test "EstablishedClientSession: struct stays compact against the handshake engine" {
+    const ratio = switch (backend.active) {
+        .openssl, .@"openssl-approved" => 20,
+        .@"aws-lc", .@"aws-lc-approved", .boringssl => 4,
+        .native => 5,
+    };
+    try testing.expect(@sizeOf(EstablishedClientSession) * ratio < @sizeOf(ClientHandshake));
+    // The #271 OpenSSL target is <= 240 bytes; other lanes track the inline
+    // backend AEAD context sizes.
+    const ceiling: usize = switch (backend.active) {
+        .openssl, .@"openssl-approved" => 240,
+        .@"aws-lc", .@"aws-lc-approved" => 1392,
+        .boringssl => 1376,
+        .native => 1184,
+    };
+    try testing.expect(@sizeOf(EstablishedClientSession) <= ceiling);
+}
+
+// RFC 8446 §4.6.3, §5.1, §6.1 — the extracted client session runs the same
+// connected code paths as the handshake engine. connectedTestClient is
+// deterministic (RFC 8448 fixture), so one scripted record sequence drives a
+// kept-connected control engine and an extracted session in parallel; every
+// event — including the KeyUpdate response record bytes, which pin the TX key
+// and sequence continuity — must match exactly.
+test "extractEstablished: connected events match the handshake engine" {
+    var control = try connectedTestClient();
+    defer control.deinit();
+    var source = try connectedTestClient();
+    var peer_tx = try source.testPeerLayerFromRx();
+    defer peer_tx.deinit();
+    var session = source.extractEstablished();
+    defer session.deinit();
+    source.deinit();
+
+    var wire_buf: [128]u8 = undefined;
+    var control_rx: [128]u8 = undefined;
+    var session_rx: [128]u8 = undefined;
+    var control_out: [128]u8 = undefined;
+    var session_out: [128]u8 = undefined;
+
+    // Inbound application data classifies identically.
+    const app_wire = try peer_tx.encrypt(.application_data, "ping", &wire_buf);
+    @memcpy(control_rx[0..app_wire.len], app_wire);
+    const control_ev = try control.handleRecord(control_rx[0..app_wire.len], &control_out);
+    @memcpy(session_rx[0..app_wire.len], app_wire);
+    const session_ev = try session.handle(session_rx[0..app_wire.len], &session_out);
+    try expectSameClientEvent(control_ev, session_ev);
+
+    // An update_requested KeyUpdate ratchets RX and elicits the same response
+    // record under the same old TX key and sequence (§4.6.3).
+    const ku_requested = [_]u8{
+        @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_requested),
+    };
+    const ku_wire = try peer_tx.encrypt(.handshake, &ku_requested, &wire_buf);
+    @memcpy(control_rx[0..ku_wire.len], ku_wire);
+    const control_ku = try control.handleRecord(control_rx[0..ku_wire.len], &control_out);
+    @memcpy(session_rx[0..ku_wire.len], ku_wire);
+    const session_ku = try session.handle(session_rx[0..ku_wire.len], &session_out);
+    try expectSameClientEvent(control_ku, session_ku);
+    try testing.expect(session.hasPendingWrite());
+    try testing.expect(!session.hasPendingKeyUpdateResponse());
+    control.completeWrite();
+    session.completeWrite();
+
+    // Both ratcheted epochs stay aligned: the next server record decrypts on
+    // both engines.
+    peer_tx.deinit();
+    peer_tx = try testPeerLayerFromSessionRx(&session);
+    const after_wire = try peer_tx.encrypt(.application_data, "after", &wire_buf);
+    @memcpy(control_rx[0..after_wire.len], after_wire);
+    const control_after = try control.handleRecord(control_rx[0..after_wire.len], &control_out);
+    @memcpy(session_rx[0..after_wire.len], after_wire);
+    const session_after = try session.handle(session_rx[0..after_wire.len], &session_out);
+    try expectSameClientEvent(control_after, session_after);
+
+    // update_not_requested ratchets RX without a TX response or epoch change.
+    const ku_not_requested = [_]u8{
+        @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_not_requested),
+    };
+    const ku_nr_wire = try peer_tx.encrypt(.handshake, &ku_not_requested, &wire_buf);
+    @memcpy(control_rx[0..ku_nr_wire.len], ku_nr_wire);
+    const control_nr = try control.handleRecord(control_rx[0..ku_nr_wire.len], &control_out);
+    @memcpy(session_rx[0..ku_nr_wire.len], ku_nr_wire);
+    const session_nr = try session.handle(session_rx[0..ku_nr_wire.len], &session_out);
+    try expectSameClientEvent(control_nr, session_nr);
+    try testing.expect(!session.hasPendingWrite());
+    try testing.expectEqual(@as(u64, 0), session.rx.seq);
+
+    // A post-handshake NewSessionTicket surfaces the same fields from both.
+    peer_tx.deinit();
+    peer_tx = try testPeerLayerFromSessionRx(&session);
+    const ticket_msg = [_]u8{
+        0x04, 0x00, 0x00, 0x0f,
+        0x00, 0x00, 0x0e, 0x10,
+        0x12, 0x34, 0x56, 0x78,
+        0x01, 0xaa, 0x00, 0x01,
+        0xbb, 0x00, 0x00,
+    };
+    const ticket_wire = try peer_tx.encrypt(.handshake, &ticket_msg, &wire_buf);
+    @memcpy(control_rx[0..ticket_wire.len], ticket_wire);
+    const control_ticket = try control.handleRecord(control_rx[0..ticket_wire.len], &control_out);
+    @memcpy(session_rx[0..ticket_wire.len], ticket_wire);
+    const session_ticket = try session.handle(session_rx[0..ticket_wire.len], &session_out);
+    try expectSameClientEvent(control_ticket, session_ticket);
+
+    // close_notify closes both cleanly (§6.1) and records neither as an alert.
+    const close_notify = [_]u8{ 0x01, 0x00 };
+    const close_wire = try peer_tx.encrypt(.alert, &close_notify, &wire_buf);
+    @memcpy(control_rx[0..close_wire.len], close_wire);
+    const control_close = try control.handleRecord(control_rx[0..close_wire.len], &control_out);
+    @memcpy(session_rx[0..close_wire.len], close_wire);
+    const session_close = try session.handle(session_rx[0..close_wire.len], &session_out);
+    try expectSameClientEvent(control_close, session_close);
+    try testing.expect(control.lastPeerAlert() == null);
+    try testing.expect(session.lastPeerAlert() == null);
+}
+
+// RFC 8446 §4.6.3 — the extracted session owns the traffic record layers and
+// their backend contexts; the pooled handshake engine can be deinit'd
+// immediately without double-freeing them, and the session stays fully live.
+test "extractEstablished: engine is consumed and immediate deinit is safe" {
+    var source = try connectedTestClient();
+    try testing.expect(source.isConnected());
+    try testing.expectEqual(.connected, source.state());
+    var session = source.extractEstablished();
+    defer session.deinit();
+    try testing.expect(!source.isConnected());
+    try testing.expectEqual(.extracted, source.state());
+    try testing.expectEqual(@as(?NamedGroup, .x25519), source.negotiatedGroup());
+    try testing.expectEqual(CipherSuite.aes_128_gcm_sha256, session.cipherSuite());
+    try testing.expectEqual(NamedGroup.x25519, session.negotiatedGroup());
+    try testing.expect(!session.isResumed());
+    source.deinit();
+
+    var peer_tx = try testPeerLayerFromSessionRx(&session);
+    defer peer_tx.deinit();
+    var wire_buf: [64]u8 = undefined;
+    var rx_buf: [64]u8 = undefined;
+    const app_wire = try peer_tx.encrypt(.application_data, "live", &wire_buf);
+    @memcpy(rx_buf[0..app_wire.len], app_wire);
+    const ev = try session.receive(rx_buf[0..app_wire.len]);
+    try testing.expectEqualSlices(u8, "live", ev.application_data);
+
+    var out: [64]u8 = undefined;
+    _ = try session.sendApplicationData("ack", &out);
+    try testing.expect(session.hasPendingWrite());
+    session.completeWrite();
+}
+
+// #81/#115/#271 — extraction wipes the record-layer bytes and handshake suite
+// left behind in the consumed client engine immediately, without freeing the
+// moved contexts: on the inline-context backends (AWS-LC, BoringSSL) those
+// bytes are the live traffic keys, and on OpenSSL they are the key/IV
+// duplicates plus stale context pointers. The session's moved copies stay
+// live. The all-zero assertion is exact so it also fails under Debug
+// `= undefined` poison and under fast mode where `= undefined` is a no-op.
+test "extractEstablished: moved-from rx/tx and suite are wiped, the session's copies stay live" {
+    var source = try connectedTestClient();
+    var peer_tx = try source.testPeerLayerFromRx();
+    defer peer_tx.deinit();
+    try testing.expect(!mem.allEqual(u8, mem.asBytes(&source.rx), 0));
+    try testing.expect(!mem.allEqual(u8, mem.asBytes(&source.tx), 0));
+
+    var session = source.extractEstablished();
+    defer session.deinit();
+
+    try testing.expect(mem.allEqual(u8, mem.asBytes(&source.rx), 0));
+    try testing.expect(mem.allEqual(u8, mem.asBytes(&source.tx), 0));
+    switch (source.core.suite) {
+        .buffering => unreachable,
+        inline .sha256, .sha384 => |*arm| {
+            try testing.expect(mem.allEqual(u8, mem.asBytes(arm), 0));
+        },
+    }
+    try testing.expect(!mem.allEqual(u8, mem.asBytes(&session.rx), 0));
+    try testing.expect(!mem.allEqual(u8, mem.asBytes(&session.tx), 0));
+    try testing.expect(!mem.allEqual(u8, session.suite.clientSecretBytes(), 0));
+    try testing.expect(!mem.allEqual(u8, session.suite.serverSecretBytes(), 0));
+    source.deinit();
+
+    var wire_buf: [64]u8 = undefined;
+    var rx_buf: [64]u8 = undefined;
+    const app_wire = try peer_tx.encrypt(.application_data, "live", &wire_buf);
+    @memcpy(rx_buf[0..app_wire.len], app_wire);
+    const ev = try session.receive(rx_buf[0..app_wire.len]);
+    try testing.expectEqualSlices(u8, "live", ev.application_data);
+}
+
+// RFC 8446 §4.6.1, §4.6.3 — the flood budget counters move into the extracted
+// session, and non-empty application data resets both; empty records do not.
+test "extractEstablished: flood caps survive extraction and reset on app data" {
+    var source = try connectedTestClient();
+    source.core.phase.connected.key_update_count = max_post_handshake_key_updates - 1;
+    source.core.phase.connected.new_session_ticket_count =
+        max_post_handshake_new_session_tickets - 1;
+    var session = source.extractEstablished();
+    defer session.deinit();
+    source.deinit();
+    try testing.expectEqual(
+        @as(u8, max_post_handshake_key_updates - 1),
+        session.key_update_count,
+    );
+    try testing.expectEqual(
+        @as(u8, max_post_handshake_new_session_tickets - 1),
+        session.new_session_ticket_count,
+    );
+
+    const ticket = [_]u8{
+        0x04, 0x00, 0x00, 0x0f,
+        0x00, 0x00, 0x0e, 0x10,
+        0x12, 0x34, 0x56, 0x78,
+        0x01, 0xaa, 0x00, 0x01,
+        0xbb, 0x00, 0x00,
+    };
+    const ku = [_]u8{
+        @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_not_requested),
+    };
+    var wire_buf: [128]u8 = undefined;
+    var rx_buf: [128]u8 = undefined;
+
+    // The last allowed ticket before the cap is accepted...
+    var peer_tx = try testPeerLayerFromSessionRx(&session);
+    defer peer_tx.deinit();
+    const ticket_wire = try peer_tx.encrypt(.handshake, &ticket, &wire_buf);
+    @memcpy(rx_buf[0..ticket_wire.len], ticket_wire);
+    const ticket_ev = try session.receive(rx_buf[0..ticket_wire.len]);
+    try testing.expectEqualSlices(u8, &.{0xbb}, ticket_ev.new_session_ticket.ticket);
+    try testing.expectEqual(
+        @as(u8, max_post_handshake_new_session_tickets),
+        session.new_session_ticket_count,
+    );
+
+    // ...and one more is a ticket flood, independent of the KeyUpdate cap.
+    peer_tx.deinit();
+    peer_tx = try testPeerLayerFromSessionRx(&session);
+    const rx_seq_before = session.rx.seq;
+    const flood_wire = try peer_tx.encrypt(.handshake, &ticket, &wire_buf);
+    @memcpy(rx_buf[0..flood_wire.len], flood_wire);
+    try testing.expectError(
+        error.TooManyNewSessionTickets,
+        session.receive(rx_buf[0..flood_wire.len]),
+    );
+    try testing.expectEqual(rx_seq_before, session.rx.seq);
+    try testing.expectEqual(
+        @as(u8, max_post_handshake_new_session_tickets),
+        session.new_session_ticket_count,
+    );
+
+    // Non-empty application data resets both burst budgets.
+    peer_tx.deinit();
+    peer_tx = try testPeerLayerFromSessionRx(&session);
+    const app_wire = try peer_tx.encrypt(.application_data, "reset", &wire_buf);
+    @memcpy(rx_buf[0..app_wire.len], app_wire);
+    const app_ev = try session.receive(rx_buf[0..app_wire.len]);
+    try testing.expectEqualSlices(u8, "reset", app_ev.application_data);
+    try testing.expectEqual(@as(u8, 0), session.key_update_count);
+    try testing.expectEqual(@as(u8, 0), session.new_session_ticket_count);
+
+    // The cap is live again: the remaining KeyUpdate budget is exhausted by
+    // consecutive update_not_requested records, then refused.
+    var i: u8 = 0;
+    while (i < max_post_handshake_key_updates) : (i += 1) {
+        peer_tx.deinit();
+        peer_tx = try testPeerLayerFromSessionRx(&session);
+        const ku_wire = try peer_tx.encrypt(.handshake, &ku, &wire_buf);
+        @memcpy(rx_buf[0..ku_wire.len], ku_wire);
+        const ev = try session.receive(rx_buf[0..ku_wire.len]);
+        try testing.expectEqual(KeyUpdateRequest.update_not_requested, ev.key_update);
+    }
+    peer_tx.deinit();
+    peer_tx = try testPeerLayerFromSessionRx(&session);
+    const last_ku_wire = try peer_tx.encrypt(.handshake, &ku, &wire_buf);
+    @memcpy(rx_buf[0..last_ku_wire.len], last_ku_wire);
+    try testing.expectError(error.TooManyKeyUpdates, session.receive(rx_buf[0..last_ku_wire.len]));
+    try testing.expectEqual(@as(u8, max_post_handshake_key_updates), session.key_update_count);
+
+    // A non-empty application-data record clears the KeyUpdate cap too.
+    peer_tx.deinit();
+    peer_tx = try testPeerLayerFromSessionRx(&session);
+    const reset_wire = try peer_tx.encrypt(.application_data, "again", &wire_buf);
+    @memcpy(rx_buf[0..reset_wire.len], reset_wire);
+    const reset_ev = try session.receive(rx_buf[0..reset_wire.len]);
+    try testing.expectEqualSlices(u8, "again", reset_ev.application_data);
+    try testing.expectEqual(@as(u8, 0), session.key_update_count);
+    peer_tx.deinit();
+    peer_tx = try testPeerLayerFromSessionRx(&session);
+    const accepted_wire = try peer_tx.encrypt(.handshake, &ku, &wire_buf);
+    @memcpy(rx_buf[0..accepted_wire.len], accepted_wire);
+    const accepted = try session.receive(rx_buf[0..accepted_wire.len]);
+    try testing.expectEqual(KeyUpdateRequest.update_not_requested, accepted.key_update);
+}
+
+// RFC 8446 §5.1, §5.2, §6.2 — the extracted session keeps the client's
+// application-data fast path and transactional rollback: decryption and
+// post-handshake errors leave rx.seq unchanged, and fatal alerts still record
+// lastPeerAlert().
+test "extractEstablished: rollback and alerts match the handshake engine" {
+    var source = try connectedTestClient();
+    var session = source.extractEstablished();
+    defer session.deinit();
+    source.deinit();
+
+    var server_tx = try testPeerLayerFromSessionRx(&session);
+    defer server_tx.deinit();
+    try testing.expect(session.lastPeerAlert() == null);
+
+    // Empty application data advances rx.seq without resetting flood counters.
+    session.key_update_count = 3;
+    session.new_session_ticket_count = 4;
+    var wire_buf: [128]u8 = undefined;
+    var rec: [128]u8 = undefined;
+    const empty_app = try server_tx.encrypt(.application_data, "", &wire_buf);
+    @memcpy(rec[0..empty_app.len], empty_app);
+    const empty_ev = try session.receive(rec[0..empty_app.len]);
+    try testing.expectEqual(@as(usize, 0), empty_ev.application_data.len);
+    try testing.expectEqual(@as(u64, 1), session.rx.seq);
+    try testing.expectEqual(@as(u8, 3), session.key_update_count);
+    try testing.expectEqual(@as(u8, 4), session.new_session_ticket_count);
+
+    // Non-empty application data advances rx.seq and resets flood counters.
+    const app = try server_tx.encrypt(.application_data, "ok", &wire_buf);
+    @memcpy(rec[0..app.len], app);
+    const app_ev = try session.receive(rec[0..app.len]);
+    try testing.expectEqualStrings("ok", app_ev.application_data);
+    try testing.expectEqual(@as(u64, 2), session.rx.seq);
+    try testing.expectEqual(@as(u8, 0), session.key_update_count);
+    try testing.expectEqual(@as(u8, 0), session.new_session_ticket_count);
+
+    // Corrupted tag fails AuthenticationFailed and keeps rx.seq unchanged.
+    var bad_tx = try testPeerLayerFromSessionRx(&session);
+    defer bad_tx.deinit();
+    const bad_app = try bad_tx.encrypt(.application_data, "bad", &wire_buf);
+    @memcpy(rec[0..bad_app.len], bad_app);
+    rec[bad_app.len - 1] ^= 0xff;
+    try testing.expectError(error.AuthenticationFailed, session.receive(rec[0..bad_app.len]));
+    try testing.expectEqual(@as(u64, 2), session.rx.seq);
+
+    // All-zero inner plaintext fails decryptProtected after seq++ and rolls back rx.seq.
+    var zero_tx = try testPeerLayerFromSessionRx(&session);
+    defer zero_tx.deinit();
+    const zero_inner = try zero_tx.encrypt(@fromBackingInt(0), "", &wire_buf);
+    @memcpy(rec[0..zero_inner.len], zero_inner);
+    try testing.expectError(error.UnexpectedMessage, session.receive(rec[0..zero_inner.len]));
+    try testing.expectEqual(@as(u64, 2), session.rx.seq);
+
+    // Empty handshake fragment fails on the cold control path and rolls back rx.seq.
+    var empty_hs_tx = try testPeerLayerFromSessionRx(&session);
+    defer empty_hs_tx.deinit();
+    const empty_hs = try empty_hs_tx.encrypt(.handshake, "", &wire_buf);
+    @memcpy(rec[0..empty_hs.len], empty_hs);
+    try testing.expectError(error.UnexpectedMessage, session.receive(rec[0..empty_hs.len]));
+    try testing.expectEqual(@as(u64, 2), session.rx.seq);
+
+    // Fatal alert records lastPeerAlert and rolls back rx.seq.
+    var alert_tx = try testPeerLayerFromSessionRx(&session);
+    defer alert_tx.deinit();
+    const fatal_body = [_]u8{
+        @backingInt(alert.Level.fatal),
+        @backingInt(alert.Description.internal_error),
+    };
+    const fatal_rec = try alert_tx.encrypt(.alert, &fatal_body, &wire_buf);
+    @memcpy(rec[0..fatal_rec.len], fatal_rec);
+    try testing.expectError(error.PeerAlert, session.receive(rec[0..fatal_rec.len]));
+    try testing.expectEqual(@as(u64, 2), session.rx.seq);
+    try testing.expectEqual(
+        @as(?alert.Alert, .{ .level = .fatal, .description = .internal_error }),
+        session.lastPeerAlert(),
+    );
+
+    // close_notify is a clean close, never replaces the recorded alert (§6.1),
+    // and advances rx.seq normally.
+    var close_tx = try testPeerLayerFromSessionRx(&session);
+    defer close_tx.deinit();
+    const close_notify = [_]u8{ 0x01, 0x00 };
+    const close_rec = try close_tx.encrypt(.alert, &close_notify, &wire_buf);
+    @memcpy(rec[0..close_rec.len], close_rec);
+    try testing.expectEqual(ReceiveEvent.closed, try session.receive(rec[0..close_rec.len]));
+    try testing.expectEqual(@as(u64, 3), session.rx.seq);
+    try testing.expectEqual(
+        @as(?alert.Alert, .{ .level = .fatal, .description = .internal_error }),
+        session.lastPeerAlert(),
+    );
+}
+
+// RFC 8446 §4.6.3 — receive() defers the update_requested response: the
+// obligation lives in the extracted session and blocks application writes
+// until the caller serializes its own response.
+test "extractEstablished: deferred KeyUpdate obligation blocks application writes" {
+    var source = try connectedTestClient();
+    var session = source.extractEstablished();
+    defer session.deinit();
+    source.deinit();
+
+    var peer_tx = try testPeerLayerFromSessionRx(&session);
+    defer peer_tx.deinit();
+    var peer_rx = try testPeerLayerFromSessionTx(&session);
+    defer peer_rx.deinit();
+
+    const ku = [_]u8{
+        @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_requested),
+    };
+    var wire_buf: [64]u8 = undefined;
+    const ku_wire = try peer_tx.encrypt(.handshake, &ku, &wire_buf);
+    var rx_buf: [64]u8 = undefined;
+    @memcpy(rx_buf[0..ku_wire.len], ku_wire);
+    const ev = try session.receive(rx_buf[0..ku_wire.len]);
+    try testing.expectEqual(KeyUpdateRequest.update_requested, ev.key_update);
+    try testing.expect(session.hasPendingKeyUpdateResponse());
+
+    var out: [64]u8 = undefined;
+    try testing.expectError(
+        error.PendingKeyUpdateResponse,
+        session.sendApplicationData("blocked", &out),
+    );
+    const response = try session.sendKeyUpdate(&out, .update_not_requested);
+    try testing.expect(session.hasPendingWrite());
+    try testing.expect(!session.hasPendingKeyUpdateResponse());
+    // The response encrypted under the old TX key with the old sequence.
+    @memcpy(rx_buf[0..response.len], response);
+    const dec = try peer_rx.decrypt(rx_buf[0..response.len]);
+    try testing.expectEqual(.handshake, dec.content_type);
+    try testing.expectEqualSlices(u8, &.{ 0x18, 0x00, 0x00, 0x01, 0x00 }, dec.content);
+    session.completeWrite();
+    _ = try session.sendApplicationData("resumed", &out);
+    session.completeWrite();
+}
+
+// RFC 8446 §4.6.3, §5.2, §7.2 — handle() on an update_requested KeyUpdate is
+// transactional: a short output fails before the ratchet, response obligation,
+// or TX latch commits, the staged RX context is released, and the original
+// unratcheted epoch still decrypts.
+test "extractEstablished: short out rolls back a requested KeyUpdate" {
+    var source = try connectedTestClient();
+    var session = source.extractEstablished();
+    defer session.deinit();
+    source.deinit();
+
+    const ku = [_]u8{
+        @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_requested),
+    };
+    var wire_buf: [64]u8 = undefined;
+    var ku_buf: [64]u8 = undefined;
+    var ku_len: usize = 0;
+    {
+        var peer_tx = try testPeerLayerFromSessionRx(&session);
+        defer peer_tx.deinit();
+        const ku_wire = try peer_tx.encrypt(.handshake, &ku, &wire_buf);
+        ku_len = ku_wire.len;
+        @memcpy(ku_buf[0..ku_len], ku_wire);
+    }
+
+    // Shorter than the fixed header alone, so the KeyUpdate response cannot
+    // fit after RX has already ratcheted inside the staged engine.
+    var short_out: [frame.header_len]u8 = undefined;
+    try testing.expectError(
+        error.BufferTooShort,
+        session.handle(ku_buf[0..ku_len], &short_out),
+    );
+    try testing.expectEqual(@as(u64, 0), session.rx.seq);
+    try testing.expect(!session.hasPendingKeyUpdateResponse());
+    try testing.expect(!session.hasPendingWrite());
+
+    // The original RX context and epoch are intact: a fresh record at the
+    // unratcheted sequence number still decrypts.
+    var peer_tx = try testPeerLayerFromSessionRx(&session);
+    defer peer_tx.deinit();
+    var app_buf: [64]u8 = undefined;
+    const app_wire = try peer_tx.encrypt(.application_data, "still epoch zero", &wire_buf);
+    @memcpy(app_buf[0..app_wire.len], app_wire);
+    const ev = try session.receive(app_buf[0..app_wire.len]);
+    try testing.expectEqualSlices(u8, "still epoch zero", ev.application_data);
+    try testing.expectEqual(@as(u64, 1), session.rx.seq);
+}
+
+// RFC 8446 §4.6.1 — a NewSessionTicket accepted by the extracted session
+// derives a SessionTicket byte-for-byte identical to the non-extracted
+// ClientHandshake's.
+test "extractEstablished: NewSessionTicket derives the same ticket as the handshake engine" {
+    var control = try connectedTestClient();
+    defer control.deinit();
+    var source = try connectedTestClient();
+    var peer_tx = try source.testPeerLayerFromRx();
+    defer peer_tx.deinit();
+    var session = source.extractEstablished();
+    defer session.deinit();
+    source.deinit();
+
+    const ticket_msg = [_]u8{
+        0x04, 0x00, 0x00, 0x0f,
+        0x00, 0x00, 0x0e, 0x10,
+        0x12, 0x34, 0x56, 0x78,
+        0x01, 0xaa, 0x00, 0x01,
+        0xbb, 0x00, 0x00,
+    };
+    var wire_buf: [128]u8 = undefined;
+    const record = try peer_tx.encrypt(.handshake, &ticket_msg, &wire_buf);
+    var control_rx: [128]u8 = undefined;
+    var session_rx: [128]u8 = undefined;
+    var control_out: [128]u8 = undefined;
+    var session_out: [128]u8 = undefined;
+    @memcpy(control_rx[0..record.len], record);
+    @memcpy(session_rx[0..record.len], record);
+    const control_ev = try control.handleRecord(control_rx[0..record.len], &control_out);
+    const session_ev = try session.handle(session_rx[0..record.len], &session_out);
+    try expectSameClientEvent(control_ev, session_ev);
+
+    var expected = try control.deriveSessionTicket(control_ev.new_session_ticket);
+    defer expected.secureZero();
+    var actual = try session.deriveSessionTicket(
+        session_ev.new_session_ticket,
+        null,
+        null,
+    );
+    defer actual.secureZero();
+    try expectSameSessionTicket(expected, actual);
+    try testing.expectEqual(@as(usize, 32), actual.psk.len);
+
+    // The explicit metadata parameters fill the same fields the handshake
+    // engine copies from its own policy and selected ALPN.
+    var bound = try session.deriveSessionTicket(
+        session_ev.new_session_ticket,
+        "ztls.server.test",
+        "h2",
+    );
+    defer bound.secureZero();
+    try testing.expectEqualStrings("ztls.server.test", bound.server_name.constSlice());
+    try testing.expectEqualStrings("h2", bound.alpn_protocol.constSlice());
+    try testing.expectEqualSlices(u8, actual.psk.constSlice(), bound.psk.constSlice());
+}
+
+// RFC 8446 §4.6.3 — the session's own TX paths: alert emission rides the
+// pending-write latch, sendKeyUpdate ratchets TX while encrypting under the old
+// key, and ratchetTx advances the epoch after an externally sent KeyUpdate.
+test "extractEstablished: sendAlert latches and key updates advance the TX epoch" {
+    var source = try connectedTestClient();
+    var peer_rx = try source.testPeerLayerFromTx();
+    defer peer_rx.deinit();
+    var session = source.extractEstablished();
+    defer session.deinit();
+    source.deinit();
+
+    var out: [128]u8 = undefined;
+    var rec_buf: [128]u8 = undefined;
+    const alert_record = try session.sendAlert(.close_notify, &out);
+    try testing.expect(session.hasPendingWrite());
+    try testing.expectError(error.PendingWrite, session.sendAlert(.close_notify, &out));
+    try testing.expectError(error.PendingWrite, session.ratchetTx(.update_not_requested));
+    @memcpy(rec_buf[0..alert_record.len], alert_record);
+    const dec = try peer_rx.decrypt(rec_buf[0..alert_record.len]);
+    try testing.expectEqual(.alert, dec.content_type);
+    try testing.expectEqualSlices(u8, &.{ 0x01, 0x00 }, dec.content);
+    session.completeWrite();
+
+    // A self-initiated KeyUpdate encrypts under the old key, then ratchets TX.
+    const ku_record = try session.sendKeyUpdate(&out, .update_requested);
+    try testing.expect(session.hasPendingWrite());
+    @memcpy(rec_buf[0..ku_record.len], ku_record);
+    const dec_ku = try peer_rx.decrypt(rec_buf[0..ku_record.len]);
+    try testing.expectEqual(.handshake, dec_ku.content_type);
+    try testing.expectEqualSlices(u8, &.{ 0x18, 0x00, 0x00, 0x01, 0x01 }, dec_ku.content);
+    session.completeWrite();
+
+    var peer_rx_next = try testPeerLayerFromSessionTx(&session);
+    defer peer_rx_next.deinit();
+    const app_record = try session.sendApplicationData("next epoch", &out);
+    session.completeWrite();
+    @memcpy(rec_buf[0..app_record.len], app_record);
+    try testing.expectError(
+        error.AuthenticationFailed,
+        peer_rx.decrypt(rec_buf[0..app_record.len]),
+    );
+    @memcpy(rec_buf[0..app_record.len], app_record);
+    const dec_next = try peer_rx_next.decrypt(rec_buf[0..app_record.len]);
+    try testing.expectEqualSlices(u8, "next epoch", dec_next.content);
+
+    // ratchetTx after an externally sent KeyUpdate: the next record is under
+    // the new epoch — undecryptable by the old peer key, decryptable by a
+    // fresh clone taken before the send (§4.6.3, §5.3).
+    try session.ratchetTx(.update_requested);
+    peer_rx_next.deinit();
+    peer_rx_next = try testPeerLayerFromSessionTx(&session);
+    const external_record = try session.sendApplicationData("externally ratcheted", &out);
+    session.completeWrite();
+    @memcpy(rec_buf[0..external_record.len], external_record);
+    const dec_external = try peer_rx_next.decrypt(rec_buf[0..external_record.len]);
+    try testing.expectEqualSlices(u8, "externally ratcheted", dec_external.content);
+}
+
+// RFC 8446 §4.2.11 — whether the completed handshake resumed via a session
+// ticket PSK versus an external PSK carries through extraction.
+test "extractEstablished: resumed state follows psk_kind" {
+    var source = try connectedTestClient();
+    source.core.phase.connected.psk_kind = .resumption;
+    var resumed = source.extractEstablished();
+    defer resumed.deinit();
+    source.deinit();
+    try testing.expect(resumed.isResumed());
+
+    var source_external = try connectedTestClient();
+    source_external.core.phase.connected.psk_kind = .external;
+    var external = source_external.extractEstablished();
+    defer external.deinit();
+    source_external.deinit();
+    try testing.expect(!external.isResumed());
 }

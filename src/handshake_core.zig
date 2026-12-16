@@ -257,7 +257,8 @@ pub const Client = struct {
     suite: suite_state.Suite,
     /// The caller's verification policy, applied when Certificate arrives.
     policy: certificate.Policy,
-    /// ALPN protocols offered, in preference order. Borrowed from the caller.
+    /// ALPN protocols offered, in preference order. Borrowed from the caller;
+    /// the selected protocol is a slice of this list.
     alpn: []const []const u8,
     /// The SNI value to preserve across HelloRetryRequest.
     server_name: ?[]const u8,
@@ -389,6 +390,10 @@ pub const Client = struct {
         group: kex.NamedGroup,
         ticket: ?NewSessionTicket,
         ku_response: [5]u8,
+        /// The ALPN protocol selected in EncryptedExtensions. Borrowed from
+        /// the caller's offered list, so it survives connection teardown of
+        /// the record buffer that carried the message.
+        selected_alpn: ?[]const u8,
     };
 
     pub const State = enum {
@@ -562,6 +567,7 @@ pub const Client = struct {
     }
 
     pub fn selectedAlpn(self: *const Client) ?[]const u8 {
+        if (self.phase == .connected) return self.phase.connected.selected_alpn;
         const flight = self.serverFlight() orelse return null;
         return flight.selected_alpn;
     }
@@ -1550,6 +1556,7 @@ pub const Client = struct {
             .group = flight.group,
             .ticket = null,
             .ku_response = undefined,
+            .selected_alpn = flight.selected_alpn,
         } };
         self.captureApplicationSecrets();
         return msg;

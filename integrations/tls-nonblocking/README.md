@@ -100,7 +100,7 @@ The caller supplies these disjoint buffers:
 - `Buffers.out`: empty when writes use transient scratch, or at least `tls.RecordLayer.overhead + 1` bytes for one outbound application record. An 8,192-byte buffer accepts at most 8,170 plaintext bytes per call.
 - `Server.HandshakeScratch`: one server handshake engine and one shared handshake buffer covering fragmented-ClientHello and client-flight reassembly, the ServerHello response, and full-sized handshake flight output. Pool these by concurrent handshakes, not by live connections.
 - `ServerHandshake.Config.client_cert_buffer`: storage for an optional client certificate chain, when the client-auth policy requires it.
-- `ClientHandshake.Config.reassembly`: storage for fragmented server handshake messages. The core's default capacity is `tls.ClientHandshake.recommended_handshake_storage`.
+- `Client.HandshakeScratch`: one client handshake engine plus its handshake-message reassembly buffer. Pool these by concurrent handshakes, not by live connections; `Client.init()` takes it and releases it at `handshake_complete`.
 
 A fixed connection slot can contain the buffers beside `Server`:
 
@@ -138,11 +138,25 @@ returns `need_overflow_buffer` without consuming or dropping the prefix. Retry
 that connection after another connection releases a slot. Without a pool, a
 record larger than the configured ring fails with `RecordExceedsStorage`.
 
-The scratch is separate because `Server` extracts an `EstablishedSession` at
-`handshake_complete` and releases the handshake engine. A client slot replaces
-`Server` with `Client` and uses the client handshake reassembly capacity.
-`SocketClient` owns its record, output, and reassembly buffers. Its size therefore
-includes those buffers.
+The scratch is separate because `Server` extracts an `EstablishedSession` and
+`Client` extracts an `EstablishedClientSession` at `handshake_complete`,
+releasing the handshake engine and its reassembly buffer from the live slot.
+A client slot holds the compact `Client` beside its record and output buffers:
+
+```zig
+const ClientSlot = struct {
+    client: transport.Client,
+    record: [tls.RecordBuffer.min_storage]u8,
+    out: [tls.frame.max_wire_record_len]u8,
+};
+
+var client_scratch: transport.Client.HandshakeScratch = .init;
+```
+
+`SocketClient` owns only its record and output buffers. Because `init()` runs
+the handshake to completion before returning, its handshake scratch lives on
+`init()`'s stack frame, is used for the handshake, and is wiped before return;
+the finished `SocketClient` carries the compact session, not the engine.
 
 Initialize `Server` in its final slot. Do not move or copy a live connection.
 Supply fresh ephemeral keys and random bytes for each connection.
@@ -151,7 +165,9 @@ Build `Options` once for the listener. Reuse it for every accepted connection.
 `Options` contains no keypairs, random values, or connection buffers.
 
 `Server.init()` accepts `Options`, a `HandshakeScratch`,
-`ServerHandshake.Config`, and `Buffers`. `Options.handshake` is the core's
+`ServerHandshake.Config`, and `Buffers`. `Client.init()` takes the same shape
+with `Client.HandshakeScratch` and `ClientHandshake.Config`. `Options.handshake`
+is the core's
 `ServerHandshake.ServerConfig`. Construct its credentials once per rotation
 with `ServerHandshake.Credentials.init`, which validates the DER chain and
 retains its required-signature bitset. `ConfiguredCredentials.by_server_name`
@@ -178,9 +194,10 @@ any overflow slot. Repeated calls are harmless. It does not erase borrowed
 buffers. Erase those buffers before reuse if their contents require it.
 
 Run `zig build footprint` from this directory to measure the server, client,
-and socket-client slots on your target. The report excludes shared credentials,
-trust anchors, optional client-certificate storage, and backend allocations.
-The engine owns no allocations. Libcrypto can allocate internally.
+established sessions, handshake scratches, and socket-client slots on your
+target. The report excludes shared credentials, trust anchors, optional
+client-certificate storage, and backend allocations. The engine owns no
+allocations. Libcrypto can allocate internally.
 
 ## Readiness loop
 

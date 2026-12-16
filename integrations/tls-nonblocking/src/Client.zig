@@ -1,5 +1,7 @@
 //! Caller-driven TLS 1.3 client transport. No socket or runtime dependency.
-//! The caller owns the socket, the readiness loop, and every buffer.
+//! The caller owns the socket, the readiness loop, and every buffer. The
+//! handshake engine and reassembly live in a caller-owned `HandshakeScratch`;
+//! `handshake_complete` swaps in the compact `EstablishedClientSession` (#271).
 
 const std = @import("std");
 const Certificate = std.crypto.Certificate;
@@ -42,6 +44,8 @@ pub const Options = struct {
     /// Current time in seconds since the Unix epoch, for validity checks.
     now_sec: i64 = 0,
     /// ALPN protocols to offer, in preference order. Empty offers none.
+    /// Borrowed for the connection's life: `selectedAlpn()` reports the
+    /// chosen entry in this list.
     alpn: []const []const u8 = &.{},
     /// Optional resumption ticket offer. An expired ticket or one whose server
     /// name disagrees with `host_name` falls back silently to a full handshake.
@@ -54,6 +58,19 @@ pub const Buffers = struct {
     record: []u8,
     /// At least frame.max_wire_record_len. Holds at most one outbound record.
     out: []u8,
+};
+
+/// One worker's handshake engine and handshake-message reassembly. Pool
+/// these by concurrent handshakes, not by live connections: `Client`
+/// extracts the compact `EstablishedClientSession` at `handshake_complete`
+/// and releases the scratch.
+pub const HandshakeScratch = struct {
+    hs: Handshake = undefined,
+    /// Handshake-message reassembly for the handshake that is running now.
+    /// Nothing reads it once the connection is established.
+    reassembly: [Handshake.recommended_handshake_storage]u8 = undefined,
+
+    pub const init: HandshakeScratch = .{};
 };
 
 pub const InitError = Handshake.ConfigError || error{BufferTooSmall};
@@ -85,9 +102,17 @@ pub const Event = union(enum) {
     closed,
 };
 
-const Flag = enum { input_ended, rx_closed, tx_closed };
+const Flag = enum { input_ended, rx_closed, tx_closed, resumed };
 
-hs: Handshake,
+/// Non-null while the handshaking arm owns `scratch.hs`; null once the
+/// compact session has replaced it.
+scratch: ?*HandshakeScratch,
+session: tls.EstablishedClientSession,
+/// Selected ALPN protocol, borrowed from the caller's offered list.
+alpn: ?[]const u8,
+/// SNI name (null for none or an address literal), captured for ticket
+/// derivation after extraction. Borrowed from `Options.host_name`.
+server_name: ?[]const u8,
 records: RecordBuffer,
 out: []u8,
 pending_send: []const u8,
@@ -100,26 +125,40 @@ fatal_alert: ?alert.Description,
 /// ClientHello has been produced and handed to the driver.
 started: bool,
 
+fn sniName(host_name: ?[]const u8) ?[]const u8 {
+    const name = host_name orelse return null;
+    if (tls.Certificate.Parsed.isAddressLiteral(name)) return null;
+    return name;
+}
+
 /// Initialize in its final slot with one connection's fresh keys and storage.
 /// This performs no handshake or transport I/O: the ClientHello is produced by
-/// the first `next()`. A failed init acquires no resources.
+/// the first `next()`. A failed init acquires no resources. `Config.reassembly`
+/// must be null; `scratch` supplies it and outlives the handshake.
 pub fn init(
     self: *Client,
     options: *const Options,
+    scratch: *HandshakeScratch,
     config: Handshake.Config,
     buffers: Buffers,
 ) InitError!void {
     if (buffers.record.len < RecordBuffer.min_storage) return error.BufferTooSmall;
     if (buffers.out.len < frame.max_wire_record_len) return error.BufferTooSmall;
+    assert(config.reassembly == null);
     var resolved = config;
     resolved.bundle = options.ca;
     resolved.insecure_no_chain_anchor = options.insecure_no_chain_anchor;
     resolved.host_name = options.host_name;
     resolved.now_sec = options.now_sec;
     resolved.alpn_protocols = options.alpn;
+    resolved.reassembly = &scratch.reassembly;
     try resolved.validate();
+    scratch.hs = .init(resolved);
     self.* = .{
-        .hs = .init(resolved),
+        .scratch = scratch,
+        .session = undefined,
+        .alpn = null,
+        .server_name = sniName(options.host_name),
         .records = .init(buffers.record),
         .out = buffers.out,
         .pending_send = &.{},
@@ -138,12 +177,76 @@ pub fn init(
 // ziglint-ignore: Z030 -- closed is an initialized tombstone for idempotent teardown.
 pub fn deinit(self: *Client) void {
     if (self.state == .closed) return;
-    self.hs.deinit();
+    if (self.scratch) |scratch| {
+        scratch.hs.deinit();
+        self.scratch = null;
+    } else {
+        self.session.deinit();
+    }
     self.pending_send = &.{};
     self.pending_application = &.{};
     self.resumption = null;
     self.fatal_alert = null;
     self.state = .closed;
+}
+
+fn engineCompleteWrite(self: *Client) void {
+    if (self.scratch) |scratch| return scratch.hs.completeWrite();
+    self.session.completeWrite();
+}
+
+fn hasPendingKeyUpdateResponse(self: *const Client) bool {
+    if (self.scratch) |scratch| return scratch.hs.hasPendingKeyUpdateResponse();
+    return self.session.hasPendingKeyUpdateResponse();
+}
+
+fn engineHandleRecord(
+    self: *Client,
+    record: []u8,
+    out: []u8,
+) Handshake.HandleError!Handshake.Event {
+    if (self.scratch) |scratch| return scratch.hs.handleRecord(record, out);
+    return self.session.handle(record, out);
+}
+
+fn engineReceiveRecord(
+    self: *Client,
+    record: []u8,
+) Handshake.ReceiveError!Handshake.ReceiveEvent {
+    if (self.scratch) |scratch| return scratch.hs.receiveRecord(record);
+    return self.session.receive(record);
+}
+
+fn engineSendKeyUpdate(
+    self: *Client,
+    out: []u8,
+    request: Handshake.KeyUpdateRequest,
+) Handshake.SendError![]const u8 {
+    if (self.scratch) |scratch| return scratch.hs.sendKeyUpdate(out, request);
+    return self.session.sendKeyUpdate(out, request);
+}
+
+fn engineSendApplicationData(
+    self: *Client,
+    plaintext: []const u8,
+    out: []u8,
+) Handshake.SendError![]const u8 {
+    if (self.scratch) |scratch| return scratch.hs.sendApplicationData(plaintext, out);
+    return self.session.sendApplicationData(plaintext, out);
+}
+
+fn engineSendAlert(
+    self: *Client,
+    description: alert.Description,
+    out: []u8,
+) Handshake.AlertError![]const u8 {
+    if (self.scratch) |scratch| return scratch.hs.sendAlert(description, out);
+    return self.session.sendAlert(description, out);
+}
+
+fn engineLastPeerAlert(self: *const Client) ?alert.Alert {
+    if (self.scratch) |scratch| return scratch.hs.lastPeerAlert();
+    return self.session.lastPeerAlert();
 }
 
 /// Destination for a nonblocking socket read. An empty slice is backpressure,
@@ -179,7 +282,7 @@ pub fn sent(self: *Client, n: usize) void {
     assert(n <= self.pending_send.len);
     if (n == 0) return;
     self.pending_send = self.pending_send[n..];
-    if (self.pending_send.len == 0) self.hs.completeWrite();
+    if (self.pending_send.len == 0) self.engineCompleteWrite();
 }
 
 /// Release plaintext from the most recent application_data event.
@@ -195,19 +298,19 @@ pub fn isConnected(self: *const Client) bool {
 /// True after `handshake_complete` when the server selected our offered
 /// resumption ticket (false for full handshakes or before completion).
 pub fn isResumed(self: *const Client) bool {
-    return self.isConnected() and self.hs.isResumed();
+    return self.isConnected() and self.flags.contains(.resumed);
 }
 
 /// Null before the authenticated handshake_complete event, or without ALPN.
 /// Requiring a protocol is caller policy: this reports, it does not enforce.
 pub fn selectedAlpn(self: *const Client) ?[]const u8 {
-    return if (self.isConnected()) self.hs.selectedAlpnProtocol() else null;
+    return if (self.isConnected()) self.alpn else null;
 }
 
 /// Exact peer alert behind PeerAlert. Read it the moment next() returns that
 /// error; it is null once the transport reaches .closed.
 pub fn lastPeerAlert(self: *const Client) ?alert.Alert {
-    return if (self.state == .closed) null else self.hs.lastPeerAlert();
+    return if (self.state == .closed) null else self.engineLastPeerAlert();
 }
 
 /// Derive a storable ticket from a new_session_ticket event while it is fresh.
@@ -217,7 +320,9 @@ pub fn deriveSessionTicket(
     self: *const Client,
     nst: Handshake.NewSessionTicket,
 ) error{ NoResumptionSecret, TicketIdentityTooLong }!Handshake.SessionTicket {
-    return self.hs.deriveSessionTicket(nst);
+    assert(self.state == .connected);
+    if (self.scratch) |scratch| return scratch.hs.deriveSessionTicket(nst);
+    return self.session.deriveSessionTicket(nst, self.server_name, self.alpn);
 }
 
 /// Advance the protocol. No internal loop can monopolize a slot.
@@ -236,14 +341,14 @@ pub fn next(self: *Client) Error!Event {
     }
 
     // The client Finished authenticated the server and is on the wire.
-    if (self.state == .handshaking and self.hs.isConnected()) {
-        self.state = .connected;
+    if (self.state == .handshaking and self.scratch.?.hs.isConnected()) {
+        self.establish();
         return .handshake_complete;
     }
     if (self.state == .connected and !self.flags.contains(.tx_closed) and
-        self.hs.hasPendingKeyUpdateResponse())
+        self.hasPendingKeyUpdateResponse())
     {
-        self.pending_send = self.hs.sendKeyUpdate(self.out, .update_not_requested) catch |err|
+        self.pending_send = self.engineSendKeyUpdate(self.out, .update_not_requested) catch |err|
             return self.fail(err);
         return .need_output;
     }
@@ -270,7 +375,7 @@ pub fn write(self: *Client, plaintext: []const u8) Error!usize {
     try self.checkWrite();
     if (plaintext.len == 0) return 0;
     const n = @min(plaintext.len, frame.max_plaintext_len);
-    self.pending_send = self.hs.sendApplicationData(plaintext[0..n], self.out) catch |err|
+    self.pending_send = self.engineSendApplicationData(plaintext[0..n], self.out) catch |err|
         return self.fail(err);
     return n;
 }
@@ -280,7 +385,7 @@ pub fn write(self: *Client, plaintext: []const u8) Error!usize {
 pub fn closeWrite(self: *Client) Error!void {
     if (self.flags.contains(.tx_closed)) return;
     try self.checkWrite();
-    self.pending_send = self.hs.sendAlert(.close_notify, self.out) catch |err|
+    self.pending_send = self.engineSendAlert(.close_notify, self.out) catch |err|
         return self.fail(err);
     self.flags.insert(.tx_closed);
 }
@@ -289,20 +394,16 @@ fn startClientHello(self: *Client) Handshake.StartError![]const u8 {
     const offer = self.resumption;
     self.resumption = null;
     if (offer) |resumption| {
-        const sni: ?[]const u8 = if (self.hs.policy.host_name) |name|
-            if (tls.Certificate.Parsed.isAddressLiteral(name)) null else name
-        else
-            null;
         if (!resumption.ticket.isExpired(resumption.age_ms) and
-            resumption.ticket.matchesServerName(sni))
+            resumption.ticket.matchesServerName(self.server_name))
         {
-            return self.hs.startWithPsk(self.out, .{ .resumption = .{
+            return self.scratch.?.hs.startWithPsk(self.out, .{ .resumption = .{
                 .ticket = resumption.ticket,
                 .age_ms = resumption.age_ms,
             } });
         }
     }
-    return self.hs.start(self.out);
+    return self.scratch.?.hs.start(self.out);
 }
 
 fn checkWrite(self: *const Client) Error!void {
@@ -314,11 +415,11 @@ fn checkWrite(self: *const Client) Error!void {
     }
     if (self.flags.contains(.tx_closed)) return error.Closed;
     if (self.pending_send.len != 0) return error.WouldBlock;
-    if (self.hs.hasPendingKeyUpdateResponse()) return error.WouldBlock;
+    if (self.hasPendingKeyUpdateResponse()) return error.WouldBlock;
 }
 
 fn handshakeRecord(self: *Client, record: []u8) Error!Event {
-    const event = self.hs.handleRecord(record, self.out) catch |err| return self.fail(err);
+    const event = self.engineHandleRecord(record, self.out) catch |err| return self.fail(err);
     return switch (event) {
         .write => |bytes| blk: {
             self.pending_send = bytes;
@@ -335,7 +436,7 @@ fn handshakeRecord(self: *Client, record: []u8) Error!Event {
 }
 
 fn connectedRecord(self: *Client, record: []u8) Error!Event {
-    const event = self.hs.receiveRecord(record) catch |err| return self.fail(err);
+    const event = self.engineReceiveRecord(record) catch |err| return self.fail(err);
     return switch (event) {
         .none => .progress,
         .application_data => |bytes| self.application(bytes),
@@ -346,6 +447,23 @@ fn connectedRecord(self: *Client, record: []u8) Error!Event {
             break :blk .close_notify;
         },
     };
+}
+
+/// Swap the handshake engine for the compact established session. The
+/// caller's scratch is released (the husk is deinitialized and wiped out of
+/// the engine), so it can serve another handshake immediately.
+fn establish(self: *Client) void {
+    const scratch = self.scratch.?;
+    const hs = &scratch.hs;
+    assert(hs.isConnected());
+    const alpn = hs.selectedAlpnProtocol();
+    const resumed = hs.isResumed();
+    self.session = hs.extractEstablished();
+    hs.deinit();
+    self.scratch = null;
+    self.alpn = alpn;
+    if (resumed) self.flags.insert(.resumed);
+    self.state = .connected;
 }
 
 fn application(self: *Client, bytes: []const u8) Event {
@@ -372,5 +490,5 @@ fn prepareFatalAlert(self: *Client) void {
     const description = self.fatal_alert orelse return;
     self.fatal_alert = null;
     // The original error remains available if the backend cannot encode an alert.
-    self.pending_send = self.hs.sendAlert(description, self.out) catch return;
+    self.pending_send = self.engineSendAlert(description, self.out) catch return;
 }

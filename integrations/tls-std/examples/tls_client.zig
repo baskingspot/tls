@@ -113,11 +113,12 @@ pub fn main(init: std.process.Init) !void {
     // CN/SAN matches --host, or connect by IP with a cert that lists
     // that IP in its SAN.
     var conn: Client = undefined;
+    var scratch: Client.Scratch = .init;
     conn.connect(io, sock, .{
         .host = host_str,
         .verify = if (insecure) .insecure else .{ .system_bundle = init.gpa },
         .alpn = &.{alpn},
-    }) catch |err| die("handshake failed: {t}", .{err});
+    }, &scratch) catch |err| die("handshake failed: {t}", .{err});
     defer conn.deinit();
 
     // Print connection info.

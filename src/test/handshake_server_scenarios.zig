@@ -26,6 +26,7 @@ const ec_kex = @import("../ec_kex.zig");
 const p256 = ec_kex.p256;
 const p384 = ec_kex.p384;
 const encrypted_extensions = @import("../encrypted_extensions.zig");
+const EstablishedClientSession = @import("../EstablishedClientSession.zig");
 const EstablishedSession = @import("../EstablishedSession.zig");
 const extension_type = @import("../extension_type.zig");
 const finished = @import("../finished.zig");
@@ -6476,10 +6477,16 @@ fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
 // bidirectional RecordLayer with directional 32-byte OpenSSL contexts and the
 // full Suite with 98-byte AppSecrets (server -168 B, established -632 B on
 // OpenSSL; native sizes follow the crypto package's 464-byte AeadContext).
+// #271 moved the client's selected ALPN to the caller's offered slice,
+// dropping the 256-byte inline buffer from ClientHandshake (4,976 -> 4,720
+// OpenSSL, 6,528 -> 6,272 native), and added EstablishedClientSession (224
+// OpenSSL, 1,376 AWS-LC, 1,360 BoringSSL, 1,152 native).
 test "per-connection structs stay within their measured sizes" {
     const Ceiling = struct {
         server: usize,
         established: usize,
+        client: usize,
+        established_client: usize,
         suite: usize,
         record_tx: usize,
         record_rx: usize,
@@ -6488,6 +6495,8 @@ test "per-connection structs stay within their measured sizes" {
         .openssl, .@"openssl-approved" => .{
             .server = 4760,
             .established = 176,
+            .client = 4720,
+            .established_client = 224,
             .suite = 616,
             .record_tx = 32,
             .record_rx = 32,
@@ -6495,6 +6504,8 @@ test "per-connection structs stay within their measured sizes" {
         .@"aws-lc", .@"aws-lc-approved" => .{
             .server = 6488,
             .established = 1328,
+            .client = 6448,
+            .established_client = 1376,
             .suite = 616,
             .record_tx = 608,
             .record_rx = 608,
@@ -6502,6 +6513,8 @@ test "per-connection structs stay within their measured sizes" {
         .boringssl => .{
             .server = 6456,
             .established = 1312,
+            .client = 6416,
+            .established_client = 1360,
             .suite = 608,
             .record_tx = 600,
             .record_rx = 600,
@@ -6509,6 +6522,8 @@ test "per-connection structs stay within their measured sizes" {
         .native => .{
             .server = 6208,
             .established = 1104,
+            .client = 6272,
+            .established_client = 1152,
             .suite = 656,
             .record_tx = 496,
             .record_rx = 496,
@@ -6516,6 +6531,8 @@ test "per-connection structs stay within their measured sizes" {
     };
     try testing.expect(@sizeOf(ServerHandshake) <= ceiling.server);
     try testing.expect(@sizeOf(EstablishedSession) <= ceiling.established);
+    try testing.expect(@sizeOf(ClientHandshake) <= ceiling.client);
+    try testing.expect(@sizeOf(EstablishedClientSession) <= ceiling.established_client);
     try testing.expect(@sizeOf(Suite) <= ceiling.suite);
     try testing.expect(@sizeOf(RecordLayer.Tx) <= ceiling.record_tx);
     try testing.expect(@sizeOf(RecordLayer.Rx) <= ceiling.record_rx);

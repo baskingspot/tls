@@ -6,6 +6,7 @@ const aead = @import("../aead.zig");
 const Iv = aead.Iv;
 const CipherSuite = @import("../cipher_suite.zig").CipherSuite;
 const ClientHandshake = @import("../ClientHandshake.zig");
+const EstablishedClientSession = @import("../EstablishedClientSession.zig");
 const EstablishedSession = @import("../EstablishedSession.zig");
 const hkdf = @import("../hkdf.zig");
 const RecordLayer = @import("../RecordLayer.zig");
@@ -129,11 +130,35 @@ pub fn fromSessionRx(session: *const EstablishedSession) aead.Error!RecordLayer 
     );
 }
 
-/// Standalone layer keyed like an established session's TX epoch.
+/// Standalone layer keyed like an established server session's TX epoch.
 pub fn fromSessionTx(session: *const EstablishedSession) aead.Error!RecordLayer {
     return mirrorLayer(
         session.suite.suite(),
         session.suite.serverSecretBytes(),
+        session.tx.iv,
+        session.tx.seq,
+        session.tx.inner_limit,
+    );
+}
+
+/// Standalone layer keyed like an established client session's RX epoch
+/// (the peer server's TX key).
+pub fn fromClientSessionRx(session: *const EstablishedClientSession) aead.Error!RecordLayer {
+    return mirrorLayer(
+        session.suite.suite(),
+        session.suite.serverSecretBytes(),
+        session.rx.iv,
+        session.rx.seq,
+        session.rx.inner_limit,
+    );
+}
+
+/// Standalone layer keyed like an established client session's TX epoch
+/// (this client's TX key).
+pub fn fromClientSessionTx(session: *const EstablishedClientSession) aead.Error!RecordLayer {
+    return mirrorLayer(
+        session.suite.suite(),
+        session.suite.clientSecretBytes(),
         session.tx.iv,
         session.tx.seq,
         session.tx.inner_limit,

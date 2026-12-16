@@ -102,11 +102,12 @@ const Fetch = struct {
         // during the handshake arrives as `error.Canceled` directly — no
         // recovery step needed on this path.
         var conn: Client = undefined;
+        var scratch: Client.Scratch = .init;
         conn.connect(io, sock, .{
             .host = o.host,
             .verify = if (o.insecure) .insecure else .{ .system_bundle = f.gpa },
             .alpn = &.{o.alpn},
-        }) catch |err| return f.fail(err);
+        }, &scratch) catch |err| return f.fail(err);
         defer conn.deinit();
 
         f.connected = true;

@@ -521,11 +521,12 @@ test "tls_std.Client interoperates with openssl s_server" {
 
     const sock = try connectWithRetry(port);
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try conn.connect(testIo(), sock, .{
         .host = "localhost",
         .verify = .insecure,
         .alpn = &.{alpn},
-    });
+    }, &scratch);
     defer conn.deinit();
 
     try testing.expectEqualStrings(alpn, conn.selectedAlpn().?);
@@ -559,11 +560,12 @@ test "tls_std.Client verifies an address-literal host against an IP SAN" {
 
     const sock = try connectWithRetry(port);
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try conn.connect(testIo(), sock, .{
         .host = host,
         .verify = .insecure,
         .alpn = &.{alpn},
-    });
+    }, &scratch);
     defer conn.deinit();
 
     try testing.expectEqualStrings(alpn, conn.selectedAlpn().?);
@@ -658,6 +660,7 @@ test "tls_std.Client credentials interoperate with openssl s_server -Verify" {
     );
     defer client_key.deinit();
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try conn.connect(testIo(), sock, .{
         .host = "localhost",
         .verify = .insecure,
@@ -666,7 +669,7 @@ test "tls_std.Client credentials interoperate with openssl s_server -Verify" {
             .cert_chain = &.{client_cert_der},
             .signer = client_key.signer(),
         },
-    });
+    }, &scratch);
     defer conn.deinit();
 
     try conn.writer().writeAll(request);
@@ -706,11 +709,12 @@ test "tls_std.Client without credentials is rejected by openssl s_server -Verify
 
     const sock = try connectWithRetry(port);
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try conn.connect(testIo(), sock, .{
         .host = "localhost",
         .verify = .insecure,
         .alpn = &.{alpn},
-    });
+    }, &scratch);
     defer conn.deinit();
 
     try testing.expectError(error.ReadFailed, conn.reader().fillMore());

@@ -746,11 +746,12 @@ test "round-trip: handshake, both directions, ALPN, close_notify" {
     const server = try spawnServer(&sctx);
 
     var conn: IntrospectingClient = undefined;
+    var scratch: IntrospectingClient.Scratch = .init;
     try conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
         .alpn = &.{"h2"},
-    });
+    }, &scratch);
     defer conn.deinit();
 
     try testing.expectEqualStrings("h2", conn.selectedAlpn().?);
@@ -794,10 +795,11 @@ test "split halves: blocked read permits write progress" {
     defer server.join();
 
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
-    });
+    }, &scratch);
     defer conn.deinit();
 
     var read_ctx: ClientReadCtx = .{ .conn = &conn };
@@ -835,10 +837,11 @@ test "split halves: KeyUpdate response precedes concurrent application data" {
     defer server_thread.join();
 
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
-    });
+    }, &scratch);
     defer conn.deinit();
     try sctx.ready.wait();
 
@@ -900,10 +903,11 @@ test "split halves: writer drains a published KeyUpdate request" {
     defer server_thread.join();
 
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
-    });
+    }, &scratch);
     defer conn.deinit();
     try sctx.ready.wait();
 
@@ -934,10 +938,11 @@ test "split halves: closeWrite drains a published KeyUpdate request" {
     defer server_thread.join();
 
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
-    });
+    }, &scratch);
     defer conn.deinit();
     try sctx.ready.wait();
 
@@ -965,10 +970,11 @@ test "split halves: KeyUpdate response precedes concurrent close_notify" {
     defer server_thread.join();
 
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
-    });
+    }, &scratch);
     defer conn.deinit();
     try sctx.ready.wait();
 
@@ -1032,10 +1038,11 @@ test "split halves: torn TX poisons later writes" {
     defer server.join();
 
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
-    });
+    }, &scratch);
     defer conn.deinit();
 
     const w = conn.writer();
@@ -1045,7 +1052,7 @@ test "split halves: torn TX poisons later writes" {
     try testing.expectEqual(error.SocketUnconnected, conn.writeError().?);
     try testing.expectEqual(TearWriteState.idle, tear_write_state);
     try testing.expect(conn.state.load(.acquire) & state_tx_poisoned != 0);
-    try testing.expect(conn.hs.pending_write.isPending());
+    try testing.expect(conn.hs.established.session.hasPendingWrite());
 
     try testing.expectError(error.WriteFailed, w.flush());
     try testing.expectEqual(error.TxPoisoned, conn.writeError().?);
@@ -1067,10 +1074,11 @@ test "split halves: abort wakes blocked read before teardown" {
     defer server.join();
 
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
-    });
+    }, &scratch);
     defer conn.deinit();
 
     var read_ctx: ClientReadCtx = .{ .conn = &conn };
@@ -1118,10 +1126,11 @@ test "split halves: abort wakes blocked write before teardown" {
     defer server.join();
 
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
-    });
+    }, &scratch);
     defer conn.deinit();
 
     harness.state.store(.armed, .release);
@@ -1140,7 +1149,7 @@ test "split halves: abort wakes blocked write before teardown" {
         );
         try write_ctx.done.wait();
         try testing.expectEqual(error.TlsAborted, write_ctx.err.?);
-        try testing.expect(conn.hs.pending_write.isPending());
+        try testing.expect(conn.hs.established.session.hasPendingWrite());
         try testing.expect(conn.state.load(.acquire) & state_tx_poisoned != 0);
     }
 
@@ -1160,7 +1169,8 @@ test "info: peer_chain is empty without peer_chain_storage" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     try testing.expectEqual(@as(usize, 0), conn.info().peer_chain.len);
@@ -1183,7 +1193,8 @@ test "deinit zeroes the wrapper's own buffers, including the retained chain" {
     const server = try spawnServer(&sctx);
 
     var conn: IntrospectingClient = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: IntrospectingClient.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
 
     const r = conn.reader();
     try r.fillMore();
@@ -1200,7 +1211,7 @@ test "deinit zeroes the wrapper's own buffers, including the retained chain" {
     try testing.expect(mem.allEqual(u8, &conn.peer_chain_storage.data, 0));
     try testing.expect(mem.allEqual(u8, &conn.read_storage.data, 0));
     try testing.expect(mem.allEqual(u8, &conn.storage.data, 0));
-    try testing.expect(mem.allEqual(u8, &conn.reassembly.data, 0));
+    try testing.expect(mem.allEqual(u8, &scratch.reassembly.data, 0));
 
     server.join();
 }
@@ -1225,7 +1236,8 @@ test "reader: peek past the current record keeps the unconsumed tail" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     const r = conn.reader();
@@ -1262,7 +1274,8 @@ test "reader: takeDelimiterInclusive spans a record boundary" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     const r = conn.reader();
@@ -1295,7 +1308,8 @@ test "reader: a line longer than read_buffer reports StreamTooLong" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     const r = conn.reader();
@@ -1326,7 +1340,8 @@ test "reader: readVec fills a small remainder instead of returning zero with a r
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     const r = conn.reader();
@@ -1363,7 +1378,8 @@ test "reader: readVec splits a record across caller slices" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     var first: [2]u8 = undefined;
@@ -1395,7 +1411,8 @@ test "reader: readVec preserves the ordinary direct read" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     var buf: [frame.max_plaintext_len]u8 = undefined;
@@ -1424,7 +1441,8 @@ test "reader: stream to a writer drains the connection" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     var sink_buf: [64]u8 = undefined;
@@ -1451,7 +1469,8 @@ test "closeWrite: preserves the peer's response" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     const w = conn.writer();
@@ -1488,7 +1507,8 @@ test "closeWrite: reads through a later KeyUpdate request" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
     conn.closeWrite();
 
@@ -1513,7 +1533,8 @@ test "close: flushes staged plaintext before close_notify" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     // Note the missing flush: close() owes the caller this write.
@@ -1539,7 +1560,8 @@ test "writer: a large write spans multiple records" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     var payload: [payload_len]u8 = undefined;
@@ -1569,7 +1591,8 @@ test "writer: rejects writes after closeWrite" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     conn.closeWrite();
@@ -1659,12 +1682,13 @@ test "connect: a hostname mismatch surfaces as CertificateHostMismatch" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try testing.expectError(
         error.CertificateHostMismatch,
         conn.connect(io, streamFor(fds[0]), .{
             .host = "wrong.example.com",
             .verify = .insecure,
-        }),
+        }, &scratch),
     );
     conn.deinit();
 
@@ -1685,11 +1709,12 @@ test "alpn: no overlap fails both sides with a reason" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     const result = conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
         .alpn = &.{"spdy/1"},
-    });
+    }, &scratch);
     try testing.expectError(error.TlsAlertReceived, result);
     conn.deinit();
 
@@ -1709,7 +1734,8 @@ test "readError: a forged record is reported as TlsDecryptError" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     try testing.expectError(error.ReadFailed, conn.reader().fillMore());
@@ -1733,7 +1759,8 @@ test "readError: a peer fatal alert is reported as TlsAlertReceived" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     try testing.expectError(error.ReadFailed, conn.reader().fillMore());
@@ -1754,7 +1781,8 @@ test "readError: null on a healthy connection" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     const r = conn.reader();
@@ -1783,7 +1811,8 @@ test "reader: a flood of empty records is bounded, not an infinite read" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     // Not EndOfStream (the peer is still there) and not a hang.
@@ -1808,7 +1837,8 @@ test "reader: a few empty records are skipped, then real data arrives" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     const r = conn.reader();
@@ -1835,7 +1865,8 @@ test "hasBuffered: drains coalesced records without a transport read" {
     const server = try spawnServer(&sctx);
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     const r = conn.reader();
@@ -1904,7 +1935,8 @@ test "hasBuffered: a bad header behind a good record is buffered, and the read f
     defer server.join();
 
     var conn: tls.Client = undefined;
-    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure });
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
     defer conn.deinit();
 
     // Wait for the peer's single write, so the read below cannot lose a race
@@ -1938,10 +1970,11 @@ test "connect: a header-only failure ends the handshake without waiting for a bo
     const thread = try std.Thread.spawn(.{}, RawPeer.run, .{&peer});
 
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     const result = conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
-    });
+    }, &scratch);
     // Released whatever happened, so a blocked handshake gets EOF from the
     // peer and the test reports it instead of hanging.
     peer.release.open();
@@ -2001,6 +2034,7 @@ test "client auth: required insecure mTLS retains the exact client leaf DER" {
     var client_key = try clientCredentials();
     defer client_key.deinit();
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
@@ -2008,7 +2042,7 @@ test "client auth: required insecure mTLS retains the exact client leaf DER" {
             .cert_chain = &.{client_cert_der},
             .signer = client_key.signer(),
         },
-    });
+    }, &scratch);
     defer conn.deinit();
 
     // A client Stream never carries a client identity, credentials or not.
@@ -2046,10 +2080,11 @@ test "client auth: optional with no client certificate succeeds, identity null" 
     const server = try std.Thread.spawn(.{}, authServerRun(IdentityServer), .{&sctx});
 
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
-    });
+    }, &scratch);
     defer conn.deinit();
 
     const r = conn.reader();
@@ -2078,6 +2113,7 @@ test "client auth: required with no client certificate is rejected" {
     const server = try std.Thread.spawn(.{}, authServerRun(IdentityServer), .{&sctx});
 
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     // The client's Finished is already on the wire when the server verifies
     // the (missing) certificate, so connect cannot carry the verdict: the
     // rejection surfaces on the read path. RFC 8446 §4.4.2, §4.4.4. The
@@ -2086,7 +2122,7 @@ test "client auth: required with no client certificate is rejected" {
     try conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
-    });
+    }, &scratch);
     defer conn.deinit();
 
     try testing.expectError(error.ReadFailed, conn.reader().fillMore());
@@ -2110,11 +2146,12 @@ test "client credentials: empty chain is InvalidOptions before wire I/O" {
     var client_key = try clientCredentials();
     defer client_key.deinit();
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     try testing.expectError(error.InvalidOptions, conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
         .client_credentials = .{ .cert_chain = &.{}, .signer = client_key.signer() },
-    }));
+    }, &scratch));
     conn.deinit();
 
     server.join();
@@ -2141,6 +2178,7 @@ test "client auth: undersized identity storage surfaces HandshakeBufferTooShort"
     var client_key = try clientCredentials();
     defer client_key.deinit();
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     // Same verdict timing as the no-certificate case: the client's flight was
     // already sent, so the fatal alert lands on the read path.
     try conn.connect(io, streamFor(fds[0]), .{
@@ -2150,7 +2188,7 @@ test "client auth: undersized identity storage surfaces HandshakeBufferTooShort"
             .cert_chain = &.{client_cert_der},
             .signer = client_key.signer(),
         },
-    });
+    }, &scratch);
     defer conn.deinit();
 
     try testing.expectError(error.ReadFailed, conn.reader().fillMore());
@@ -2283,10 +2321,11 @@ test "peer identity: a verified chain decodes to a subject and SANs" {
     const server = try spawnServer(&sctx);
 
     var conn: IntrospectingClient = undefined;
+    var scratch: IntrospectingClient.Scratch = .init;
     try conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
-    });
+    }, &scratch);
     defer conn.deinit();
 
     const chain = conn.info().peer_chain;
@@ -2339,10 +2378,11 @@ test "scratch: one worker scratch serves sequential handshakes" {
         const server = try spawnServer(&sctx);
 
         var conn: tls.Client = undefined;
+        var client_scratch: tls.Client.Scratch = .init;
         try conn.connect(io, streamFor(fds[0]), .{
             .host = test_host,
             .verify = .insecure,
-        });
+        }, &client_scratch);
         defer conn.deinit();
         defer _ = std.c.close(fds[0]);
 
@@ -2354,6 +2394,81 @@ test "scratch: one worker scratch serves sequential handshakes" {
         server.join();
         try testing.expectEqual(@as(?anyerror, null), sctx.err);
     }
+}
+
+// #271 — two client connections with retained peer chains share one worker
+// Client.Scratch. The first stays open while the second handshakes over the
+// same scratch; its inline chain storage, ALPN, and traffic remain intact.
+test "scratch: a second client handshake leaves the first connection intact" {
+    const io = testIo();
+    var scratch: tls.Client.Scratch = .init;
+
+    const fds1 = try socketPair();
+    defer _ = std.c.close(fds1[0]);
+    var sctx1: ServerCtx = .{
+        .fd = fds1[1],
+        .alpn = &.{"h2"},
+        .steps = &.{ .{ .expect_bytes = 4 }, .{ .send = "pong" }, .close },
+    };
+    const server1 = try spawnServer(&sctx1);
+
+    var conn1: IntrospectingClient = undefined;
+    try conn1.connect(io, streamFor(fds1[0]), .{
+        .host = test_host,
+        .verify = .insecure,
+        .alpn = &.{"h2"},
+    }, &scratch);
+    defer conn1.deinit();
+    try testing.expectEqualStrings("h2", conn1.selectedAlpn().?);
+    const chain1 = conn1.info().peer_chain;
+    try testing.expectEqual(@as(usize, 1), chain1.len);
+    try testing.expectEqualSlices(u8, test_cert_der, chain1[0]);
+
+    // Handshake a second connection over the same scratch while conn1 stays
+    // open. It negotiates a different ALPN so a stale or shared selection
+    // cannot pass by coincidence.
+    const fds2 = try socketPair();
+    defer _ = std.c.close(fds2[0]);
+    var sctx2: ServerCtx = .{
+        .fd = fds2[1],
+        .alpn = &.{"http/1.1"},
+        .steps = &.{.drain},
+    };
+    const server2 = try spawnServer(&sctx2);
+
+    var conn2: IntrospectingClient = undefined;
+    try conn2.connect(io, streamFor(fds2[0]), .{
+        .host = test_host,
+        .verify = .insecure,
+        .alpn = &.{"http/1.1"},
+    }, &scratch);
+    defer conn2.deinit();
+    try testing.expectEqualStrings("http/1.1", conn2.selectedAlpn().?);
+    try testing.expectEqual(@as(usize, 1), conn2.info().peer_chain.len);
+
+    // conn1 still reports the same retained chain storage and ALPN, and it can
+    // still exchange application data in both directions.
+    const info1 = conn1.info();
+    try testing.expectEqualStrings("h2", conn1.selectedAlpn().?);
+    try testing.expectEqualStrings("h2", info1.alpn.?);
+    try testing.expectEqual(@as(usize, 1), info1.peer_chain.len);
+    try testing.expectEqualSlices(u8, test_cert_der, info1.peer_chain[0]);
+    try testing.expectEqual(@intFromPtr(chain1[0].ptr), @intFromPtr(info1.peer_chain[0].ptr));
+    const w = conn1.writer();
+    try w.writeAll("ping");
+    try w.flush();
+    const r = conn1.reader();
+    var buf: [4]u8 = undefined;
+    try r.readSliceAll(&buf);
+    try testing.expectEqualStrings("pong", &buf);
+
+    conn2.close();
+    server2.join();
+    if (sctx2.err) |err| return err;
+
+    conn1.close();
+    server1.join();
+    if (sctx1.err) |err| return err;
 }
 
 // RFC 8446 §5.1 — one handshake message may span several records. The server's
@@ -2514,13 +2629,14 @@ test "ClientOptions: advertised_groups pins a hybrid-only ClientHello on the wir
         const peer = try std.Thread.spawn(.{}, captureClientHelloRun, .{&capture});
 
         var conn: tls.Client = undefined;
+        var scratch: tls.Client.Scratch = .init;
         const connect_result = conn.connect(io, streamFor(fds[0]), .{
             .host = test_host,
             .verify = .insecure,
             .hybrid = pq_hybrid,
             .advertised_groups = &pq_groups,
             .key_share_groups = key_share_groups,
-        });
+        }, &scratch);
         peer.join();
         if (capture.err) |err| return err;
         try testing.expectError(error.HandshakeProtocolError, connect_result);
@@ -2575,7 +2691,8 @@ test "ClientOptions: hybrid-only connects to hybrid server and fails classical" 
         const server = try spawnServer(&sctx);
 
         var conn: tls.Client = undefined;
-        try conn.connect(io, streamFor(fds[0]), pq_options);
+        var scratch: tls.Client.Scratch = .init;
+        try conn.connect(io, streamFor(fds[0]), pq_options, &scratch);
         defer conn.deinit();
 
         try testing.expectEqual(.x25519_mlkem768, conn.info().group);
@@ -2600,9 +2717,10 @@ test "ClientOptions: hybrid-only connects to hybrid server and fails classical" 
         const server = try spawnServer(&sctx);
 
         var conn: tls.Client = undefined;
+        var scratch: tls.Client.Scratch = .init;
         try testing.expectError(
             error.TlsAlertReceived,
-            conn.connect(io, streamFor(fds[0]), pq_options),
+            conn.connect(io, streamFor(fds[0]), pq_options, &scratch),
         );
         conn.deinit();
         server.join();
@@ -2625,12 +2743,13 @@ test "ClientOptions: advertised_groups with secp384r1 derives a P-384 keypair" {
     const peer = try std.Thread.spawn(.{}, captureClientHelloRun, .{&capture});
 
     var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
     const connect_result = conn.connect(io, streamFor(fds[0]), .{
         .host = test_host,
         .verify = .insecure,
         .hybrid = .empty,
         .advertised_groups = &.{.secp384r1},
-    });
+    }, &scratch);
     peer.join();
     if (capture.err) |err| return err;
     try testing.expectError(error.HandshakeProtocolError, connect_result);

@@ -31,6 +31,7 @@ const server_hello = tls.server_hello;
 const signature = tls.signature;
 const SignatureScheme = tls.SignatureScheme;
 const x25519 = tls.x25519;
+const peer_layer = @import("peer_layer.zig");
 
 test "SessionTicket.secureZero erases identity, PSK, and metadata" {
     var ticket: SessionTicket = .init(0x11111111, 0x22222222, .aes_256_gcm_sha384, 0x33333333);
@@ -1020,4 +1021,251 @@ test "startWithPsk: rejects ticket whose server_name disagrees with host_name" {
     try testing.expectError(error.TicketServerNameMismatch, hs.startWithPsk(&out, .{
         .resumption = .{ .ticket = &ticket, .age_ms = 10 },
     }));
+}
+
+// ---------------------------------------------------------------------------
+// EstablishedClientSession extraction with configured ALPN/SNI and SHA-384 (#271)
+// ---------------------------------------------------------------------------
+
+const DeterministicPair = struct {
+    client: ClientHandshake,
+    server: tls.ServerHandshake,
+};
+
+/// Complete a fully deterministic client/server handshake: fixed keypairs,
+/// fixed randoms, and deterministic ECDSA CertificateVerify bytes. Two calls
+/// with the same arguments produce identical transcripts and traffic keys.
+fn completeDeterministicPair(
+    signer: *signature.PrivateKey,
+    host_name: ?[]const u8,
+    alpn: []const []const u8,
+    suite: CipherSuite,
+) !DeterministicPair {
+    var client: ClientHandshake = .init(.{
+        .keypairs = .initWithP256(
+            try x25519.KeyPair.generateDeterministic(.init(@splat(0x31))),
+            try p256.KeyPair.generateDeterministic(p256.SecretKey.init(@splat(0x32))),
+        ),
+        .host_name = host_name,
+        .now_sec = 0,
+        .random = .zero,
+        .insecure_no_chain_anchor = true,
+        .alpn_protocols = alpn,
+        .cipher_suites = &.{suite},
+        // No hybrid share: a fresh ML-KEM keypair is random and would make two
+        // otherwise identical handshakes differ in their transcript.
+        .hybrid = .empty,
+    });
+    errdefer client.deinit();
+    var server: tls.ServerHandshake = .init(.{
+        .supported_suites = &.{suite},
+        .alpn_protocols = alpn,
+        .credentials = .{ .single = try .init(
+            .init(&.{&fixtures.server_ecdsa_cert_der}),
+            signer.signer(),
+        ) },
+    }, .{
+        .keypairs = .initWithP256(
+            try x25519.KeyPair.generateDeterministic(.init(@splat(0x72))),
+            try p256.KeyPair.generateDeterministic(p256.SecretKey.init(@splat(0x73))),
+        ),
+        .random = .init(@splat(0x72)),
+    });
+    errdefer server.deinit();
+    var client_out: [4096]u8 = undefined;
+    var server_out: [16384]u8 = undefined;
+    const hello = try client.start(&client_out);
+    client.completeWrite();
+    const sh = try server.acceptClientHello(hello, &server_out);
+    try client.processServerHello(sh[frame.header_len..]);
+    const flight = (try server.sendServerFlight(&server_out)).?;
+    server.completeWrite();
+    const finished = switch (try client.handleRecord(server_out[0..flight.len], &client_out)) {
+        .write => |bytes| bytes,
+        else => return error.UnexpectedEvent,
+    };
+    client.completeWrite();
+    try server.processClientFinished(client_out[0..finished.len]);
+    try testing.expect(client.isConnected());
+    try testing.expect(server.isConnected());
+    return .{ .client = client, .server = server };
+}
+
+// RFC 8446 §4.6.1, §4.6.3, §7.2, §7.5 — a SHA-384 extracted client session
+// ratchets both directions, issues the KeyUpdate response under the old TX
+// key, and derives a 48-byte ticket PSK from the retained resumption master.
+test "extractEstablished: SHA-384 session ratchets and derives a 48-byte ticket PSK" {
+    var signer: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    defer signer.deinit();
+    signer.nonce_mode = .deterministic;
+
+    var pair = try completeDeterministicPair(
+        &signer,
+        "ztls.server.test",
+        &.{"h2"},
+        .aes_256_gcm_sha384,
+    );
+    try testing.expectEqualStrings("h2", pair.client.selectedAlpnProtocol().?);
+    const group = pair.client.negotiatedGroup().?;
+    var session = pair.client.extractEstablished();
+    defer session.deinit();
+    pair.client.deinit();
+    defer pair.server.deinit();
+
+    try testing.expectEqual(CipherSuite.aes_256_gcm_sha384, session.cipherSuite());
+    try testing.expectEqual(group, session.negotiatedGroup());
+    try testing.expect(!session.isResumed());
+
+    // The server issues a SHA-384 ticket; the extracted session derives a
+    // 48-byte PSK from its retained resumption master secret.
+    var prepared = try pair.server.deriveTicketPsk();
+    defer prepared.secureZero();
+    var server_out: [512]u8 = undefined;
+    const ticket_record = try pair.server.sendNewSessionTicket(
+        &prepared,
+        .{
+            .ticket_lifetime = 3600,
+            .ticket_age_add = 0x0a0b0c0d,
+            .ticket = "sha384-ticket",
+        },
+        &server_out,
+    );
+    pair.server.completeWrite();
+    var rx_buf: [512]u8 = undefined;
+    @memcpy(rx_buf[0..ticket_record.len], ticket_record);
+    const ticket_ev = try session.receive(rx_buf[0..ticket_record.len]);
+    try testing.expectEqualSlices(u8, "sha384-ticket", ticket_ev.new_session_ticket.ticket);
+    var ticket = try session.deriveSessionTicket(
+        ticket_ev.new_session_ticket,
+        "ztls.server.test",
+        "h2",
+    );
+    defer ticket.secureZero();
+    try testing.expectEqual(@as(usize, 48), ticket.psk.len);
+    try testing.expectEqual(CipherSuite.aes_256_gcm_sha384, ticket.cipher_suite);
+    try testing.expectEqualStrings("ztls.server.test", ticket.server_name.constSlice());
+    try testing.expectEqualStrings("h2", ticket.alpn_protocol.constSlice());
+
+    // Both directions carry application data on the extracted SHA-384 session.
+    var peer_tx = try peer_layer.fromClientSessionRx(&session);
+    defer peer_tx.deinit();
+    var wire_buf: [128]u8 = undefined;
+    const inbound = try peer_tx.encrypt(.application_data, "sha384 in", &wire_buf);
+    @memcpy(rx_buf[0..inbound.len], inbound);
+    const inbound_ev = try session.receive(rx_buf[0..inbound.len]);
+    try testing.expectEqualSlices(u8, "sha384 in", inbound_ev.application_data);
+
+    var peer_rx = try peer_layer.fromClientSessionTx(&session);
+    defer peer_rx.deinit();
+    var out: [128]u8 = undefined;
+    const outbound = try session.sendApplicationData("sha384 out", &out);
+    session.completeWrite();
+    @memcpy(rx_buf[0..outbound.len], outbound);
+    const dec = try peer_rx.decrypt(rx_buf[0..outbound.len]);
+    try testing.expectEqualSlices(u8, "sha384 out", dec.content);
+
+    // A KeyUpdate response ratchets both SHA-384 epochs and encrypts under the
+    // old TX key (§4.6.3).
+    peer_tx.deinit();
+    peer_tx = try peer_layer.fromClientSessionRx(&session);
+    const ku = [_]u8{
+        @backingInt(tls.handshake.Type.key_update),                   0x00, 0x00, 0x01,
+        @backingInt(tls.handshake.KeyUpdateRequest.update_requested),
+    };
+    const ku_wire = try peer_tx.encrypt(.handshake, &ku, &wire_buf);
+    @memcpy(rx_buf[0..ku_wire.len], ku_wire);
+    const ku_ev = try session.handle(rx_buf[0..ku_wire.len], &out);
+    try testing.expect(ku_ev.key_update.rx);
+    try testing.expect(ku_ev.key_update.tx);
+    const response = ku_ev.key_update.response.?;
+    @memcpy(rx_buf[0..response.len], response);
+    const dec_response = try peer_rx.decrypt(rx_buf[0..response.len]);
+    try testing.expectEqual(.handshake, dec_response.content_type);
+    try testing.expectEqualSlices(u8, &.{ 0x18, 0x00, 0x00, 0x01, 0x00 }, dec_response.content);
+    session.completeWrite();
+}
+
+// RFC 8446 §4.2.10, §4.6.1 — the extracted session writes the same SNI and
+// ALPN into a derived SessionTicket as the non-extracted ClientHandshake:
+// both complete identical deterministic handshakes and process the same
+// server-issued NewSessionTicket.
+test "extractEstablished: ticket matches the handshake engine with SNI and ALPN" {
+    var signer: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    defer signer.deinit();
+    signer.nonce_mode = .deterministic;
+
+    var control = try completeDeterministicPair(
+        &signer,
+        "ztls.server.test",
+        &.{"h2"},
+        .aes_128_gcm_sha256,
+    );
+    defer control.client.deinit();
+    defer control.server.deinit();
+    var source = try completeDeterministicPair(
+        &signer,
+        "ztls.server.test",
+        &.{"h2"},
+        .aes_128_gcm_sha256,
+    );
+    defer source.client.deinit();
+    defer source.server.deinit();
+    try testing.expectEqualStrings("h2", source.client.selectedAlpnProtocol().?);
+    var session = source.client.extractEstablished();
+    defer session.deinit();
+
+    try testing.expectEqualStrings("h2", control.client.selectedAlpnProtocol().?);
+
+    // The server issues a ticket on the control pair; its bytes are identical
+    // on the source pair because the handshakes are deterministic.
+    var prepared = try control.server.deriveTicketPsk();
+    defer prepared.secureZero();
+    var server_out: [512]u8 = undefined;
+    const ticket_record = try control.server.sendNewSessionTicket(
+        &prepared,
+        .{
+            .ticket_lifetime = 3600,
+            .ticket_age_add = 0x12345678,
+            .ticket = "opaque-ticket",
+        },
+        &server_out,
+    );
+    control.server.completeWrite();
+    var control_rx: [512]u8 = undefined;
+    var session_rx: [512]u8 = undefined;
+    var out: [128]u8 = undefined;
+    @memcpy(control_rx[0..ticket_record.len], ticket_record);
+    @memcpy(session_rx[0..ticket_record.len], ticket_record);
+    const control_ev = try control.client.handleRecord(control_rx[0..ticket_record.len], &out);
+    const session_ev = try session.handle(session_rx[0..ticket_record.len], &out);
+    try testing.expect(control_ev == .new_session_ticket);
+    try testing.expect(session_ev == .new_session_ticket);
+
+    var expected = try control.client.deriveSessionTicket(control_ev.new_session_ticket);
+    defer expected.secureZero();
+    var actual = try session.deriveSessionTicket(
+        session_ev.new_session_ticket,
+        "ztls.server.test",
+        "h2",
+    );
+    defer actual.secureZero();
+    try testing.expectEqualSlices(u8, expected.identity.constSlice(), actual.identity.constSlice());
+    try testing.expectEqualSlices(u8, expected.psk.constSlice(), actual.psk.constSlice());
+    try testing.expectEqual(expected.ticket_age_add, actual.ticket_age_add);
+    try testing.expectEqual(expected.ticket_lifetime, actual.ticket_lifetime);
+    try testing.expectEqual(expected.max_early_data_size, actual.max_early_data_size);
+    try testing.expectEqual(expected.cipher_suite, actual.cipher_suite);
+    try testing.expectEqualSlices(
+        u8,
+        expected.alpn_protocol.constSlice(),
+        actual.alpn_protocol.constSlice(),
+    );
+    try testing.expectEqualSlices(
+        u8,
+        expected.server_name.constSlice(),
+        actual.server_name.constSlice(),
+    );
+    try testing.expectEqualStrings("ztls.server.test", actual.server_name.constSlice());
+    try testing.expectEqualStrings("h2", actual.alpn_protocol.constSlice());
+    try testing.expectEqualStrings("opaque-ticket", actual.identity.constSlice());
 }
