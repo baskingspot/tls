@@ -19,10 +19,10 @@ All notable changes to tls are recorded here. The format follows
   application traffic secrets, the resumption master secret, negotiated group,
   post-handshake flood counters, alerts, and the TX latch, with the same
   KeyUpdate, `NewSessionTicket`/`deriveSessionTicket(nst, server_name, alpn)`,
-  alert, and alert-rollback behavior as the handshake engine. 224 bytes on
-  OpenSSL (2,104 for `ClientHandshake` after #269, 9x smaller), 1,152 on
-  native. The handshake engine's moved-from record layers and suite are wiped
-  and `deinit()` no longer frees them.
+  alert, and alert-rollback behavior as the handshake engine. On aarch64-linux,
+  `EstablishedClientSession` is 224 bytes on OpenSSL, 1,376 on AWS-LC, and
+  1,152 on native. The handshake engine's moved-from record layers and suite
+  are wiped and `deinit()` no longer frees them.
 - `tls_std.ClientOptions.advertised_groups` and `key_share_groups`: forward
   group-offer and key-share pinning to `ClientHandshake.Config` and validate
   both in `ClientOptions.validate()`, so a `tls_std` client can emit a
@@ -30,119 +30,160 @@ All notable changes to tls are recorded here. The format follows
 - `tls_std.ClientOptions.record_size_limit` and
   `tls_std.ServerOptions.record_size_limit`: forward RFC 8449 limits (64..16385
   bytes) to the handshake and reject out-of-range values during validation
-  (#273).
+  (`tls_std.ServerOptions.ValidationError` gains `InvalidRecordSizeLimit`,
+  while the client propagates `RecordSizeLimitTooSmall` /
+  `RecordSizeLimitTooLarge` through `ClientOptions.ValidationError`) (#273).
 - `sendPreparedApplicationData()` encrypts application plaintext already
   staged in `out[header_len..]` in place under the current TX key, uniformly on
-  `EstablishedSession`, the `tls_std` `ServerEngine`/`ClientEngine` delegates,
-  and the existing handshake engines (#273).
+  `EstablishedSession`, `EstablishedClientSession`, the `tls_std`
+  `ServerEngine`/`ClientEngine` delegates, and the existing handshake engines
+  (#273).
 
 ### Changed
 
 - **Breaking:** `server_hello.KeyShare` and `client_hello.Parsed` borrow key
-  share bytes from the parsed message instead of copying them. `KeyShare`'s
-  classical variants are `*const [N]u8` and `kem.data` is `[]const u8`;
-  `Parsed.public_key`, `public_key_p256`, and `public_key_p384` are borrowed
-  pointers (`*const [32/65/97]u8`). `server_hello.parseWithSessionIdEcho` now
-  returns `ServerHello` instead of taking an out-parameter. Both parsed types
-  are valid only while the input message buffer lives. On aarch64-linux,
-  `ServerHello` drops 1,678 -> 40 bytes, `KeyShare` 1,672 -> 32 bytes, and
-  `client_hello.Parsed` 496 -> 320 bytes (#272).
+  share bytes from the parsed message instead of copying them, so both values
+  are valid only while the input message buffer lives.
+  `server_hello.KeyShare` classical variants are `*const [32]u8`,
+  `*const [65]u8`, and `*const [97]u8`, and `kem.data` is `[]const u8`;
+  `client_hello.Parsed` `public_key`, `public_key_p256`, and `public_key_p384`
+  are optional borrowed pointers (`?*const [32]u8`, `?*const [65]u8`,
+  `?*const [97]u8`). `server_hello.parseWithSessionIdEcho` now returns
+  `ServerHello` by value instead of taking an out-parameter. On aarch64-linux,
+  `server_hello.ServerHello` drops 1,678 -> 40 bytes,
+  `server_hello.KeyShare` 1,672 -> 32 bytes, and `client_hello.Parsed`
+  496 -> 320 bytes (#272).
 - `tls_std.Client` and `tls_std.Server` streams no longer embed a duplicate
   16 KiB TX staging buffer. `writer()` buffers directly in the connection's
   single wire-record buffer up to the negotiated RFC 8449 outbound fragment and
   encrypts it in place via `sendPreparedApplicationData`; reader-side
   `KeyUpdate` responses, `close_notify`, and alerts use a separate 27-byte
-  `control_out` buffer so concurrent reads never touch staged TX plaintext. A
-  default client drops from 83,160 to 66,800 bytes on OpenSSL (84,112 to 67,744
-  native) and a default server from 83,128 to 66,768 (84,080 to 67,712 native),
-  and a full record write no longer performs a second 16 KiB copy.
+  `control_out` buffer so concurrent reads never touch staged TX plaintext.
   `Config.write_buffer` now caps the `Writer` buffer slice instead of adding
-  storage (#273).
-- **Breaking:** `ClientHandshake.policy` is removed; the single
-  `certificate.Policy` lives in `ClientHandshake.core.policy`, and
-  `processFlight(payload, policy)` still overrides it per flight.
+  storage, and a full record write no longer performs a second 16 KiB copy. On
+  aarch64-linux, cumulative since v0.9.0, a default `tls_std.Client` drops from
+  153,592 to 66,800 bytes on OpenSSL (223,776 to 67,744 native) and a default
+  `tls_std.Server` from 83,768 to 66,768 (85,248 to 67,712 native) (#273).
+- **Breaking:** `ClientHandshake.policy` is removed; callers that read or set
+  it must use `ClientHandshake.core.policy`, the single `certificate.Policy`,
+  and `processFlight(payload, policy)` still overrides it per flight.
   `certificate.verifyCertificateVerify` now takes `?signature.OfferedSchemes`
   (the 2-byte mask `handshake_core.Client` retains) instead of a
   `SignatureScheme` slice. The handshake suite state is a tagged handshake /
-  application epoch union, and the server keeps no parsed peer-share array;
-  `handshake_core.peer_share_storage_len` grows by 17 bytes for a self-describing
-  entry header. On aarch64-linux `Suite` shrinks 616 -> 472 bytes on OpenSSL and
-  AWS-LC (608 -> 464 BoringSSL, 656 -> 512 native), `ServerHandshake` 2,416 ->
-  2,080 and `ClientHandshake` 2,104 -> 1,768 on OpenSSL (AWS-LC 3,808 / 3,496,
-  BoringSSL 3,776 / 3,464, native 3,536 / 3,360), `handshake_core.Client`
-  1,712 -> 1,432 (BoringSSL 1,704 -> 1,424, native 1,904 -> 1,616), and
-  `handshake_core.Server` 2,064 -> 1,728 (BoringSSL 2,056 -> 1,720, native
-  2,112 -> 1,776) (#274).
+  application epoch union, the server keeps no parsed peer-share array
+  (`handshake_core.PeerShare` is removed), and
+  `handshake_core.peer_share_storage_len` grows by 17 bytes for a
+  self-describing entry header; direct `handshake_core.Server` callers using
+  `usePeerShareStorage` must size that buffer with the new length. On
+  aarch64-linux, `Suite` shrinks from 616 to 472 bytes on OpenSSL and AWS-LC,
+  608 to 464 on BoringSSL, and 656 to 512 on native; cumulative since v0.9.0,
+  `ServerHandshake` is 2,080 bytes on OpenSSL, 3,808 on AWS-LC, and 3,536 on
+  native (was 21,248 / 22,952 / 23,440), and `ClientHandshake` is 1,768 on
+  OpenSSL, 3,496 on AWS-LC, and 3,360 on native (was 5,144 / 6,848 / 75,328)
+  (#274).
 - **Breaking:** `ClientHandshake` and `ServerHandshake` no longer embed a
   2,594-byte leaf public key in their phase union. Certificate-authenticated
-  callers bind `Config.leaf_key_storage` (or `StorageBinding.leaf_key_storage`)
-  with at least `ClientHandshake.leaf_key_storage_len` /
-  `ServerHandshake.leaf_key_storage_len` bytes; mTLS servers need it only when
-  `client_auth != .none`, and PSK-only handshakes need none. Direct
-  `handshake_core.Client` / `Server` callers call `useLeafKeyStorage` and can
-  use the exported `handshake_core.leaf_key_storage_len`. Client ephemeral
-  KEM keys now live only in the pre-ServerHello phases, and KEM keypairs no
-  longer duplicate their parameter set (`mlkem.KeyHandle` holds only the
-  backend key, and `mlkem.publicKey` / `mlkem.decapsulate` take the
-  `ParameterSet` explicitly). `handshake_core.Client` drops 4,328 -> 1,712
-  bytes and `Server` 4,408 -> 2,064 on OpenSSL, `ClientHandshake` 4,720 ->
-  2,104 and `ServerHandshake` 4,760 -> 2,416; `tls_nonblocking` and `tls_std`
-  `HandshakeScratch` supply the leaf storage automatically (nb server scratch
-  39,528 -> 39,608 bytes) (#269).
+  callers supply `ClientHandshake.Config.leaf_key_storage` or
+  `ServerHandshake.Config.leaf_key_storage` (or
+  `StorageBinding.leaf_key_storage` through `bindStorage`) with at least
+  `ClientHandshake.leaf_key_storage_len` /
+  `ServerHandshake.leaf_key_storage_len` bytes; both alias
+  `handshake_core.leaf_key_storage_len`, which is 2,592 bytes.
+  `ServerHandshake.Config.leaf_key_storage` is required only when
+  `ServerConfig.client_auth != .none`; a server with `client_auth == .none` and
+  a PSK-only client need no leaf key storage. Direct `handshake_core.Client` /
+  `handshake_core.Server` callers call `useLeafKeyStorage(storage)` with at
+  least `handshake_core.leaf_key_storage_len` bytes. The `tls_nonblocking` and
+  `tls_std` scratch types supply leaf storage automatically:
+  `tls_nonblocking.Server.HandshakeScratch`,
+  `tls_nonblocking.Client.HandshakeScratch`, `tls_std.HandshakeScratch`, and
+  `tls_std.ClientHandshakeScratch`; `tls_nonblocking.Server.init()` and
+  `tls_nonblocking.Client.init()` require `Config.leaf_key_storage == null`
+  alongside `Config.reassembly == null`. Client ephemeral KEM keys now live
+  only in the pre-ServerHello phases,
+  `handshake_core.Client.deinitStandaloneKemKeys()` is removed, and KEM
+  keypairs no longer duplicate their parameter set (`mlkem.KeyHandle` holds
+  only the backend key, and `mlkem.publicKey` / `mlkem.decapsulate` take the
+  `ParameterSet` explicitly) (#269).
 - **Breaking:** `tls_nonblocking.Client.init()` now takes a
-  `*Client.HandshakeScratch` (holding the `ClientHandshake` and its 64 KiB
-  reassembly buffer) and `Config.reassembly` must be null. At
-  `handshake_complete` the client extracts `EstablishedClientSession` and
-  releases the scratch; the finished `tls_nonblocking.Client` drops from 5,080
-  to 368 bytes on OpenSSL (6,640 to 1,296 native) and `SocketClient`, whose
-  `init` keeps the scratch on its stack, from 104,176 to 33,936 bytes (105,744
-  to 34,864 native) (#271).
-- **Breaking:** `tls_std.Client.connect()` takes a worker `*Client.Scratch`
-  (`tls.ClientHandshakeScratch`) and extracts `EstablishedClientSession` on
-  return. A default `tls_std.Client` drops from 153,416 to 83,160 bytes on
-  OpenSSL (154,976 to 84,112 native). `ClientOptions.alpn` is now borrowed for
-  the connection's life because `selectedAlpn()` and `info()` reference the
-  chosen entry (#271).
+  `*Client.HandshakeScratch` (holding the `ClientHandshake`, its 64 KiB
+  reassembly buffer, and the 2,592-byte leaf key storage) and requires
+  `Config.reassembly == null` and `Config.leaf_key_storage == null`; the
+  scratch supplies both. At `handshake_complete` the client extracts
+  `EstablishedClientSession` and releases the scratch.
+  `tls_nonblocking.SocketClient.init()` keeps that scratch on its stack and
+  releases it before returning. `tls_nonblocking.Client.Options.alpn` is
+  borrowed for the connection's life because `selectedAlpn()` and
+  `deriveSessionTicket()` reference the chosen entry. On aarch64-linux,
+  cumulative since v0.9.0, the finished `tls_nonblocking.Client` drops from
+  5,256 to 368 bytes on OpenSSL,
+  6,960 to 1,520 on AWS-LC, and 75,440 to 1,296 on native;
+  `tls_nonblocking.SocketClient` drops from 104,352 to 33,936 bytes on OpenSSL,
+  106,064 to 35,088 on AWS-LC, and 174,544 to 34,864 on native (#271).
+- **Breaking:** `tls_std.Client.connect()` now takes a worker `*Client.Scratch`
+  (`tls_std.ClientHandshakeScratch`) and extracts `EstablishedClientSession` on
+  return, releasing the scratch. `tls_std.ClientOptions.alpn` is now borrowed
+  for the connection's life because `selectedAlpn()` and `info()` reference the
+  chosen entry; keep the `alpn` slice and its names alive until the connection
+  is done (#271).
 - **Breaking:** `ClientHandshake.selectedAlpnProtocol()` returns the matching
-  slice from `Config.alpn_protocols` rather than a copy into an inline 256-byte
-  buffer, so `Config.alpn_protocols` must outlive connected use (as
-  `ServerHandshake` already required). `ClientHandshake.State` gains
-  `.extracted` after `extractEstablished()` consumes the engine (#271).
+  slice from `ClientHandshake.Config.alpn_protocols` instead of copying it into
+  an inline 256-byte buffer, so `Config.alpn_protocols` and its entries must
+  outlive connected use, as `ServerHandshake.Config.alpn_protocols` already
+  required. `ClientHandshake.State` gains `.extracted` after
+  `extractEstablished()` consumes the engine; update exhaustive switches over
+  `ClientHandshake.State` (#271).
 - The client connected record path lives in `handshake.zig` and is shared by
   `ClientHandshake` and `EstablishedClientSession`. `ClientHandshake.handleRecord`
   keeps at most one staged engine copy on the stack — the nested
   `processFlight` and `clientFinished` staging copies are gone (#271).
-- **Breaking:** `EstablishedSession` now carries only the two application
-  traffic secrets (`suite_state.AppSecrets`) and directional record layers
-  (`RecordLayer.Rx` and `RecordLayer.Tx`) instead of the full handshake
-  `Suite` and a bidirectional `RecordLayer`; `EstablishedSession.suite` no
-  longer exposes handshake transcript or resumption state. On aarch64-linux
-  the session drops from 808 to 176 bytes on OpenSSL, 1,944 to 1,328 on
-  AWS-LC, and 2,272 to 1,104 on native (#275).
+- **Breaking:** `EstablishedSession.suite` changes from the handshake `Suite`
+  to `suite_state.AppSecrets` (only the two application traffic secrets), and
+  its `rx` and `tx` fields change from bidirectional `RecordLayer` to
+  `RecordLayer.Rx` and `RecordLayer.Tx`; `EstablishedSession.suite` no longer
+  exposes handshake transcript or resumption state. On aarch64-linux the
+  session drops from 808 to 176 bytes on OpenSSL, 1,944 to 1,328 on AWS-LC,
+  and 2,272 to 1,104 on native (#275).
 - **Breaking:** `RecordLayer` is split into directional `RecordLayer.Tx`
-  (encrypt context) and `RecordLayer.Rx` (decrypt context); the standalone
-  bidirectional `RecordLayer` drops `key_limit` and `aead.Context.suite`, and
-  the `RecordLayer` constructors, `ktlsInfoFromKey()`, `Aead.suite()`, and
-  `Aead.Context.init()` take `*const Aead` instead of copying traffic keys by
-  value. `RecordLayer.ktlsInfoFromKey()` exports a kTLS snapshot from a
-  supplied key, IV, and sequence. `ServerHandshake` and `ClientHandshake`
-  kTLS exports re-derive the traffic key from the live application secret
-  (#275).
-- **Breaking:** `RecordBuffer` stores cursors as 32-bit offsets (32 to 24
-  bytes), and `tls_nonblocking.Server` stores pending plaintext as an offset
-  and length and flattens its engine state, shrinking from 976 to 312 bytes on
-  OpenSSL (2,464 to 1,248 on native, 2,112 to 1,464 on AWS-LC) (#275).
+  (encrypt context) and `RecordLayer.Rx` (decrypt context).
+  `ServerHandshake.rx`, `.tx`, and `.early_rx` change from `RecordLayer` /
+  `?RecordLayer` to `RecordLayer.Rx` / `RecordLayer.Tx` / `?RecordLayer.Rx`,
+  and `ClientHandshake.rx`, `.tx`, and `.early_tx` change to `RecordLayer.Rx` /
+  `RecordLayer.Tx` / `?RecordLayer.Tx`. `RecordLayer.key_limit` and
+  `aead.Context.suite` are removed; `RecordLayer.Tx` and `RecordLayer.Rx` keep
+  `suite: CipherSuite`, expose no raw `aead` field, and have no `clone()`
+  method. `RecordLayer.init`,
+  `RecordLayer.initLimited`, `Aead.suite()`, and `aead.Context.init()` take
+  `*const Aead` instead of copying traffic keys by value, and
+  `Aead.keyUsageLimit()` is now the free function `aead.keyUsageLimit(suite)`.
+  `RecordLayer.ktlsInfoFromKey(aead, iv, seq)` exports a kTLS snapshot from a
+  supplied key, IV, and sequence, and `RecordLayer.ktlsInfo()` remains on the
+  bidirectional `RecordLayer`; `ServerHandshake` and `ClientHandshake` kTLS
+  exports re-derive the traffic key from the live application secret. On
+  aarch64-linux, `RecordLayer.Tx` and `RecordLayer.Rx` are 32 bytes on OpenSSL,
+  608 on AWS-LC, and 496 on native (was 88 / 656 / 800) (#275).
+- **Breaking:** `RecordBuffer.pos` and `RecordBuffer.filled` change from `usize`
+  to `u32` offsets (32 to 24 bytes). `tls_nonblocking.Server` removes the
+  public `Engine` union and `Established` struct
+  (`tls_nonblocking.Server.Engine`, `tls_nonblocking.Server.Established`) and
+  stores pending plaintext as an offset and length; callers that named those
+  types must use `tls_nonblocking.Server` methods instead. On aarch64-linux,
+  `tls_nonblocking.Server` shrinks from 976 to 312 bytes on OpenSSL, 2,112 to
+  1,464 on AWS-LC, and 2,464 to 1,248 on native (#275).
 - The TLS key schedule uses `baskingspot/crypto`'s `crypto.hmac` and moves to
   crypto revision `a6b830f`, which also shrinks native `KemKey` from 22,690 to
-  65 bytes and native `AeadContext` from 736 to 464 bytes. Native
-  `ClientHandshake` drops from 75,328 to 6,528 bytes and `tls_std.Client` from
-  223,776 to 154,976 bytes (#275).
-- **Breaking:** `ServerHandshake` reuses `Config.reassembly` for the fragmented
-  client flight and embeds only a 64-byte Finished fallback, so a server that
-  reassembles a client Certificate flight now needs reassembly storage.
-  `tls_nonblocking.Server.HandshakeScratch` replaces its `reassembly` and `out`
-  fields with one shared `storage` array, shrinking the OpenSSL engine from
-  21,248 to 4,928 bytes and scratch from 76,208 to 39,528 bytes (#270).
+  65 bytes and native `AeadContext` from 736 to 464 bytes (#275).
+- **Breaking:** `ServerHandshake.fin_frag` is removed. `ServerHandshake` now
+  reuses `ServerHandshake.Config.reassembly` for the fragmented client flight
+  and embeds only a 64-byte inline Finished fallback (`fin_fallback`), so a
+  server that reassembles a client Certificate flight now needs reassembly
+  storage. Callers that referenced `ServerHandshake.fin_frag` (including
+  through `@offsetOf(ServerHandshake, "fin_frag")`) must remove it and supply
+  `Config.reassembly`. `tls_nonblocking.Server.HandshakeScratch` removes its
+  `reassembly` and `out` fields and replaces them with one shared `storage`
+  array, managed internally by `Server`. On aarch64-linux, cumulative since
+  v0.9.0, `tls_nonblocking.Server.HandshakeScratch` is 39,272 bytes on OpenSSL,
+  41,000 on AWS-LC, and 40,736 on native (was 76,208 / 77,912 / 78,400) (#270).
 - **Breaking:** `tls_std.ClientOptions.ValidationError` now includes the full
   `ClientHandshake.Config.ValidationError` set, so an exhaustive switch over
   the old error set stops compiling until it handles the new validation
