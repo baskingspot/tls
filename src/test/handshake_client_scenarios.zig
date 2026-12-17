@@ -1854,7 +1854,7 @@ test "client core and record engine stay within their measured sizes" {
         client_phase: usize,
         client_handshake: usize,
     };
-    const native_handshake_ceiling: usize = if (builtin.cpu.arch == .x86_64) 3840 else 3360;
+    const native_handshake_ceiling: usize = if (builtin.cpu.arch == .x86_64) 3840 else 3456;
     const ceiling: Ceiling = switch (capabilities.active_backend) {
         .openssl, .@"openssl-approved" => .{
             .core_client = 1432,

@@ -2426,15 +2426,15 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // close_notify, alerts) so the reader cannot touch staged TX plaintext.
     // On aarch64-linux Client/Server measure OpenSSL 66_800 / 66_768,
     // AWS-LC 67_952 / 67_920, BoringSSL 67_936 / 67_904, and native
-    // 67_744 / 67_712. Native x86_64 measures 68_160 / 68_096 because
-    // crypto's x86_64 AES-GCM key cache is 576 B aligned to 64 (vs 464 B
-    // aligned to 16 on aarch64), adding 144 B per directional record layer.
+    // 67_808 / 67_776 (with crypto's 496 B in-place unroll8 AeadContext).
+    // Native x86_64 measures 68_160 / 68_096 because crypto's x86_64 AES-GCM
+    // key cache is 576 B aligned to 64.
     const client_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .native => if (builtin.cpu.arch == .x86_64) 68_160 else 67_744,
+        .native => if (builtin.cpu.arch == .x86_64) 68_160 else 67_808,
         else => 68_080,
     };
     const server_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .native => if (builtin.cpu.arch == .x86_64) 68_096 else 67_712,
+        .native => if (builtin.cpu.arch == .x86_64) 68_096 else 67_776,
         else => 68_048,
     };
 
@@ -2461,19 +2461,20 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
         .openssl, .@"openssl-approved" => 2080,
         .@"aws-lc", .@"aws-lc-approved" => 3808,
         .boringssl => 3776,
-        .native => if (builtin.cpu.arch == .x86_64) 4032 else 3536,
+        .native => if (builtin.cpu.arch == .x86_64) 4032 else 3632,
     };
 
     // #271 — the client connection carries the compact session, not the
     // handshake engine or its reassembly buffer; both live in `Client.Scratch`.
-    // Native measures ClientEngine(false) at 1,200 B on aarch64 / 1,600 B on
-    // x86_64 and ClientHandshake at 3,360 B / 3,840 B, the x86_64 growth
-    // coming from crypto's 576-byte, 64-byte-aligned AES-GCM key cache.
+    // Native measures ClientEngine(false) at 1,264 B on aarch64 / 1,600 B on
+    // x86_64 and ClientHandshake at 3,456 B / 3,840 B, with aarch64 carrying
+    // crypto's 496-byte in-place unroll8 AeadContext and x86_64 carrying its
+    // 576-byte, 64-byte-aligned AES-GCM key cache.
     const client_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
         .openssl, .@"openssl-approved" => 1768,
         .@"aws-lc", .@"aws-lc-approved" => 3496,
         .boringssl => 3464,
-        .native => if (builtin.cpu.arch == .x86_64) 3840 else 3360,
+        .native => if (builtin.cpu.arch == .x86_64) 3840 else 3456,
     };
     // Client plus its worker scratch must not exceed what one client slot used
     // to cost; #273 shrinks the finished connection by 16,360 bytes and the

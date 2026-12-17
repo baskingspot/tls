@@ -5650,9 +5650,9 @@ fn expectSameSessionTicket(expected: SessionTicket, actual: SessionTicket) !void
 // one ClientHandshake per worker and one EstablishedClientSession per live
 // connection. 224 B on OpenSSL (vs 4,720 B ClientHandshake before #269, 1,768 B
 // after #274), 1,376 / 3,496 on AWS-LC, 1,360 / 3,464 on BoringSSL, and
-// 1,152 / 3,360 on native aarch64 (1,472 / 3,840 on native x86_64, where the
-// crypto package's AES-GCM key cache is 576 B aligned to 64, not 464 B
-// aligned to 16).
+// 1,216 / 3,456 on native aarch64 (with crypto's 496 B in-place unroll8
+// AeadContext; 1,472 / 3,840 on native x86_64, where crypto's AES-GCM key
+// cache is 576 B aligned to 64).
 test "EstablishedClientSession: struct stays compact against the handshake engine" {
     const ratio = switch (backend.active) {
         .openssl, .@"openssl-approved" => 7,
@@ -5665,7 +5665,7 @@ test "EstablishedClientSession: struct stays compact against the handshake engin
         .openssl, .@"openssl-approved" => 240,
         .@"aws-lc", .@"aws-lc-approved" => 1392,
         .boringssl => 1376,
-        .native => if (builtin.cpu.arch == .x86_64) 1472 else 1152,
+        .native => if (builtin.cpu.arch == .x86_64) 1472 else 1216,
     };
     comptime {
         assert(@sizeOf(EstablishedClientSession) * ratio < @sizeOf(ClientHandshake));

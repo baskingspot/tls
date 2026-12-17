@@ -6761,9 +6761,10 @@ test "per-connection structs stay within their measured sizes" {
         record_rx: usize,
     };
     // Native x86_64 carries crypto's 576-byte, 64-byte-aligned AES-GCM key
-    // cache on each directional record layer (vs 464 B aligned to 16 on
-    // aarch64): Tx/Rx grow 144 B each and the engines round to 64-byte
-    // alignment. Measured sizes, Zig 0.17.1 Linux.
+    // cache on each directional record layer (vs 496 B aligned to 16 on
+    // aarch64, where CachedKey embeds the 16 B xi prefix and spacer for
+    // in-place unroll8): Tx/Rx are 640 B on x86_64 vs 528 B on aarch64.
+    // Measured sizes, Zig 0.17.1 Linux.
     const native_ceiling: Ceiling = switch (builtin.cpu.arch) {
         .x86_64 => .{
             .server = 4032,
@@ -6776,14 +6777,14 @@ test "per-connection structs stay within their measured sizes" {
             .record_rx = 640,
         },
         else => .{
-            .server = 3536,
+            .server = 3632,
             .core_server = 1776,
-            .established = 1104,
-            .client = 3360,
-            .established_client = 1152,
+            .established = 1168,
+            .client = 3456,
+            .established_client = 1216,
             .suite = 512,
-            .record_tx = 496,
-            .record_rx = 496,
+            .record_tx = 528,
+            .record_rx = 528,
         },
     };
     const ceiling: Ceiling = switch (backend.active) {
