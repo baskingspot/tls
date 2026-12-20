@@ -58,12 +58,21 @@ data "aws_subnets" "bench" {
   }
 }
 
+data "aws_subnet" "bench" {
+  for_each = toset(data.aws_subnets.bench.ids)
+  id       = each.value
+}
+
+locals {
+  bench_subnets = { for id, subnet in data.aws_subnet.bench : subnet.availability_zone => id }
+}
+
 module "bench" {
-  source = "git::https://github.com/baskingspot/infra//modules/bench-base?ref=5ef009e4461f4a51152e303b1dab714d49ce3a8f"
+  source = "git::https://github.com/baskingspot/infra//modules/bench-base?ref=4aa6e4c9e8cebd4aa15b5fb3b61522052b11db52"
 
   project    = local.project
   vpc_id     = data.aws_vpc.bench.id
-  subnet_ids = data.aws_subnets.bench.ids
+  subnet_ids = local.bench_subnets
 
   # Official NixOS 25.11.12484.b6018f87da91 AMIs in us-west-2.
   amis = {
