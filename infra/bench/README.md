@@ -66,7 +66,7 @@ The existing just recipes call the adapter:
 just bench-remote-capture
 just bench-remote-capture --instance-types c7i.large,c7g.2xlarge
 just bench-remote-capture --count 1 --benchtime 1x -- \
-  --filter 'BenchmarkAppPingPong/.*/size=128'
+  --filter 'BenchmarkAppPingPong/*/size=128'
 just bench-remote-perf-rows
 ```
 
