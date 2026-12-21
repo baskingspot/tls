@@ -1861,6 +1861,7 @@ const ResumptionWire = struct {
         cert_der: []const u8 = cert,
         key_scalar: *const [32]u8 = scalar,
         client_scratch: ?*TransportClient.HandshakeScratch = null,
+        key_log: ?tls.traffic_secrets.KeyLog = null,
     };
 
     fn init(self: *ResumptionWire, cfg: Config) !void {
@@ -1875,6 +1876,7 @@ const ResumptionWire = struct {
             .now_sec = cfg.now_sec,
             .alpn = &.{"h2"},
             .resumption = cfg.resumption,
+            .key_log = cfg.key_log,
         }, client_scratch, .{
             .keypairs = try .init(.generate()),
             .host_name = cfg.host_name,
@@ -2749,4 +2751,93 @@ test "client deinit: mid-handshake, failed, established, and repeated" {
         w.client.deinit();
         w.client.deinit();
     }
+}
+
+test "client key_log emits NSS handshake and application secrets and wipes scratch" {
+    const Capture = struct {
+        const Self = @This();
+        buf: [1024]u8 = undefined,
+        len: usize = 0,
+        lines: usize = 0,
+
+        fn onWrite(ctx: *anyopaque, line: []const u8) void {
+            const self: *Self = @ptrCast(@alignCast(ctx));
+            @memcpy(self.buf[self.len..][0..line.len], line);
+            self.len += line.len;
+            self.lines += 1;
+        }
+    };
+
+    // Full handshake emits all four TLS 1.3 NSS lines and wipes scratch on establish.
+    {
+        var cap: Capture = .{};
+        var w: ResumptionWire = undefined;
+        try w.init(.{
+            .key_log = .{ .context = &cap, .write = Capture.onWrite },
+        });
+        defer w.deinit();
+        _ = try w.handshakeAndCollectTicket(null, 0, 0, 0, false);
+
+        const out = cap.buf[0..cap.len];
+        try testing.expectEqual(@as(usize, 4), cap.lines);
+        const cr_hex = "3131313131313131313131313131313131313131313131313131313131313131";
+        try testing.expect(
+            std.mem.find(u8, out, "CLIENT_HANDSHAKE_TRAFFIC_SECRET " ++ cr_hex ++ " ") != null,
+        );
+        try testing.expect(
+            std.mem.find(u8, out, "SERVER_HANDSHAKE_TRAFFIC_SECRET " ++ cr_hex ++ " ") != null,
+        );
+        try testing.expect(
+            std.mem.find(u8, out, "CLIENT_TRAFFIC_SECRET_0 " ++ cr_hex ++ " ") != null,
+        );
+        try testing.expect(
+            std.mem.find(u8, out, "SERVER_TRAFFIC_SECRET_0 " ++ cr_hex ++ " ") != null,
+        );
+        // Retained secrets in scratch were wiped at establish.
+        try testing.expectEqual(@as(u8, 0), w.client_scratch.traffic_secrets.len);
+        try testing.expect(w.client_scratch.traffic_secrets.client_handshake == null);
+        try testing.expect(w.client_scratch.traffic_secrets.client_application == null);
+    }
+
+    // Mid-handshake certificate failure still exports handshake secrets so Wireshark
+    // can decrypt the encrypted Certificate / alert flight.
+    {
+        var cap: Capture = .{};
+        var w: ResumptionWire = undefined;
+        try w.init(.{
+            .host_name = "wrong.example.com",
+            .key_log = .{ .context = &cap, .write = Capture.onWrite },
+        });
+        defer w.deinit();
+        try testing.expectError(
+            error.CertificateHostMismatch,
+            w.handshakeAndCollectTicket(null, 0, 0, 0, false),
+        );
+        const out = cap.buf[0..cap.len];
+        try testing.expect(std.mem.find(u8, out, "CLIENT_HANDSHAKE_TRAFFIC_SECRET ") != null);
+        try testing.expect(std.mem.find(u8, out, "SERVER_HANDSHAKE_TRAFFIC_SECRET ") != null);
+    }
+}
+
+test "anchors: addSystemCerts and loadSystem load host trust store without std.Io" {
+    // Missing file reports FileNotFound cleanly.
+    var empty_bundle: Certificate.Bundle = .empty;
+    defer empty_bundle.deinit(testing.allocator);
+    try testing.expectError(
+        error.FileNotFound,
+        anchors.addCertsFromFile(
+            &empty_bundle,
+            testing.allocator,
+            "/nonexistent-ca-bundle-xyz.pem",
+            1_790_000_000,
+        ),
+    );
+
+    // Host OS trust store loads without std.Io on Linux/macOS.
+    var bundle = anchors.loadSystem(testing.allocator, 1_790_000_000) catch |err| switch (err) {
+        error.TrustStoreUnavailable, error.UnsupportedPlatform => return error.SkipZigTest,
+        else => return err,
+    };
+    defer bundle.deinit(testing.allocator);
+    try testing.expect(bundle.bytes.items.len > 0);
 }

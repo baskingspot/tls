@@ -12,10 +12,92 @@
 const std = @import("std");
 const crypto = std.crypto;
 const assert = std.debug.assert;
+const fmt = std.fmt;
 const testing = std.testing;
 
 /// Longest traffic secret: a SHA-384 output.
 pub const max_len = 48;
+
+/// Longest NSS Key Log line (`SERVER_HANDSHAKE_TRAFFIC_SECRET` (31) + space +
+/// 64 hex client_random + space + 96 hex SHA-384 secret + newline = 194 bytes).
+pub const max_keylog_line_len: usize = 31 + 1 + 64 + 1 + (max_len * 2) + 1;
+
+/// NSS Key Log labels for TLS 1.3 and QUIC traffic secrets (Wireshark format).
+pub const KeyLogLabel = enum {
+    client_early_traffic_secret,
+    client_handshake_traffic_secret,
+    server_handshake_traffic_secret,
+    client_traffic_secret_0,
+    server_traffic_secret_0,
+
+    pub fn name(self: KeyLogLabel) []const u8 {
+        return switch (self) {
+            .client_early_traffic_secret => "CLIENT_EARLY_TRAFFIC_SECRET",
+            .client_handshake_traffic_secret => "CLIENT_HANDSHAKE_TRAFFIC_SECRET",
+            .server_handshake_traffic_secret => "SERVER_HANDSHAKE_TRAFFIC_SECRET",
+            .client_traffic_secret_0 => "CLIENT_TRAFFIC_SECRET_0",
+            .server_traffic_secret_0 => "SERVER_TRAFFIC_SECRET_0",
+        };
+    }
+};
+
+/// Pure-bytes callback for exporting TLS 1.3 / QUIC traffic secrets in NSS
+/// `SSLKEYLOGFILE` format without coupling the TLS engine to filesystem I/O.
+pub const KeyLog = struct {
+    context: *anyopaque,
+    write: *const fn (context: *anyopaque, line: []const u8) void,
+
+    /// Format one NSS key-log line into a scrubbed stack buffer and hand it to
+    /// the callback.
+    pub fn logLine(
+        self: KeyLog,
+        label: KeyLogLabel,
+        client_random: *const [32]u8,
+        secret: []const u8,
+    ) void {
+        var buf: [max_keylog_line_len]u8 = undefined;
+        defer crypto.secureZero(u8, &buf);
+        const line = formatKeyLogLine(&buf, label, client_random, secret) catch unreachable;
+        self.write(self.context, line);
+    }
+};
+
+/// Format one NSS Key Log line (`<LABEL> <client_random_hex> <secret_hex>\n`)
+/// into caller-owned `out`. Returns `error.NoSpace` if `out` is too small.
+pub fn formatKeyLogLine(
+    out: []u8,
+    label: KeyLogLabel,
+    client_random: *const [32]u8,
+    secret: []const u8,
+) error{NoSpace}![]u8 {
+    assert(secret.len <= max_len);
+    const label_bytes = label.name();
+    const total = label_bytes.len + 1 + 64 + 1 + (secret.len * 2) + 1;
+    if (out.len < total) return error.NoSpace;
+
+    var pos: usize = 0;
+    @memcpy(out[pos..][0..label_bytes.len], label_bytes);
+    pos += label_bytes.len;
+    out[pos] = ' ';
+    pos += 1;
+
+    const hex_cr = fmt.bytesToHex(client_random.*, .lower);
+    @memcpy(out[pos..][0..64], &hex_cr);
+    pos += 64;
+    out[pos] = ' ';
+    pos += 1;
+
+    for (secret) |byte| {
+        const pair = fmt.bytesToHex([1]u8{byte}, .lower);
+        out[pos] = pair[0];
+        out[pos + 1] = pair[1];
+        pos += 2;
+    }
+    out[pos] = '\n';
+    pos += 1;
+    assert(pos == total);
+    return out[0..pos];
+}
 
 /// One traffic secret. `len` is the negotiated hash length, 32 for SHA-256
 /// suites and 48 for SHA-384.
@@ -164,4 +246,63 @@ test "expand derives a QUIC-shaped label from a held secret" {
     TrafficSecrets.expand(hkdf.HkdfSha256, &secrets.client_application.?, "quic iv", &other);
     try testing.expect(!std.mem.eql(u8, &first, &other));
     secrets.secureZero();
+}
+
+test "formatKeyLogLine emits valid NSS key-log lines for SHA-256 and SHA-384 secrets" {
+    const client_random: [32]u8 = @splat(0xab);
+    const secret32: [32]u8 = @splat(0x0f);
+    var buf: [max_keylog_line_len]u8 = undefined;
+
+    const line = try formatKeyLogLine(
+        &buf,
+        .client_handshake_traffic_secret,
+        &client_random,
+        &secret32,
+    );
+    const expected = "CLIENT_HANDSHAKE_TRAFFIC_SECRET " ++
+        "abababababababababababababababababababababababababababababababab " ++
+        "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\n";
+    try testing.expectEqualStrings(expected, line);
+
+    const secret48: [48]u8 = @splat(0x5c);
+    const line48 = try formatKeyLogLine(
+        &buf,
+        .server_handshake_traffic_secret,
+        &client_random,
+        &secret48,
+    );
+    try testing.expectEqual(max_keylog_line_len, line48.len);
+    try testing.expectStringStartsWith(line48, "SERVER_HANDSHAKE_TRAFFIC_SECRET ");
+    try testing.expectEqual(@as(u8, '\n'), line48[line48.len - 1]);
+
+    var tiny: [32]u8 = undefined;
+    try testing.expectError(
+        error.NoSpace,
+        formatKeyLogLine(&tiny, .client_traffic_secret_0, &client_random, &secret32),
+    );
+}
+
+test "KeyLog.logLine invokes callback with formatted line" {
+    const Capture = struct {
+        const Self = @This();
+        buf: [max_keylog_line_len]u8 = undefined,
+        len: usize = 0,
+
+        fn onWrite(ctx: *anyopaque, line: []const u8) void {
+            const self: *Self = @ptrCast(@alignCast(ctx));
+            @memcpy(self.buf[0..line.len], line);
+            self.len = line.len;
+        }
+    };
+    var cap: Capture = .{};
+    const key_log: KeyLog = .{ .context = &cap, .write = Capture.onWrite };
+    const cr: [32]u8 = @splat(0x12);
+    const sec: [32]u8 = @splat(0x34);
+    key_log.logLine(.server_traffic_secret_0, &cr, &sec);
+    try testing.expectEqualStrings(
+        "SERVER_TRAFFIC_SECRET_0 " ++
+            "1212121212121212121212121212121212121212121212121212121212121212 " ++
+            "3434343434343434343434343434343434343434343434343434343434343434\n",
+        cap.buf[0..cap.len],
+    );
 }

@@ -5,6 +5,20 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `tls.traffic_secrets.KeyLog`, `KeyLogLabel`, `max_keylog_line_len`, and
+  `formatKeyLogLine` format TLS 1.3 and QUIC traffic secrets into NSS
+  `SSLKEYLOGFILE` lines without coupling the core engine to filesystem I/O.
+  `tls_nonblocking.Client.Options.key_log` exports handshake and application
+  secrets as each level completes (including on mid-handshake failures) and
+  wipes retained scratch secrets at establish or teardown.
+- `tls_nonblocking.anchors.addSystemCerts`, `loadSystem`, and
+  `addCertsFromFile` load host OS trust stores without `std.Io` across Linux
+  (`SSL_CERT_FILE`, `SSL_CERT_DIR`, standard distro PEM bundles and cert
+  directories) and macOS (`SSL_CERT_FILE`, `SSL_CERT_DIR`, and
+  `/etc/ssl/cert.pem`), preserving the DER pre-check on every block.
+
 ## [0.10.0] - 2026-12-16
 
 ### Added

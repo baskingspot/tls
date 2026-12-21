@@ -50,6 +50,9 @@ pub const Options = struct {
     /// Optional resumption ticket offer. An expired ticket or one whose server
     /// name disagrees with `host_name` falls back silently to a full handshake.
     resumption: ?Resumption = null,
+    /// Optional NSS Key Log callback (`SSLKEYLOGFILE` format for Wireshark).
+    /// When null, traffic secrets are never retained.
+    key_log: ?tls.traffic_secrets.KeyLog = null,
 };
 
 /// All working buffers must be disjoint, including handshake reassembly storage.
@@ -71,6 +74,12 @@ pub const HandshakeScratch = struct {
     reassembly: [Handshake.recommended_handshake_storage]u8 = undefined,
     /// Leaf public key retained between Certificate and CertificateVerify.
     leaf_key: [Handshake.leaf_key_storage_len]u8 = undefined,
+    /// Retained traffic secrets when `Options.key_log` is non-null; wiped on
+    /// `handshake_complete`, failure, or `deinit`.
+    traffic_secrets: tls.traffic_secrets.TrafficSecrets = .init(),
+    client_random: [32]u8 = @splat(0),
+    key_log: ?tls.traffic_secrets.KeyLog = null,
+    keylog_emitted: u8 = 0,
 
     pub const init: HandshakeScratch = .{};
 };
@@ -156,6 +165,17 @@ pub fn init(
     resolved.alpn_protocols = options.alpn;
     resolved.reassembly = &scratch.reassembly;
     resolved.leaf_key_storage = &scratch.leaf_key;
+    if (options.key_log) |cb| {
+        assert(config.traffic_secrets == null);
+        scratch.traffic_secrets = .init();
+        scratch.client_random = resolved.random.data;
+        scratch.key_log = cb;
+        scratch.keylog_emitted = 0;
+        resolved.traffic_secrets = &scratch.traffic_secrets;
+    } else {
+        scratch.key_log = null;
+        scratch.keylog_emitted = 0;
+    }
     try resolved.validate();
     scratch.hs = .init(resolved);
     self.* = .{
@@ -182,6 +202,10 @@ pub fn init(
 pub fn deinit(self: *Client) void {
     if (self.state == .closed) return;
     if (self.scratch) |scratch| {
+        self.flushKeyLog();
+        scratch.traffic_secrets.secureZero();
+        scratch.key_log = null;
+        scratch.keylog_emitted = 0;
         scratch.hs.deinit();
         self.scratch = null;
     } else {
@@ -423,7 +447,11 @@ fn checkWrite(self: *const Client) Error!void {
 }
 
 fn handshakeRecord(self: *Client, record: []u8) Error!Event {
-    const event = self.engineHandleRecord(record, self.out) catch |err| return self.fail(err);
+    const event = self.engineHandleRecord(record, self.out) catch |err| {
+        self.flushKeyLog();
+        return self.fail(err);
+    };
+    self.flushKeyLog();
     return switch (event) {
         .write => |bytes| blk: {
             self.pending_send = bytes;
@@ -457,17 +485,46 @@ fn connectedRecord(self: *Client, record: []u8) Error!Event {
 /// caller's scratch is released (the husk is deinitialized and wiped out of
 /// the engine), so it can serve another handshake immediately.
 fn establish(self: *Client) void {
+    self.flushKeyLog();
     const scratch = self.scratch.?;
     const hs = &scratch.hs;
     assert(hs.isConnected());
     const alpn = hs.selectedAlpnProtocol();
     const resumed = hs.isResumed();
     self.session = hs.extractEstablished();
+    scratch.traffic_secrets.secureZero();
+    scratch.key_log = null;
+    scratch.keylog_emitted = 0;
     hs.deinit();
     self.scratch = null;
     self.alpn = alpn;
     if (resumed) self.flags.insert(.resumed);
     self.state = .connected;
+}
+
+fn flushKeyLog(self: *Client) void {
+    const scratch = self.scratch orelse return;
+    const cb = scratch.key_log orelse return;
+    const secrets = &scratch.traffic_secrets;
+    const cr = &scratch.client_random;
+
+    const Label = tls.traffic_secrets.KeyLogLabel;
+    const entries = .{
+        .{ 0, Label.client_early_traffic_secret, secrets.client_early },
+        .{ 1, Label.client_handshake_traffic_secret, secrets.client_handshake },
+        .{ 2, Label.server_handshake_traffic_secret, secrets.server_handshake },
+        .{ 3, Label.client_traffic_secret_0, secrets.client_application },
+        .{ 4, Label.server_traffic_secret_0, secrets.server_application },
+    };
+    inline for (entries) |entry| {
+        const bit: u8 = @as(u8, 1) << entry[0];
+        if ((scratch.keylog_emitted & bit) == 0) {
+            if (entry[2]) |secret| {
+                cb.logLine(entry[1], cr, secret.bytes());
+                scratch.keylog_emitted |= bit;
+            }
+        }
+    }
 }
 
 fn application(self: *Client, bytes: []const u8) Event {

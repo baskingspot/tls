@@ -174,7 +174,7 @@ test "OpenSSL: poll adapter, short nonblocking I/O, h2 ALPN, echo, and close_not
         .{context.listener.socket.address.getPort()},
     );
     {
-        const thread = try std.Thread.spawn(.{}, Context.run, .{&context});
+        const thread: std.Thread = try .spawn(.{}, Context.run, .{&context});
         defer thread.join();
         try openSsl(target);
     }
@@ -212,7 +212,7 @@ test "SocketClient: loopback, early plaintext, partial consume, echo, close_noti
         .early = "abcdefgh",
     };
     defer context.listener.deinit(testing.io);
-    const thread = try std.Thread.spawn(.{}, Context.run, .{&context});
+    const thread: std.Thread = try .spawn(.{}, Context.run, .{&context});
     defer thread.join();
 
     const socket = try connectTo(&context.listener);
@@ -268,7 +268,7 @@ test "SocketClient: a read timeout keeps its cause across deadline cleanup" {
         .failure = null,
     };
     defer context.listener.deinit(testing.io);
-    const thread = try std.Thread.spawn(.{}, Context.run, .{&context});
+    const thread: std.Thread = try .spawn(.{}, Context.run, .{&context});
     defer thread.join();
     const socket = try connectTo(&context.listener);
     defer socket.close(testing.io);
@@ -307,7 +307,7 @@ test "SocketClient: bare EOF is a read error, not a timeout or clean close" {
         .stop_after_handshake = true,
     };
     defer context.listener.deinit(testing.io);
-    const thread = try std.Thread.spawn(.{}, Context.run, .{&context});
+    const thread: std.Thread = try .spawn(.{}, Context.run, .{&context});
     defer thread.join();
 
     const socket = try connectTo(&context.listener);
@@ -373,7 +373,7 @@ test "SocketClient: a fatal peer alert survives init cleanup" {
         .mode = .alert,
     };
     defer context.listener.deinit(testing.io);
-    const thread = try std.Thread.spawn(.{}, RawContext.run, .{&context});
+    const thread: std.Thread = try .spawn(.{}, RawContext.run, .{&context});
     defer thread.join();
     defer context.release.store(true, .release);
     const socket = try connectTo(&context.listener);
@@ -401,7 +401,7 @@ test "SocketClient: deadline bounds eager handshake and init releases resources"
         .mode = .silent,
     };
     defer context.listener.deinit(testing.io);
-    const thread = try std.Thread.spawn(.{}, RawContext.run, .{&context});
+    const thread: std.Thread = try .spawn(.{}, RawContext.run, .{&context});
     defer thread.join();
     defer context.release.store(true, .release);
     const socket = try connectTo(&context.listener);
@@ -427,7 +427,7 @@ test "SocketClient: an already expired deadline is detected" {
         .mode = .silent,
     };
     defer context.listener.deinit(testing.io);
-    const thread = try std.Thread.spawn(.{}, RawContext.run, .{&context});
+    const thread: std.Thread = try .spawn(.{}, RawContext.run, .{&context});
     defer thread.join();
     defer context.release.store(true, .release);
     const socket = try connectTo(&context.listener);
@@ -454,7 +454,7 @@ test "SocketClient: invalid trust anchors clean up without closing the socket" {
         .mode = .silent,
     };
     defer context.listener.deinit(testing.io);
-    const thread = try std.Thread.spawn(.{}, RawContext.run, .{&context});
+    const thread: std.Thread = try .spawn(.{}, RawContext.run, .{&context});
     defer thread.join();
     defer context.release.store(true, .release);
     const socket = try connectTo(&context.listener);
@@ -515,7 +515,7 @@ const ApplicationCancel = struct {
 test "SocketClient: a cancel ends a blocked application read and the stream resumes" {
     var context: Context = .{ .listener = try listen(), .failure = null };
     defer context.listener.deinit(testing.io);
-    const thread = try std.Thread.spawn(.{}, Context.run, .{&context});
+    const thread: std.Thread = try .spawn(.{}, Context.run, .{&context});
     defer thread.join();
 
     const socket = try connectTo(&context.listener);
@@ -569,7 +569,7 @@ test "SocketClient: a caller-supplied trust store is the one consulted" {
     {
         var context: Context = .{ .listener = try listen(), .failure = null };
         defer context.listener.deinit(testing.io);
-        const thread = try std.Thread.spawn(.{}, Context.run, .{&context});
+        const thread: std.Thread = try .spawn(.{}, Context.run, .{&context});
         defer thread.join();
 
         const socket = try connectTo(&context.listener);
@@ -595,7 +595,7 @@ test "SocketClient: a caller-supplied trust store is the one consulted" {
     {
         var context: Context = .{ .listener = try listen(), .failure = null };
         defer context.listener.deinit(testing.io);
-        const thread = try std.Thread.spawn(.{}, Context.run, .{&context});
+        const thread: std.Thread = try .spawn(.{}, Context.run, .{&context});
         defer thread.join();
 
         const socket = try connectTo(&context.listener);
