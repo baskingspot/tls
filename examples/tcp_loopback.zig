@@ -42,7 +42,7 @@ pub fn main(init: std.process.Init) !void {
 
     // ── Spawn server thread (blocks in accept) ───────────────
     var sctx: ServerCtx = .{ .io = io, .listener = &server_listener, .keypair = server_keypair };
-    const server_thread = try std.Thread.spawn(.{}, serverRun, .{&sctx});
+    const server_thread: std.Thread = try .spawn(.{}, serverRun, .{&sctx});
 
     // ── Run client ─────────────────────────
     try clientRun(io, client_keypair, actual_port);

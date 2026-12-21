@@ -1471,7 +1471,7 @@ test "acceptClientHello: excluded hybrid group is a key-exchange policy rejectio
         try .generateDeterministic(.init(test_p256_seed_a)),
     );
     defer client_keys.secureZero();
-    var hybrid_key = try hybrid_kex.ClientKeyPair.generate(group);
+    var hybrid_key: hybrid_kex.ClientKeyPair = try .generate(group);
     defer hybrid_key.deinit();
     var hybrid_public: [hybrid_kex.max_client_share_len]u8 = undefined;
     const share: client_hello.KemShare = .{
@@ -3343,7 +3343,7 @@ test "extras: both directions carry an opaque extension end to end" {
 
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -3420,7 +3420,7 @@ test "required extension: a client that requires one rejects a server that omits
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -3472,7 +3472,7 @@ fn connectedTestPairWithRecordLimit(
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -4000,7 +4000,7 @@ test "server-issued NewSessionTicket resumes and can be renewed" {
     try testing.expect(server.core.selectedPsk() != null);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -4146,7 +4146,7 @@ test "compact SessionTicket bytes resume a server-issued ticket" {
     try testing.expect(server.core.selectedPsk() != null);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -4374,7 +4374,7 @@ test "processClientFinished: optional client auth accepts empty Certificate" {
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -4443,7 +4443,7 @@ test "processClientFinished: required client auth rejects empty Certificate" {
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var handshake_tx = try peer_layer.fromServerTx(&server);
     defer handshake_tx.deinit();
@@ -4507,7 +4507,7 @@ test "processClientFinished: required client auth verifies ML-DSA-65 client CV" 
     });
     defer client.deinit();
     client.core.policy.insecure_no_chain_anchor = true;
-    var client_signer = try signature.PrivateKey.fromPem(
+    var client_signer: signature.PrivateKey = try .fromPem(
         .mldsa65,
         fixtures.mldsa65_leaf_key_pem,
     );
@@ -4539,7 +4539,7 @@ test "processClientFinished: required client auth verifies ML-DSA-65 client CV" 
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [32768]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -4587,7 +4587,7 @@ test "processClientFinished: required client auth verifies real client Certifica
     client.core.policy.insecure_no_chain_anchor = true;
     // Client credentials: the client fixture has clientAuth EKU so the
     // server's leaf EKU/KU enforcement (leaf_usage=.client_auth) accepts it.
-    var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
+    var client_signer: signature.PrivateKey = try .fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
     var client_out: [4096]u8 = undefined;
@@ -4614,7 +4614,7 @@ test "processClientFinished: required client auth verifies real client Certifica
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -4713,7 +4713,7 @@ test "processClientFinished: bad client Finished does not retain identity" {
     });
     defer client.deinit();
     client.core.policy.insecure_no_chain_anchor = true;
-    var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
+    var client_signer: signature.PrivateKey = try .fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
     var client_out: [4096]u8 = undefined;
@@ -4738,7 +4738,7 @@ test "processClientFinished: bad client Finished does not retain identity" {
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -4790,7 +4790,7 @@ test "processClientFinished: client identity requires caller-owned storage" {
     });
     defer client.deinit();
     client.core.policy.insecure_no_chain_anchor = true;
-    var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
+    var client_signer: signature.PrivateKey = try .fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
     var client_out: [4096]u8 = undefined;
@@ -4813,7 +4813,7 @@ test "processClientFinished: client identity requires caller-owned storage" {
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -4856,7 +4856,7 @@ test "processClientFinished: required client auth rejects forged CertificateVeri
     // private key (all-zeros scalar is invalid for P-256; use a deterministic
     // non-fixture scalar).
     const wrong_scalar = @as([32]u8, @splat(0x42));
-    var client_signer = try signature.PrivateKey.fromP256Scalar(&wrong_scalar);
+    var client_signer: signature.PrivateKey = try .fromP256Scalar(&wrong_scalar);
     defer client_signer.deinit();
     client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
     var client_out: [4096]u8 = undefined;
@@ -4879,7 +4879,7 @@ test "processClientFinished: required client auth rejects forged CertificateVeri
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -4917,7 +4917,7 @@ fn expectServerLeafStorageRejected(policy: ClientAuthPolicy, storage: ?[]u8) !vo
     });
     defer client.deinit();
     client.core.policy.insecure_no_chain_anchor = true;
-    var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
+    var client_signer: signature.PrivateKey = try .fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
     var client_out: [4096]u8 = undefined;
@@ -4940,7 +4940,7 @@ fn expectServerLeafStorageRejected(policy: ClientAuthPolicy, storage: ?[]u8) !vo
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -7506,7 +7506,7 @@ fn expectInMemoryAuthenticatedHandshake(suite: CipherSuite) !void {
     try testing.expectEqual(suite, server.core.selectedSuite().?);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     const signer_api = signer.signer();
     var plaintext: [4096]u8 = undefined;
@@ -7573,7 +7573,7 @@ fn expectInMemoryKeyUpdateRoundTrip(suite: CipherSuite) !void {
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -7870,7 +7870,7 @@ test "external PSK decline falls through to certificates" {
         .{ .keypairs = try .init(.generate()), .random = .zero },
     );
     defer server.deinit();
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     try setScenarioCredentials(&server, &.{serverEcdsaCertDer()}, signer.signer());
     var server_out: [4096]u8 = undefined;
@@ -8378,7 +8378,7 @@ test "client authentication policy declines PSK resumption" {
     });
     defer client.deinit();
     client.core.policy.insecure_no_chain_anchor = true;
-    var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
+    var client_signer: signature.PrivateKey = try .fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
     var ticket: ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, null);
@@ -8426,7 +8426,7 @@ test "client authentication policy declines PSK resumption" {
     try testing.expect(server.core.selectedPsk() == null);
     try client.processServerHello(server_hello_record[frame.header_len..]);
 
-    var server_signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var server_signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer server_signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -8763,7 +8763,7 @@ fn finishPskResumption(
     try client.processServerHello(sh_record[frame.header_len..]);
     try testing.expect(client.core.serverSelectedPsk());
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -8950,7 +8950,7 @@ test "in-memory 0-RTT early data uses the resumption limit epoch" {
     _ = sh_ev; // ServerHello is processed, handshake keys installed.
 
     // Send the authenticated flight.
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -9073,7 +9073,7 @@ test "0-RTT: accepted early data distinguishes authentication and handshake erro
         };
         client.completeWrite();
         if (fault == .corrupt_tag) wire_buf[wire.len - 1] ^= 1;
-        var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+        var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
         defer signer.deinit();
         var plaintext: [4096]u8 = undefined;
         const flight = try sendAuthenticatedScenario(
@@ -9293,7 +9293,7 @@ test "0-RTT: no PSK selected means early data is skipped and 1-RTT completes" {
     // The client processes the ServerHello and the authenticated flight,
     // then emits its Finished under the handshake traffic key.
     _ = try client.handleRecord(server_out[0..sh_record.len], &client_out);
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -9696,7 +9696,7 @@ fn chWithPrependedPskIdentity(
 ) ![]const u8 {
     const parsed = try client_hello.parse(ch_msg, .{});
     const psk_ext = parsed.psk_ext.?;
-    var iter = try client_hello.PskOfferIter.init(psk_ext);
+    var iter: client_hello.PskOfferIter = try .init(psk_ext);
     const real = (try iter.next()).?;
     // The iterator skips ticket ages; zero is fine because the binder below
     // is recomputed over the modified message either way.
@@ -9943,7 +9943,7 @@ test "0-RTT: declined early records in flight are skipped and 1-RTT completes" {
 
     // Server flight: EE without early_data + Finished (PSK resumption).
     _ = try client.handleRecord(server_out[0..sh_record.len], &client_out);
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -10006,7 +10006,7 @@ test "0-RTT: required client auth declines PSK, skips early data, completes 1-RT
     });
     defer client.deinit();
     client.core.policy.insecure_no_chain_anchor = true;
-    var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
+    var client_signer: signature.PrivateKey = try .fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
     var ticket: ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, 16384);
@@ -10073,7 +10073,7 @@ test "0-RTT: required client auth declines PSK, skips early data, completes 1-RT
 
     // Full certificate-authenticated server flight (with CertificateRequest).
     _ = try client.handleRecord(server_out[0..sh_record.len], &client_out);
-    var server_signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var server_signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer server_signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -10391,7 +10391,7 @@ test "0-RTT: HRR decline skips in-flight early data and the retry handshake comp
 
     // The resumption handshake completes despite the skipped early record.
     try client.processServerHello(sh_record[frame.header_len..]);
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -10552,7 +10552,7 @@ test "0-RTT: default decline-skip budget covers a full max-size early record" {
 
     // The 1-RTT handshake still completes after the skipped record.
     _ = try client.handleRecord(server_out[0..sh_record.len], &client_out);
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -10923,7 +10923,7 @@ test "0-RTT: server declines, client sends no EndOfEarlyData" {
     _ = try client.handleRecord(server_out[0..sh_record.len], &client_out);
 
     // Send the authenticated flight (EE without early_data + cert + CV + Fin).
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -11063,7 +11063,7 @@ test "0-RTT: processClientFinished rejects Finished before EndOfEarlyData" {
 
     // Send the server flight to reach wait_client_finished with early_rx still
     // installed (EndOfEarlyData not yet received).
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     _ = try sendAuthenticatedScenario(
@@ -11143,7 +11143,7 @@ fn finishInMemoryHandshake(
     var server_out: [4096]u8 = undefined;
     _ = try client.handleRecord(sh_record, &client_out);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -11714,7 +11714,7 @@ test "in-memory RFC 10024 hybrid group matrix reaches app data" {
         // (#247). Swap in `deferredTestKeyPairs()` here and the P-384
         // assertion below goes vacuous.
         const config: Config = .{
-            .keypairs = KeyPairs.initDeferredWithP384(
+            .keypairs = .initDeferredWithP384(
                 .init(test_x25519_seed),
                 .init(test_p256_seed_b),
                 .init(test_p384_seed_a),
@@ -11841,7 +11841,7 @@ test "RFC 10024 hybrid group matrix negotiates through HRR" {
         // (#247). Swap in `deferredTestKeyPairs()` here and the P-384
         // assertion below goes vacuous.
         const config: Config = .{
-            .keypairs = KeyPairs.initDeferredWithP384(
+            .keypairs = .initDeferredWithP384(
                 .init(test_x25519_seed),
                 .init(test_p256_seed_b),
                 .init(test_p384_seed_a),
@@ -11901,7 +11901,7 @@ test "hybrid share follows server policy" {
         try .generateDeterministic(.init(test_p256_seed_a)),
     );
     defer client_keys.secureZero();
-    var hybrid_key = try hybrid_kex.ClientKeyPair.generate(.secp256r1_mlkem768);
+    var hybrid_key: hybrid_kex.ClientKeyPair = try .generate(.secp256r1_mlkem768);
     defer hybrid_key.deinit();
     var hybrid_public: [hybrid_kex.max_client_share_len]u8 = undefined;
     const public_key = try hybrid_key.publicKey(&client_keys, &hybrid_public);
@@ -12051,7 +12051,7 @@ test "in-memory HRR round trip reaches app data" {
     try client.processServerHello(sh_record[frame.header_len..]);
 
     // Server sends the authenticated flight.
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -12661,7 +12661,7 @@ fn captureClientAuthFlight(
     const sh_record = try server.acceptClientHello(ch_record, server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var unused: [4096]u8 = undefined;
     const flight_record = try sendAuthenticatedScenario(
@@ -12693,7 +12693,7 @@ fn captureClientAuthFlight(
 // into the caller's reassembly storage; completion, verification failure, and
 // deinit all zero the bytes it held.
 fn expectFragmentedClientAuthFlight(scenario: FragmentedClientAuthFlight) !void {
-    var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
+    var client_signer: signature.PrivateKey = try .fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -12794,7 +12794,7 @@ test "handleRecord: fragmented mTLS client flight reuses reassembly and zeroes i
 // handleRecord with no reassembly storage, because the zero-copy fast path
 // parses the record payload in place.
 test "handleRecord: unfragmented mTLS client flight needs no reassembly" {
-    var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
+    var client_signer: signature.PrivateKey = try .fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -12856,7 +12856,7 @@ test "handleRecord: unfragmented mTLS client flight needs no reassembly" {
 // flight across encrypted records overflows the 64-byte fallback and is
 // rejected with UnexpectedMessage when no reassembly storage was supplied.
 test "handleRecord: fragmented mTLS client flight without reassembly is rejected" {
-    var client_signer = try signature.PrivateKey.fromP256Scalar(clientEcdsaScalar()[0..32]);
+    var client_signer: signature.PrivateKey = try .fromP256Scalar(clientEcdsaScalar()[0..32]);
     defer client_signer.deinit();
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -13533,7 +13533,7 @@ test "deinit leaves the server's leaf key storage to the caller" {
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     try client.processServerHello(sh_record[frame.header_len..]);
 
-    var signer = try signature.PrivateKey.fromP256Scalar(serverEcdsaScalar()[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
     var plaintext: [4096]u8 = undefined;
     _ = try sendAuthenticatedScenario(

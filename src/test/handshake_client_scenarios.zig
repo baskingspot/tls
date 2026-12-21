@@ -91,7 +91,7 @@ test "SessionTicket: compact encode/decode/decodeView round-trip" {
     var view_buf: [SessionTicket.max_encoded_len]u8 = undefined;
     try testing.expectEqualSlices(u8, encoded, try view.encode(&view_buf));
 
-    var decoded = try SessionTicket.decode(encoded);
+    var decoded: SessionTicket = try .decode(encoded);
     defer decoded.secureZero();
     var decoded_buf: [SessionTicket.max_encoded_len]u8 = undefined;
     try testing.expectEqualSlices(u8, encoded, try decoded.encode(&decoded_buf));
@@ -124,7 +124,7 @@ test "SessionTicket: compact encoding covers capacity and absent early_data" {
     var buf: [SessionTicket.max_encoded_len]u8 = undefined;
     const encoded = try ticket.encode(&buf);
     try testing.expectEqual(SessionTicket.max_encoded_len, encoded.len);
-    const decoded = try SessionTicket.decode(encoded);
+    const decoded: SessionTicket = try .decode(encoded);
     try testing.expectEqual(ticket.cipher_suite, decoded.cipher_suite);
     try testing.expectEqualSlices(u8, &identity, decoded.identity.constSlice());
     try testing.expectEqualSlices(u8, &psk, decoded.psk.constSlice());
@@ -136,7 +136,7 @@ test "SessionTicket: compact encoding covers capacity and absent early_data" {
     try testing.expectEqual(SessionTicket.max_encoded_len, zero_early.len);
     const zero_view = try SessionTicket.decodeView(zero_early);
     try testing.expectEqual(@as(?u32, 0), zero_view.max_early_data_size);
-    var zero_decoded = try SessionTicket.decode(zero_early);
+    var zero_decoded: SessionTicket = try .decode(zero_early);
     defer zero_decoded.secureZero();
     try testing.expectEqual(@as(?u32, 0), zero_decoded.max_early_data_size);
 
@@ -273,7 +273,7 @@ fn fuzzSessionTicketDecode(_: void, input: []const u8) anyerror!void {
     var view_buf: [SessionTicket.max_encoded_len]u8 = undefined;
     const reencoded = try view.encode(&view_buf);
     try testing.expectEqualSlices(u8, input, reencoded);
-    var ticket = try SessionTicket.decode(input);
+    var ticket: SessionTicket = try .decode(input);
     defer ticket.secureZero();
     var ticket_buf: [SessionTicket.max_encoded_len]u8 = undefined;
     const reencoded_ticket = try ticket.encode(&ticket_buf);
@@ -1127,7 +1127,7 @@ fn peerFlight(
     var tx = try hkdf.HkdfSha256.makeRecordLayer(suite, secret);
     defer tx.deinit();
 
-    const credentials = try tls.handshake_core.Credentials.init(
+    const credentials: tls.handshake_core.Credentials = try .init(
         .init(&.{&fixtures.server_ecdsa_cert_der}),
         signer,
     );
@@ -1175,7 +1175,7 @@ fn peerFlightSplit(
     var tx = try hkdf.HkdfSha256.makeRecordLayer(suite, secret);
     defer tx.deinit();
 
-    const credentials = try tls.handshake_core.Credentials.init(
+    const credentials: tls.handshake_core.Credentials = try .init(
         .init(&.{&fixtures.server_ecdsa_cert_der}),
         signer,
     );

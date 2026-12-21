@@ -492,7 +492,7 @@ pub fn extractEstablished(self: *ServerHandshake) EstablishedSession {
     const group = self.negotiatedGroup().?;
     var app_secrets = self.core.suite.appSecrets();
     defer app_secrets.secureZero();
-    var established = EstablishedSession.init(
+    var established: EstablishedSession = .init(
         self.rx,
         self.tx,
         app_secrets,

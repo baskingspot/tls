@@ -107,7 +107,7 @@ test "KeyPair.fromSecret: RFC 7748 public keys" {
     const alice_seed = stdx.fmt.comptimeHex(
         "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
     );
-    const alice = try KeyPair.fromSecret(.init(alice_seed));
+    const alice: KeyPair = try .fromSecret(.init(alice_seed));
     const alice_pub = stdx.fmt.comptimeHex(
         "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
     );
@@ -116,7 +116,7 @@ test "KeyPair.fromSecret: RFC 7748 public keys" {
     const bob_seed = stdx.fmt.comptimeHex(
         "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
     );
-    const bob = try KeyPair.fromSecret(.init(bob_seed));
+    const bob: KeyPair = try .fromSecret(.init(bob_seed));
     const bob_pub = stdx.fmt.comptimeHex(
         "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
     );

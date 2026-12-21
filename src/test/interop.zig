@@ -337,7 +337,7 @@ test "tls server answers the default policy against OpenSSL s_client" {
         .suite = .aes_128_gcm_sha256,
         .source = .shipped_default,
     };
-    const thread = try std.Thread.spawn(.{}, serverThread, .{ &listener, &args });
+    const thread: std.Thread = try .spawn(.{}, serverThread, .{ &listener, &args });
     const peer = driveSinglePeer(arena, &.{"openssl"}, "TLS_AES_128_GCM_SHA256", listener.port);
     listener.cancel();
     thread.join();
@@ -608,12 +608,12 @@ test "two server suites run at once on one host" {
 
     var first_failure: ?anyerror = null;
     var second_failure: ?anyerror = null;
-    const first = try std.Thread.spawn(
+    const first: std.Thread = try .spawn(
         .{},
         Runner.run,
         .{ server_suites[0], &first_failure },
     );
-    const second = try std.Thread.spawn(
+    const second: std.Thread = try .spawn(
         .{},
         Runner.run,
         .{ server_suites[1], &second_failure },
@@ -679,7 +679,7 @@ test "tls-to-tls TCP KeyUpdate round trip with ChaCha20-Poly1305" {
             var random: tls.Random = .empty;
             entropy.fill(&random.data);
             const suites = [_]tls.CipherSuite{.chacha20_poly1305_sha256};
-            var signer = try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]);
+            var signer: tls.signature.PrivateKey = try .fromP256Scalar(server_scalar[0..32]);
             defer signer.deinit();
             var hs: tls.ServerHandshake = .init(
                 .{
@@ -777,7 +777,7 @@ test "tls-to-tls TCP KeyUpdate round trip with ChaCha20-Poly1305" {
     defer listener.deinit();
 
     var server_failure: ?anyerror = null;
-    const server_thread = try std.Thread.spawn(
+    const server_thread: std.Thread = try .spawn(
         .{},
         ServerThread.start,
         .{ &ctx, &listener, &server_failure },
@@ -1589,7 +1589,7 @@ fn runServerCredentialSuiteAgainst(
     defer listener.deinit();
 
     var args: ServerArgs = .{ .suite = suite.tls_suite, .credential = credential };
-    const thread = try std.Thread.spawn(.{}, serverThread, .{ &listener, &args });
+    const thread: std.Thread = try .spawn(.{}, serverThread, .{ &listener, &args });
 
     const peer = driveSinglePeer(arena, program, suite.openssl_name, listener.port);
     listener.cancel();
@@ -1607,7 +1607,7 @@ fn runServerResumptionSuite(arena: Allocator, session_path: []const u8) !void {
 
     var args: ServerResumptionArgs = .{};
     defer std.crypto.secureZero(u8, &args.ticket.psk);
-    const thread = try std.Thread.spawn(.{}, resumptionServerThread, .{ &listener, &args });
+    const thread: std.Thread = try .spawn(.{}, resumptionServerThread, .{ &listener, &args });
 
     const peers = driveResumptionPeers(arena, session_path, listener.port);
     listener.cancel();
@@ -1630,7 +1630,7 @@ fn runServerGroup(arena: Allocator, group: InteropGroup) !void {
         .suite = .aes_128_gcm_sha256,
         .group = group.tls_group,
     };
-    const thread = try std.Thread.spawn(.{}, serverThread, .{ &listener, &args });
+    const thread: std.Thread = try .spawn(.{}, serverThread, .{ &listener, &args });
 
     const peer = driveGroupPeer(arena, group, listener.port);
     listener.cancel();
@@ -1650,7 +1650,7 @@ fn runServerForcedHrr(arena: Allocator) !void {
         .suite = .aes_128_gcm_sha256,
         .group = .x25519_mlkem768,
     };
-    const thread = try std.Thread.spawn(.{}, serverThread, .{ &listener, &args });
+    const thread: std.Thread = try .spawn(.{}, serverThread, .{ &listener, &args });
 
     const peer = driveForcedHrrPeer(arena, listener.port);
     listener.cancel();
@@ -2065,7 +2065,7 @@ fn runServerClientAuthSuite(
     defer listener.deinit();
 
     var args: ServerAuthArgs = .{};
-    const thread = try std.Thread.spawn(.{}, serverClientAuthThread, .{ &listener, &args });
+    const thread: std.Thread = try .spawn(.{}, serverClientAuthThread, .{ &listener, &args });
 
     const peer = driveCertPeer(arena, client_cert_path, client_key_path, listener.port);
     listener.cancel();
@@ -2109,7 +2109,7 @@ fn serveClientAuth(stream: Stream) !void {
     entropy.fill(&server_random.data);
 
     const supported = [_]tls.CipherSuite{.aes_128_gcm_sha256};
-    var signer = try tls.signature.PrivateKey.fromP256Scalar(server_scalar[0..32]);
+    var signer: tls.signature.PrivateKey = try .fromP256Scalar(server_scalar[0..32]);
     defer signer.deinit();
     var leaf_key_storage: [tls.ServerHandshake.leaf_key_storage_len]u8 = undefined;
     var hs: tls.ServerHandshake = .init(

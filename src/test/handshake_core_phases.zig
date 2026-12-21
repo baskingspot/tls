@@ -99,7 +99,9 @@ fn clientAfterMessages(slots: []level.Output, wanted: u8) !Client {
     );
     try server.provideServerHello(.plaintext, sh);
     while (server.next()) |_| {}
-    var private_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    var private_key: signature.PrivateKey = try .fromP256Scalar(
+        fixtures.server_ecdsa_scalar[0..32],
+    );
     defer private_key.deinit();
     var flight_buf: [2048]u8 = undefined;
     const credentials: core.Credentials = try .init(
@@ -422,7 +424,9 @@ fn serverPair(
     try client.provide(.plaintext, sh);
     while (server.next()) |_| {}
     while (client.next()) |_| {}
-    var private_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    var private_key: signature.PrivateKey = try .fromP256Scalar(
+        fixtures.server_ecdsa_scalar[0..32],
+    );
     defer private_key.deinit();
     var flight_buf: [2048]u8 = undefined;
     try server.sendFlight(
@@ -570,7 +574,9 @@ test "handshake core phases: rejected server client Certificate is retry-safe" {
     cert_buf[3] +%= 1;
     try pair.server.provideClientFlight(.handshake, cert);
     try testing.expectEqual(Server.State.wait_client_verify, pair.server.state());
-    var private_key = try signature.PrivateKey.fromP256Scalar(fixtures.client_ecdsa_scalar[0..32]);
+    var private_key: signature.PrivateKey = try .fromP256Scalar(
+        fixtures.client_ecdsa_scalar[0..32],
+    );
     defer private_key.deinit();
     try completeClientAuth(&pair, &private_key, 1);
 }
@@ -599,7 +605,9 @@ test "handshake core phases: rejected server client CertificateVerify is retry-s
         );
         try expectServerPhaseRetrySafe(&pair.server, .wait_client_verify);
     }
-    var private_key = try signature.PrivateKey.fromP256Scalar(fixtures.client_ecdsa_scalar[0..32]);
+    var private_key: signature.PrivateKey = try .fromP256Scalar(
+        fixtures.client_ecdsa_scalar[0..32],
+    );
     defer private_key.deinit();
     try completeClientAuth(&pair, &private_key, 1);
 }

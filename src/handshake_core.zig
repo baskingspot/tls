@@ -4544,7 +4544,7 @@ fn clientCertificateVerifySchemeForTest(client: *Client) !SignatureScheme {
 // RFC 8446 §4.4.3 — an ECDSA credential cannot answer an RSA-PSS-only
 // CertificateRequest with an ECDSA CertificateVerify.
 test "core client: unusable CertificateRequest offer gets handshake_failure" {
-    var key = try signature.PrivateKey.fromP256Scalar(fixtures.client_ecdsa_scalar[0..32]);
+    var key: signature.PrivateKey = try .fromP256Scalar(fixtures.client_ecdsa_scalar[0..32]);
     defer key.deinit();
     var slots: [16]level.Output = undefined;
     var client = try clientWithCertificateRequestForTest(
@@ -4573,7 +4573,7 @@ test "core client: unusable CertificateRequest offer gets handshake_failure" {
 // RFC 8446 §4.4.3 — the client selects its credential's scheme from a mixed
 // CertificateRequest offer. Decrypt the flight to inspect the wire scheme.
 test "core client: mixed CertificateRequest offer selects the credential scheme" {
-    var key = try signature.PrivateKey.fromP256Scalar(fixtures.client_ecdsa_scalar[0..32]);
+    var key: signature.PrivateKey = try .fromP256Scalar(fixtures.client_ecdsa_scalar[0..32]);
     defer key.deinit();
     var slots: [16]level.Output = undefined;
     var client = try clientWithCertificateRequestForTest(
@@ -4983,7 +4983,7 @@ test "client hybrid: policy and group mismatches are caught" {
 // ServerHello's share, the server from the share the ClientHello carried, and
 // the handshake only completes if the two agree.
 test "core: both roles derive the same secret, and neither is given one" {
-    var key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    var key: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer key.deinit();
     const signer = key.signer();
 
@@ -5559,7 +5559,7 @@ test "core server: signature_algorithms_cert excludes chain and selects matching
     );
     while (server.next()) |_| {}
 
-    var key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    var key: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer key.deinit();
     const ecdsa_cred: Credentials = try .init(
         .{ .single = &fixtures.server_ecdsa_cert_der },
@@ -5792,7 +5792,7 @@ test "core server: unusable signature offer emits no authentication flight" {
     );
     while (server.next()) |_| {}
 
-    var key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    var key: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer key.deinit();
     var flight_buf: [2048]u8 = undefined;
     try testing.expectError(error.NoCommonSignatureScheme, server.sendFlight(
@@ -5808,7 +5808,7 @@ test "core: client and server complete a handshake with each other" {
     const ecdsa_cert = fixtures.server_ecdsa_cert_der;
     const ecdsa_scalar = fixtures.server_ecdsa_scalar;
 
-    var key = try signature.PrivateKey.fromP256Scalar(ecdsa_scalar[0..32]);
+    var key: signature.PrivateKey = try .fromP256Scalar(ecdsa_scalar[0..32]);
     defer key.deinit();
     const signer = key.signer();
 
@@ -5980,7 +5980,7 @@ test "core: both roles carry 0x0039 and agree on application secrets" {
     try server.provideServerHello(.plaintext, sh);
     while (server.next()) |_| {}
 
-    var key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    var key: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer key.deinit();
     const creds: Credentials = try .init(
         .{ .single = &fixtures.server_ecdsa_cert_der },
@@ -6113,7 +6113,7 @@ test "server: extension misuse is refused, an unlisted extension ignored" {
         &dhe_rfc8448,
     );
     while (repeating.next()) |_| {}
-    var key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    var key: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer key.deinit();
     var flight_buf: [2048]u8 = undefined;
     try testing.expectError(error.DuplicateExtension, repeating.sendFlight(
@@ -6128,9 +6128,9 @@ test "server: extension misuse is refused, an unlisted extension ignored" {
 // policy it was given. No engine in the path.
 test "core: client authentication completes both ways" {
     const server_hello_mod = server_hello;
-    var server_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    var server_key: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer server_key.deinit();
-    var client_key = try signature.PrivateKey.fromP256Scalar(fixtures.client_ecdsa_scalar[0..32]);
+    var client_key: signature.PrivateKey = try .fromP256Scalar(fixtures.client_ecdsa_scalar[0..32]);
     defer client_key.deinit();
 
     const share: x25519.KeyPair = try .generateDeterministic(.init(@splat(0x71)));
@@ -6648,7 +6648,7 @@ test "startEncoded: the core encodes what it then absorbs" {
 test "tickets: server issues one and both sides derive the same PSK" {
     const server_hello_mod = server_hello;
 
-    var server_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    var server_key: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer server_key.deinit();
 
     const share: x25519.KeyPair = try .generateDeterministic(.init(@splat(0xa1)));
@@ -6783,7 +6783,7 @@ fn sendPskFlightWithSecretForTest(
     );
     try server.provideServerHelloWithSecret(.plaintext, sh, dhe);
     while (server.next()) |_| {}
-    var server_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    var server_key: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer server_key.deinit();
     try server.sendFlight(
         try .init(.{ .single = &fixtures.server_ecdsa_cert_der }, server_key.signer()),
@@ -6976,7 +6976,7 @@ test "alpn: server preference wins and both roles see the selection" {
     const dhe: [32]u8 = @splat(0x7f);
     try server.provideServerHelloWithSecret(.plaintext, sh, &dhe);
     while (server.next()) |_| {}
-    var server_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    var server_key: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer server_key.deinit();
     var flight_buf: [2048]u8 = undefined;
     try server.sendFlight(
@@ -7607,7 +7607,9 @@ test "core server: PSK resumption selects a binder and sends a resumed flight" {
     const sh = try server.sendServerHello(.zero, parsed.legacy_session_id, &sh_buf);
     try client.provide(.plaintext, sh);
     while (server.next()) |_| {}
-    var private_key = try signature.PrivateKey.fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    var private_key: signature.PrivateKey = try .fromP256Scalar(
+        fixtures.server_ecdsa_scalar[0..32],
+    );
     defer private_key.deinit();
     var flight_buf: [2048]u8 = undefined;
     try server.sendFlight(

@@ -1290,7 +1290,7 @@ test "PskOfferIter: walks identity/binder pairs in offer order" {
         0x02, 0xaa, 0xbb, // 2-byte binder for "abc"
         0x02, 0xcc, 0xdd, // 2-byte binder for "z"
     };
-    var iter = try PskOfferIter.init(&ext);
+    var iter: PskOfferIter = try .init(&ext);
     const first = (try iter.next()).?;
     try testing.expectEqualSlices(u8, "abc", first.identity);
     try testing.expectEqual(@as(u32, 42), first.obfuscated_ticket_age);
@@ -1328,7 +1328,7 @@ test "PskOfferIter: rejects oversized lengths" {
         'a',  0,    0, 0, 0, // only 5 bytes remain in the vector
         0x00, 0x00,
     };
-    var iter = try PskOfferIter.init(&bad_entry);
+    var iter: PskOfferIter = try .init(&bad_entry);
     try testing.expectError(error.InvalidVectorLength, iter.next());
 
     // Binder entry claims a length longer than the vector holds.
@@ -1341,7 +1341,7 @@ test "PskOfferIter: rejects oversized lengths" {
         0x00, 0x03, // binders list length: 3
         0xff, 0x00, 0x00, // binder length 255 with only 2 bytes present
     };
-    var binder_iter = try PskOfferIter.init(&bad_binder);
+    var binder_iter: PskOfferIter = try .init(&bad_binder);
     try testing.expectError(error.InvalidVectorLength, binder_iter.next());
 }
 
@@ -1358,7 +1358,7 @@ test "PskOfferIter: rejects a slack-byte identities vector" {
         0x00, 0x03, // binders list length: 3
         0x02, 0xaa, 0xbb, // one binder, paired with the one identity
     };
-    var iter = try PskOfferIter.init(&ext);
+    var iter: PskOfferIter = try .init(&ext);
     try testing.expectEqualSlices(u8, "a", (try iter.next()).?.identity);
     // The slack byte: no whole entry header fits, so the walk must end with
     // an error, not a panic and not a silent skip.
@@ -1379,7 +1379,7 @@ test "PskOfferIter: rejects more binders than identities" {
         0xbb,
         0x02, 0xcc, 0xdd, // a second binder with no second identity
     };
-    var iter = try PskOfferIter.init(&ext);
+    var iter: PskOfferIter = try .init(&ext);
     try testing.expect((try iter.next()) != null);
     try testing.expectError(error.InvalidVectorLength, iter.next());
 }

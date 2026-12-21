@@ -114,7 +114,7 @@ test "standalone ML-KEM groups round-trip with exact shares" {
         const parameter_set = group.kemParameterSet().?;
         if (!backend.supportsParameterSet(parameter_set)) continue;
 
-        var client_key = try ClientKeyPair.generate(group);
+        var client_key: ClientKeyPair = try .generate(group);
         defer client_key.deinit();
         var client_share_buf: [max_client_share_len]u8 = undefined;
         const client_share = try client_key.publicKey(&client_share_buf);
@@ -149,7 +149,7 @@ test "standalone ML-KEM rejects a wrong-length server ciphertext" {
     for ([_]NamedGroup{ .mlkem768, .mlkem1024 }) |group| {
         const parameter_set = group.kemParameterSet().?;
         if (!backend.supportsParameterSet(parameter_set)) continue;
-        var client_key = try ClientKeyPair.generate(group);
+        var client_key: ClientKeyPair = try .generate(group);
         defer client_key.deinit();
         var secret: [max_shared_secret_len]u8 = undefined;
         var ciphertext: [max_server_share_len - 1]u8 = @splat(0);

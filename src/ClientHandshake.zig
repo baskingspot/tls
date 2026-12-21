@@ -892,7 +892,7 @@ pub fn extractEstablished(self: *ClientHandshake) EstablishedClientSession {
     const connected = self.core.phase.connected;
     var app_secrets = self.core.suite.clientAppSecrets();
     defer app_secrets.secureZero();
-    var established = EstablishedClientSession.init(
+    var established: EstablishedClientSession = .init(
         self.rx,
         self.tx,
         app_secrets,

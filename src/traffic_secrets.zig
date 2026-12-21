@@ -80,23 +80,23 @@ pub const TrafficSecrets = struct {
     }
 
     pub fn setHandshake(self: *TrafficSecrets, client: []const u8, server: []const u8) void {
-        self.client_handshake = Secret.init(client);
-        self.server_handshake = Secret.init(server);
+        self.client_handshake = .init(client);
+        self.server_handshake = .init(server);
         self.len = @intCast(client.len);
     }
 
     pub fn setClientApplication(self: *TrafficSecrets, bytes: []const u8) void {
-        self.client_application = Secret.init(bytes);
+        self.client_application = .init(bytes);
         self.len = @intCast(bytes.len);
     }
 
     pub fn setServerApplication(self: *TrafficSecrets, bytes: []const u8) void {
-        self.server_application = Secret.init(bytes);
+        self.server_application = .init(bytes);
         self.len = @intCast(bytes.len);
     }
 
     pub fn setClientEarly(self: *TrafficSecrets, bytes: []const u8) void {
-        self.client_early = Secret.init(bytes);
+        self.client_early = .init(bytes);
         self.len = @intCast(bytes.len);
     }
 

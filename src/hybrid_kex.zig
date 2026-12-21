@@ -332,7 +332,7 @@ test "RFC 10024 hybrid groups round-trip" {
         .secp384r1_mlkem1024,
     }) |group| {
         if (!capabilities.supportsHybridGroup(.client, group)) continue;
-        var client_key = try ClientKeyPair.generate(group);
+        var client_key: ClientKeyPair = try .generate(group);
         defer client_key.deinit();
 
         var client_share_buf: [max_client_share_len]u8 = undefined;
@@ -377,9 +377,9 @@ test "hybrid ClientKeyPair does not duplicate the parameter set" {
 test "hybrid decapsulation rejects wrong server share length" {
     if (!capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
         return error.SkipZigTest;
-    var keys = try KeyPairs.init(.generate());
+    var keys: KeyPairs = try .init(.generate());
     defer keys.secureZero();
-    var client_key = try ClientKeyPair.generate(.x25519_mlkem768);
+    var client_key: ClientKeyPair = try .generate(.x25519_mlkem768);
     defer client_key.deinit();
     var secret: [max_shared_secret_len]u8 = undefined;
     try testing.expectError(error.MalformedKeyShare, decapsulate(
@@ -399,7 +399,7 @@ test "hybrid decapsulation cannot ignore a tampered ciphertext" {
     defer server_keys.secureZero();
     for ([_]NamedGroup{ .x25519_mlkem768, .secp256r1_mlkem768 }) |group| {
         if (!capabilities.supportsHybridGroup(.client, group)) continue;
-        var client_key = try ClientKeyPair.generate(group);
+        var client_key: ClientKeyPair = try .generate(group);
         defer client_key.deinit();
         var client_share_buf: [max_client_share_len]u8 = undefined;
         const client_share = try client_key.publicKey(&client_keys, &client_share_buf);

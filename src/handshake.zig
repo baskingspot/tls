@@ -575,7 +575,7 @@ fn clientReceiveHandshake(
                 count.* +|= 1;
                 if (count.* > max_post_handshake_new_session_tickets)
                     return error.TooManyNewSessionTickets;
-                ticket = try NewSessionTicket.parse(msg.raw);
+                ticket = try .parse(msg.raw);
             },
             else => return error.UnexpectedMessage,
         }

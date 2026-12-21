@@ -20,8 +20,8 @@ fn loadEd25519Key(loader: Loader) !tls.signature.PrivateKey {
 /// RFC 8446 §4.2.3, §4.4.3 and RFC 8032 — every Ed25519 loader produces a
 /// credential whose CertificateVerify signature completes a full handshake.
 fn expectEd25519Handshake(loader: Loader) !void {
-    const client_keypair = try tls.x25519.KeyPair.generateDeterministic(.init(@splat(0x61)));
-    const server_keypair = try tls.x25519.KeyPair.generateDeterministic(.init(@splat(0x62)));
+    const client_keypair: tls.x25519.KeyPair = try .generateDeterministic(.init(@splat(0x61)));
+    const server_keypair: tls.x25519.KeyPair = try .generateDeterministic(.init(@splat(0x62)));
     var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var client: tls.ClientHandshake = .init(.{
         .keypairs = try .init(client_keypair),

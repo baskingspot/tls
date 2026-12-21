@@ -647,9 +647,9 @@ test "Tx/Rx: round-trip and per-suite usage limit" {
     const key: Aes128GcmKey = .init(@splat(0xab));
     const iv: Iv = .init(@splat(0xcd));
     const aead_cfg: Aead = .{ .aes_128_gcm_sha256 = key };
-    var tx = try RecordLayer.Tx.init(&aead_cfg, iv);
+    var tx: RecordLayer.Tx = try .init(&aead_cfg, iv);
     defer tx.deinit();
-    var rx = try RecordLayer.Rx.init(&aead_cfg, iv);
+    var rx: RecordLayer.Rx = try .init(&aead_cfg, iv);
     defer rx.deinit();
 
     var wire: [frame.header_len + 16 + 1 + tag_len]u8 = undefined;
@@ -671,9 +671,9 @@ test "Tx/Rx: round-trip and per-suite usage limit" {
         @as(u64, 1 << 36),
         aead_mod.keyUsageLimit(.chacha20_poly1305_sha256),
     );
-    var chacha_tx = try RecordLayer.Tx.init(&chacha, iv);
+    var chacha_tx: RecordLayer.Tx = try .init(&chacha, iv);
     defer chacha_tx.deinit();
-    var chacha_rx = try RecordLayer.Rx.init(&chacha, iv);
+    var chacha_rx: RecordLayer.Rx = try .init(&chacha, iv);
     defer chacha_rx.deinit();
     const chacha_record = try chacha_tx.encrypt(.application_data, "chacha", &wire);
     const chacha_dec = try chacha_rx.decrypt(chacha_record);
@@ -696,10 +696,10 @@ test "Tx/Rx: round-trip and per-suite usage limit" {
     try testing.expectError(error.SequenceNumberOverflow, chacha_rx.decrypt(&wire));
 
     // RFC 8446 §7.1 — directional deinit clears its caller-visible bytes.
-    var zero_tx = try RecordLayer.Tx.init(&chacha, iv);
+    var zero_tx: RecordLayer.Tx = try .init(&chacha, iv);
     zero_tx.deinit();
     try testing.expect(mem.allEqual(u8, mem.asBytes(&zero_tx), 0));
-    var zero_rx = try RecordLayer.Rx.init(&chacha, iv);
+    var zero_rx: RecordLayer.Rx = try .init(&chacha, iv);
     zero_rx.deinit();
     try testing.expect(mem.allEqual(u8, mem.asBytes(&zero_rx), 0));
 }
@@ -994,7 +994,7 @@ test "decrypt: sequence number overflow" {
 fn fuzzDecrypt(_: void, input: []const u8) anyerror!void {
     var rl: RecordLayer = try .init(&.{ .aes_128_gcm_sha256 = .zero }, .zero);
     defer rl.deinit();
-    var rx = try RecordLayer.Rx.init(&.{ .aes_128_gcm_sha256 = .zero }, .zero);
+    var rx: RecordLayer.Rx = try .init(&.{ .aes_128_gcm_sha256 = .zero }, .zero);
     defer rx.deinit();
 
     var buf: [frame.max_wire_record_len + 64]u8 = undefined;
