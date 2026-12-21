@@ -147,7 +147,7 @@ fn runScenario(io: Io, suite: tls.CipherSuite, scenario: Scenario) !void {
         .suite = suite,
         .scenario = scenario,
     };
-    const thread = try std.Thread.spawn(.{}, serverThread, .{&context});
+    const thread: std.Thread = try .spawn(.{}, serverThread, .{&context});
 
     var client_error: ?anyerror = null;
     runClient(
@@ -387,7 +387,7 @@ fn runServer(context: *ServerContext) !void {
         try sendServerApplication(stream, &handshake, &out, "pong");
     }
 
-    var connection = try tls_ktls.Server.activate(
+    var connection: tls_ktls.Server = try .activate(
         stream.socket.handle,
         &handshake,
         &buffered,
@@ -517,7 +517,7 @@ fn runClient(
     }
 
     if (scenario == .both_ktls or scenario == .client_coalesced_key_update) {
-        var connection = try tls_ktls.Client.activate(
+        var connection: tls_ktls.Client = try .activate(
             stream.socket.handle,
             &handshake,
             &buffered,

@@ -1080,13 +1080,13 @@ test "split halves: blocked read permits write progress" {
     defer conn.deinit();
 
     var read_ctx: ClientReadCtx = .{ .conn = &conn };
-    const reader_thread = try std.Thread.spawn(.{}, clientReadRun, .{&read_ctx});
+    const reader_thread: std.Thread = try .spawn(.{}, clientReadRun, .{&read_ctx});
     defer reader_thread.join();
     errdefer conn.abort();
     try waitState(&conn, state_rx_busy);
 
     var write_ctx: ClientWriteCtx = .{ .conn = &conn, .data = "ping" };
-    const writer_thread = try std.Thread.spawn(.{}, clientWriteRun, .{&write_ctx});
+    const writer_thread: std.Thread = try .spawn(.{}, clientWriteRun, .{&write_ctx});
     defer writer_thread.join();
     errdefer conn.abort();
 
@@ -1110,7 +1110,7 @@ test "split halves: KeyUpdate response precedes concurrent application data" {
     defer _ = std.c.close(fds[0]);
 
     var sctx: KeyUpdateServerCtx = .{ .fd = fds[1] };
-    const server_thread = try std.Thread.spawn(.{}, keyUpdateServerRun, .{&sctx});
+    const server_thread: std.Thread = try .spawn(.{}, keyUpdateServerRun, .{&sctx});
     defer server_thread.join();
 
     var conn: tls.Client = undefined;
@@ -1128,7 +1128,7 @@ test "split halves: KeyUpdate response precedes concurrent application data" {
     var lease_held = true;
 
     var read_ctx: ClientReadCtx = .{ .conn = &conn };
-    const reader_thread = try std.Thread.spawn(.{}, clientReadRun, .{&read_ctx});
+    const reader_thread: std.Thread = try .spawn(.{}, clientReadRun, .{&read_ctx});
     defer reader_thread.join();
     errdefer conn.abort();
     sctx.release.open();
@@ -1173,7 +1173,7 @@ test "split halves: KeyUpdate response leaves buffered writer plaintext intact" 
     defer _ = std.c.close(fds[0]);
 
     var sctx: BufferedKeyUpdateServerCtx = .{ .fd = fds[1] };
-    const server_thread = try std.Thread.spawn(
+    const server_thread: std.Thread = try .spawn(
         .{},
         bufferedKeyUpdateServerRun,
         .{&sctx},
@@ -1198,7 +1198,7 @@ test "split halves: KeyUpdate response leaves buffered writer plaintext intact" 
     );
 
     var read_ctx: ClientReadCtx = .{ .conn = &conn };
-    const reader_thread = try std.Thread.spawn(.{}, clientReadRun, .{&read_ctx});
+    const reader_thread: std.Thread = try .spawn(.{}, clientReadRun, .{&read_ctx});
     defer reader_thread.join();
     errdefer conn.abort();
     try waitState(&conn, state_rx_busy);
@@ -1233,7 +1233,7 @@ test "writer: small record_size_limit caps and preserves buffered writes" {
     defer _ = std.c.close(fds[0]);
 
     var sctx: RecordLimitServerCtx = .{ .fd = fds[1] };
-    const server_thread = try std.Thread.spawn(.{}, recordLimitServerRun, .{&sctx});
+    const server_thread: std.Thread = try .spawn(.{}, recordLimitServerRun, .{&sctx});
     defer server_thread.join();
 
     // An oversized `write_buffer` adds no storage and is capped at the
@@ -1297,7 +1297,7 @@ test "writer: rebase preserves staged plaintext across a record boundary" {
         defer _ = std.c.close(fds[0]);
 
         var sctx: RebaseServerCtx = .{ .fd = fds[1] };
-        const server_thread = try std.Thread.spawn(.{}, rebaseServerRun, .{&sctx});
+        const server_thread: std.Thread = try .spawn(.{}, rebaseServerRun, .{&sctx});
         defer server_thread.join();
 
         var conn: tls.Client = undefined;
@@ -1341,7 +1341,7 @@ test "split halves: writer drains a published KeyUpdate request" {
         .fd = fds[1],
         .source = .published_request,
     };
-    const server_thread = try std.Thread.spawn(.{}, keyUpdateServerRun, .{&sctx});
+    const server_thread: std.Thread = try .spawn(.{}, keyUpdateServerRun, .{&sctx});
     defer server_thread.join();
 
     var conn: tls.Client = undefined;
@@ -1376,7 +1376,7 @@ test "split halves: closeWrite drains a published KeyUpdate request" {
         .expectation = .close_notify,
         .source = .published_request,
     };
-    const server_thread = try std.Thread.spawn(.{}, keyUpdateServerRun, .{&sctx});
+    const server_thread: std.Thread = try .spawn(.{}, keyUpdateServerRun, .{&sctx});
     defer server_thread.join();
 
     var conn: tls.Client = undefined;
@@ -1408,7 +1408,7 @@ test "split halves: KeyUpdate response precedes concurrent close_notify" {
         .fd = fds[1],
         .expectation = .close_notify,
     };
-    const server_thread = try std.Thread.spawn(.{}, keyUpdateServerRun, .{&sctx});
+    const server_thread: std.Thread = try .spawn(.{}, keyUpdateServerRun, .{&sctx});
     defer server_thread.join();
 
     var conn: tls.Client = undefined;
@@ -1424,7 +1424,7 @@ test "split halves: KeyUpdate response precedes concurrent close_notify" {
     var lease_held = true;
 
     var read_ctx: ClientReadCtx = .{ .conn = &conn };
-    const reader_thread = try std.Thread.spawn(.{}, clientReadRun, .{&read_ctx});
+    const reader_thread: std.Thread = try .spawn(.{}, clientReadRun, .{&read_ctx});
     defer reader_thread.join();
     errdefer conn.abort();
     sctx.release.open();
@@ -1530,7 +1530,7 @@ test "split halves: abort wakes blocked read before teardown" {
 
     var read_ctx: ClientReadCtx = .{ .conn = &conn };
     {
-        const reader_thread = try std.Thread.spawn(.{}, clientReadRun, .{&read_ctx});
+        const reader_thread: std.Thread = try .spawn(.{}, clientReadRun, .{&read_ctx});
         defer reader_thread.join();
         errdefer conn.abort();
         try waitState(&conn, state_rx_busy);
@@ -1583,7 +1583,7 @@ test "split halves: abort wakes blocked write before teardown" {
     harness.state.store(.armed, .release);
     var write_ctx: ClientWriteCtx = .{ .conn = &conn, .data = "blocked" };
     {
-        const writer_thread = try std.Thread.spawn(.{}, clientWriteRun, .{&write_ctx});
+        const writer_thread: std.Thread = try .spawn(.{}, clientWriteRun, .{&write_ctx});
         defer writer_thread.join();
         errdefer conn.abort();
 
@@ -2422,7 +2422,7 @@ test "connect: a header-only failure ends the handshake without waiting for a bo
     defer _ = std.c.close(fds[0]);
 
     var peer: RawPeer = .{ .fd = fds[1], .bytes = "GET /" };
-    const thread = try std.Thread.spawn(.{}, RawPeer.run, .{&peer});
+    const thread: std.Thread = try .spawn(.{}, RawPeer.run, .{&peer});
 
     var conn: tls.Client = undefined;
     var scratch: tls.Client.Scratch = .init;
@@ -2446,7 +2446,7 @@ test "accept: a header-only failure ends the handshake without waiting for a bod
     defer _ = std.c.close(fds[0]);
 
     var peer: RawPeer = .{ .fd = fds[1], .bytes = "GET /" };
-    const thread = try std.Thread.spawn(.{}, RawPeer.run, .{&peer});
+    const thread: std.Thread = try .spawn(.{}, RawPeer.run, .{&peer});
 
     var key: tls_core.signature.PrivateKey = try .fromP256Scalar(@ptrCast(test_scalar[0..32]));
     defer key.deinit();
@@ -2484,7 +2484,7 @@ test "client auth: required insecure mTLS retains the exact client leaf DER" {
         .client_auth = .{ .required = .insecure },
         .steps = &.{ .{ .expect_bytes = 4 }, .{ .send = "pong" }, .close },
     };
-    const server = try std.Thread.spawn(.{}, authServerRun(IdentityServer), .{&sctx});
+    const server: std.Thread = try .spawn(.{}, authServerRun(IdentityServer), .{&sctx});
 
     var client_key = try clientCredentials();
     defer client_key.deinit();
@@ -2532,7 +2532,7 @@ test "client auth: optional with no client certificate succeeds, identity null" 
         .client_auth = .{ .optional = .insecure },
         .steps = &.{ .{ .send = "ok" }, .close },
     };
-    const server = try std.Thread.spawn(.{}, authServerRun(IdentityServer), .{&sctx});
+    const server: std.Thread = try .spawn(.{}, authServerRun(IdentityServer), .{&sctx});
 
     var conn: tls.Client = undefined;
     var scratch: tls.Client.Scratch = .init;
@@ -2565,7 +2565,7 @@ test "client auth: required with no client certificate is rejected" {
         .client_auth = .{ .required = .insecure },
         .steps = &.{.drain},
     };
-    const server = try std.Thread.spawn(.{}, authServerRun(IdentityServer), .{&sctx});
+    const server: std.Thread = try .spawn(.{}, authServerRun(IdentityServer), .{&sctx});
 
     var conn: tls.Client = undefined;
     var scratch: tls.Client.Scratch = .init;
@@ -2628,7 +2628,7 @@ test "client auth: undersized identity storage surfaces HandshakeBufferTooShort"
         .client_auth = .{ .required = .insecure },
         .steps = &.{.drain},
     };
-    const server = try std.Thread.spawn(.{}, authServerRun(TinyIdentityServer), .{&sctx});
+    const server: std.Thread = try .spawn(.{}, authServerRun(TinyIdentityServer), .{&sctx});
 
     var client_key = try clientCredentials();
     defer client_key.deinit();
@@ -3081,7 +3081,7 @@ test "ClientOptions: advertised_groups pins a hybrid-only ClientHello on the wir
         const fds = try socketPair();
 
         var capture: CaptureClientHelloCtx = .{ .fd = fds[1] };
-        const peer = try std.Thread.spawn(.{}, captureClientHelloRun, .{&capture});
+        const peer: std.Thread = try .spawn(.{}, captureClientHelloRun, .{&capture});
 
         var conn: tls.Client = undefined;
         var scratch: tls.Client.Scratch = .init;
@@ -3195,7 +3195,7 @@ test "ClientOptions: advertised_groups with secp384r1 derives a P-384 keypair" {
     const fds = try socketPair();
 
     var capture: CaptureClientHelloCtx = .{ .fd = fds[1] };
-    const peer = try std.Thread.spawn(.{}, captureClientHelloRun, .{&capture});
+    const peer: std.Thread = try .spawn(.{}, captureClientHelloRun, .{&capture});
 
     var conn: tls.Client = undefined;
     var scratch: tls.Client.Scratch = .init;
