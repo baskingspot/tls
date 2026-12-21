@@ -18,8 +18,8 @@
             .lazy = true,
         },
         .crypto = .{
-            .url = "git+https://github.com/baskingspot/crypto#dce605d6071d6fd1731ec12ec5bcba2bb0d9ee83",
-            .hash = "crypto-0.0.0-9YYe0vhofACaFYtVWydLb8G6Y6XM2fjuXRw8hZGhn1So",
+            .url = "git+https://github.com/baskingspot/crypto#8bf72b329b11ad9c9116c018dc07bf0f113c1e70",
+            .hash = "crypto-0.0.0-9YYe0u9lfgAf2llpOwhXvMTsTlHdvcivbQ_t-w8YJkup",
         },
     },
     .paths = .{
