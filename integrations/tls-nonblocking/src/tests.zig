@@ -2817,6 +2817,17 @@ test "client key_log emits NSS handshake and application secrets and wipes scrat
         try testing.expect(std.mem.find(u8, out, "CLIENT_HANDSHAKE_TRAFFIC_SECRET ") != null);
         try testing.expect(std.mem.find(u8, out, "SERVER_HANDSHAKE_TRAFFIC_SECRET ") != null);
     }
+
+    // Passing uninitialized (0xaa-filled) HandshakeScratch with key_log == null
+    // must never touch `scratch.traffic_secrets` at establish or deinit.
+    {
+        var w: ResumptionWire = undefined;
+        @memset(std.mem.asBytes(&w.client_scratch), 0xaa);
+        try w.init(.{});
+        defer w.deinit();
+        _ = try w.handshakeAndCollectTicket(null, 0, 0, 0, false);
+        try testing.expect(w.client.isConnected());
+    }
 }
 
 test "anchors: addSystemCerts and loadSystem load host trust store without std.Io" {

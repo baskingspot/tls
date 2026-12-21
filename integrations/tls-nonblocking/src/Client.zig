@@ -202,10 +202,12 @@ pub fn init(
 pub fn deinit(self: *Client) void {
     if (self.state == .closed) return;
     if (self.scratch) |scratch| {
-        self.flushKeyLog();
-        scratch.traffic_secrets.secureZero();
-        scratch.key_log = null;
-        scratch.keylog_emitted = 0;
+        if (scratch.key_log != null) {
+            self.flushKeyLog();
+            scratch.traffic_secrets.secureZero();
+            scratch.key_log = null;
+            scratch.keylog_emitted = 0;
+        }
         scratch.hs.deinit();
         self.scratch = null;
     } else {
@@ -492,9 +494,11 @@ fn establish(self: *Client) void {
     const alpn = hs.selectedAlpnProtocol();
     const resumed = hs.isResumed();
     self.session = hs.extractEstablished();
-    scratch.traffic_secrets.secureZero();
-    scratch.key_log = null;
-    scratch.keylog_emitted = 0;
+    if (scratch.key_log != null) {
+        scratch.traffic_secrets.secureZero();
+        scratch.key_log = null;
+        scratch.keylog_emitted = 0;
+    }
     hs.deinit();
     self.scratch = null;
     self.alpn = alpn;
