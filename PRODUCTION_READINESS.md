@@ -41,7 +41,7 @@ CertificateVerify.
 | Client and server RFC 8449 `record_size_limit` | Proven | ClientHello/EncryptedExtensions boundary tests, inbound/outbound and KeyUpdate enforcement in both roles, 64/512-byte flight fragmentation and retry, resumption-epoch early data, and OpenSSL interop |
 | Certificate chains, hostname verification, leaf policy | Proven | Chain and policy tests, name-constraint fixtures, and TLS-Anvil |
 | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 | Proven | Record tests and OpenSSL interop for each |
-| Default `native` crypto backend | Partial | ECDH, ECDSA, ML-KEM-768, RSA PKCS#1 v1.5 and RSA-PSS chain verification, and RSA-PSS CertificateVerify match libcrypto. Native client/server examples exchange application data in memory and over TCP. The in-memory server loads its P-256 key from a PKCS#8 PEM file. Native loads unencrypted P-256/P-384 PKCS#8 and SEC1 keys from PEM and DER, RSA private keys from PEM and DER, and Ed25519 seeds from PKCS#8. Native tests cover verified chains, hostname rejection, untrusted anchors, RSA-signed ECDSA chains, RSA-PSS-signed RSA chains, RSA-PSS CertificateVerify signing and verification with SHA-256/384/512, Ed25519 CertificateVerify in memory and against OpenSSL in both directions, P-384 ECDH, P-384 CertificateVerify, all three RFC 10024 hybrid groups, and both standalone ML-KEM groups. Captured Google, Cloudflare, and example.com chains verify through their RSA issuer roots. All 777 RSA PKCS#1 v1.5 and 428 RSA-PSS Wycheproof cases match the expected results. Captured signatures match libcrypto on acceptance and tamper rejection. Native ECDH and ECDSA reject malformed P-256 and P-384 points. A foreign ServerHello with those points receives an exact `illegal_parameter` alert. Encrypted PEM remains unsupported on every backend. Local end-to-end tests complete a handshake over a `ServerHello` whose `legacy_version` reads 0x0301 while `supported_versions` selects 0x0304, and feed an unknown extension inside a post-handshake `NewSessionTicket` while application data keeps flowing. Native TLS-Anvil client feature extraction detects TLS 1.3. A targeted RFC 8446 client run finished all 65 test runs: 35 strictly succeeded, 2 conceptually succeeded, 2 partially failed, 26 disabled, and 0 fully failed, with zero unexpected results. The partial classes were `SupportedVersions.invalidLegacyVersion` and `NewSessionTicket.ignoresUnknownNewSessionTicketExtension`, and all twelve failing cases across them carried `CERTIFICATE.ROOT = DSA`; the RSA-root and ECDH_ECDSA-root combinations in those same rows, including `RSA_PSS_RSAE_SHA512`, strictly succeeded (#52). The matching native server run finished all 73 test runs: 43 strictly succeeded, 30 disabled, 0 partially or fully failed, and 0 unexpected results across 247 executed cases. |
+| Default `native` crypto backend | Partial | ECDH, ECDSA, ML-KEM-768, RSA PKCS#1 v1.5 and RSA-PSS chain verification, and RSA-PSS CertificateVerify match libcrypto. Native client/server examples exchange application data in memory and over TCP. The in-memory server loads its P-256 key from a PKCS#8 PEM file. Native loads unencrypted P-256/P-384 (and P-521 where the compiled fastp engine backs it) PKCS#8 and SEC1 keys from PEM and DER, RSA private keys from PEM and DER, and Ed25519 seeds from PKCS#8. Native tests cover verified chains, hostname rejection, untrusted anchors, RSA-signed ECDSA chains, RSA-PSS-signed RSA chains, RSA-PSS CertificateVerify signing and verification with SHA-256/384/512, Ed25519 CertificateVerify in memory and against OpenSSL in both directions, P-384 ECDH, P-384 CertificateVerify, P-521/SHA-512 chain and CertificateVerify, all three RFC 10024 hybrid groups, and both standalone ML-KEM groups. Captured Google, Cloudflare, and example.com chains verify through their RSA issuer roots. All 777 RSA PKCS#1 v1.5 and 428 RSA-PSS Wycheproof cases match the expected results. Captured signatures match libcrypto on acceptance and tamper rejection. Native ECDH and ECDSA reject malformed P-256 and P-384 points. A foreign ServerHello with those points receives an exact `illegal_parameter` alert. Encrypted PEM remains unsupported on every backend. Local end-to-end tests complete a handshake over a `ServerHello` whose `legacy_version` reads 0x0301 while `supported_versions` selects 0x0304, and feed an unknown extension inside a post-handshake `NewSessionTicket` while application data keeps flowing. Native TLS-Anvil client feature extraction detects TLS 1.3. A targeted RFC 8446 client run finished all 65 test runs: 35 strictly succeeded, 2 conceptually succeeded, 2 partially failed, 26 disabled, and 0 fully failed, with zero unexpected results. The partial classes were `SupportedVersions.invalidLegacyVersion` and `NewSessionTicket.ignoresUnknownNewSessionTicketExtension`, and all twelve failing cases across them carried `CERTIFICATE.ROOT = DSA`; the RSA-root and ECDH_ECDSA-root combinations in those same rows, including `RSA_PSS_RSAE_SHA512`, strictly succeeded (#52). The matching native server run finished all 73 test runs: 43 strictly succeeded, 30 disabled, 0 partially or fully failed, and 0 unexpected results across 247 executed cases. |
 | X25519 and P-256 key exchange | Proven | Handshake tests and OpenSSL interop |
 | P-384 key exchange | Proven, opt-in | Bidirectional OpenSSL interop on every non-FIPS libcrypto backend. Native conformance covers client-side P-384 key exchange against OpenSSL. |
 | RFC 10024 hybrid groups | Proven, default on | `ClientHandshake` shares `x25519_mlkem768` and `ServerConfig` answers both ML-KEM-768 hybrids (the P-384 hybrid is opt-in because it requires a P-384 keypair); an in-memory default-policy handshake reaches application data over the hybrid group. The upstream tlsfuzzer matrix covers all three groups on OpenSSL, AWS-LC, BoringSSL, and native; the libcrypto lanes also run OpenSSL `s_server`/`s_client` interop. Native's ML-KEM-768 differential compares against OpenSSL, and its every-advertised-PQ-group handshake matrix covers all three hybrids and both standalone ML-KEM groups. Both roles report `negotiatedGroup()` once connected, and the server's group survives `extractEstablished()` as `EstablishedSession.negotiatedGroup()`; the C ABI does not expose it. A server also reports the groups a ClientHello advertised through `peerOfferedGroup()`, including after a `KeyExchangePolicyRejected` refusal rolled the handshake back (#261). A resumed handshake reports the group it used. A client with `classical_fallback = .reject` fails a classical ServerHello with `ClassicalKeyExchangeRejected` and `handshake_failure` before key derivation. An approved-only build ships no hybrid group, so both defaults resolve to classical there. One in-memory test (#260) completes an authenticated handshake over every PQ group the build's capability row lists, with both roles restricted to that group, so a lane whose linked provider cannot answer a listed group fails; the capability queries themselves remain build policy, not a provider probe. |
@@ -86,33 +86,40 @@ and `src/bench/`.
 The libcrypto backends allocate during setup and inside their
 own routines, and that is stated rather than hidden.
 
-ECDSA P-256/SHA-256 and P-384/SHA-384 CertificateVerify and certificate-chain
-signatures route through the backend sign seam: `p256_nistz`/`fastp` on native
-and `EVP_DigestVerify` on OpenSSL, AWS-LC, and BoringSSL, loading an
-uncompressed SEC1 key handle per verification. Other ECDSA hash pairings and
-compressed points stay on `std.crypto.sign.ecdsa`, RSA-PSS and RSA PKCS#1 v1.5
-verify through the module in `certificate_parser.zig`, and Ed25519 through
+ECDSA P-256/SHA-256, P-384/SHA-384, and (where the compiled fastp engine backs
+P-521) P-521/SHA-512 CertificateVerify and certificate-chain signatures route
+through the backend sign seam: `p256_nistz`/`fastp` on native and
+`EVP_DigestVerify` on OpenSSL, AWS-LC, and BoringSSL, loading an uncompressed
+SEC1 key handle per verification. Other ECDSA hash pairings and compressed
+P-256/P-384 points stay on `std.crypto.sign.ecdsa`, RSA-PSS and RSA PKCS#1
+v1.5 verify through the module in `certificate_parser.zig`, and Ed25519 through
 `std.crypto.sign.Ed25519`. ML-DSA (#245) calls `crypto.mldsa`, which runs in the
 linked provider on OpenSSL, AWS-LC, and BoringSSL and in the crypto package's
 in-tree implementation on native. RSA-PSS signing also goes through the backend
 seam: provider-backed on libcrypto and in-tree `crypto.rsa` on native. #183's
 "verification is in tree" statement holds for RSA and Ed25519 and the other
-ECDSA hash pairings; the two TLS ECDSA schemes verify in the selected backend.
+ECDSA hash pairings; the three TLS ECDSA schemes verify in the selected
+backend.
 ECDSA P-256/P-384 signing uses `crypto.ecdsa`, with RFC 6979 nonces on every
-backend (#82, #183). Ed25519 signing and verification use
+backend (#82, #183). P-521/SHA-512 signing uses `crypto.p521` and the same
+fastp engine through the backend sign seam, and is advertised only where
+`backend.supportsCurve(.p521)` and `backend.supportsScheme(.ecdsa_p521_sha512)`
+are true (compiled fastp; #237). Ed25519 signing and verification use
 `std.crypto.sign.Ed25519` on every backend; libcrypto only loads the key and
 exports its raw seed for the in-tree signer. CertificateVerify accepts ECDSA
-P-256/P-384, RSA-PSS, Ed25519, and ML-DSA in non-approved profiles (#237,
-#245). Approved-only negotiation excludes Ed25519 CertificateVerify because
-these operations run outside the linked FIPS module.
+P-256/P-384 (and P-521 where supported), RSA-PSS, Ed25519, and ML-DSA in
+non-approved profiles (#237, #245). Approved-only negotiation excludes Ed25519
+CertificateVerify because these operations run outside the linked FIPS module.
 
-P-521 CertificateVerify remains unsupported on every backend. Zig 0.17
-`std.crypto` has no P-521 curve arithmetic, and the pinned `baskingspot/crypto`
-revision exposes only P-256/P-384 ECDSA arithmetic. The key loaders accept only
-RSA 2048-4096 bits, P-256/P-384, and Ed25519, so a P-521 key fails at load
-(`InvalidEncoding` on libcrypto, `UnsupportedCurve` on native); implementing its
-CertificateVerify signature would require a new curve implementation or a wider
-provider signing seam (#237).
+P-521/SHA-512 has no Zig 0.17 `std.crypto` curve implementation, so P-521 keys
+are supported as uncompressed SEC1 points only; compressed P-521 points are
+unsupported. Where the compiled fastp engine is absent, the capability tables
+omit `ecdsa_secp521r1_sha512`, a P-521 key fails at load (`UnsupportedCurve`
+on native, `UnsupportedKeyScheme` on libcrypto where the key loads), and
+`Parsed.verify` returns `CertificateSignatureNamedCurveUnsupported`. The
+in-memory P-521/SHA-512 chain, CertificateVerify, and server-handshake tests
+run on every lane with fastp compiled; no OpenSSL interop or
+TLS-Anvil/tlsfuzzer run exercises P-521 yet (#237).
 
 The libcrypto backend covers AEAD, SHA-2, key exchange, ML-KEM, RSA-PSS
 signing, and ML-DSA (#183, #245). Native covers the same primitives in tree,

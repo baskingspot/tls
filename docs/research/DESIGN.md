@@ -32,14 +32,15 @@ Everything else is ours.
   OpenSSL/libcrypto is the first concrete backend target. AWS-LC remains
   first-class in the architecture. The default native backend uses `std.crypto`
   for development and iteration. It is not the production profile (#199).
-  ECDSA P-256/P-384 signing runs in-tree over `std.crypto` (#183). ECDSA
-  P-256/SHA-256 and P-384/SHA-384 verification, for CertificateVerify and
-  certificate chains, routes through the provider seam: `p256_nistz`/`fastp`
-  on native and `EVP_DigestVerify` on libcrypto. Other ECDSA hash pairings,
-  RSA, and Ed25519 verify in-tree. ML-DSA verification calls the provider seam
-  on libcrypto backends and `std.crypto.sign.mldsa` on native (#245). ztls
-  owns TLS framing, transcripts, alerts, record sequencing, and caller-buffer
-  discipline.
+  ECDSA P-256/P-384 signing runs in-tree over `std.crypto` (#183); P-521/SHA-512
+  signing uses `crypto.p521` and the compiled fastp engine. ECDSA P-256/SHA-256,
+  P-384/SHA-384, and (where the compiled fastp engine backs it) P-521/SHA-512
+  verification, for CertificateVerify and certificate chains, routes through
+  the provider seam: `p256_nistz`/`fastp` on native and `EVP_DigestVerify` on
+  libcrypto. Other ECDSA hash pairings, RSA, and Ed25519 verify in-tree. ML-DSA
+  verification calls the provider seam on libcrypto backends and
+  `std.crypto.sign.mldsa` on native (#245). ztls owns TLS framing, transcripts,
+  alerts, record sequencing, and caller-buffer discipline.
 - **Linux and macOS only.** No Windows. Design for real targets.
 - **Higher-level wrappers are separate.** If someone wants a `net.Stream`
   adapter or an async wrapper, that's a thin layer on top, not baked in.
@@ -56,10 +57,10 @@ Everything else is ours.
 - A production profile based on the native backend. Production primitives use
   libcrypto-family/provider-backed implementations. Native capabilities come
   from `std.crypto` or in-tree code and remain subject to measurement and review
-  (#199). ECDSA signing, RSA signature verification, and Ed25519 verification
-  are explicit in-tree paths on every backend (#183); ECDSA P-256/P-384
-  verification and ML-DSA verification route through the backend seam on
-  libcrypto backends (#245).
+  (#199). ECDSA P-256/P-384 signing, RSA signature verification, and Ed25519
+  verification are explicit in-tree paths on every backend (#183); the backend
+  seam carries ECDSA P-256/P-384/P-521 verification, P-521 signing, and ML-DSA
+  (#245).
 - TLS 1.2 or earlier.
 - DTLS.
 - Post-handshake client authentication.
@@ -318,9 +319,10 @@ The default native backend supplies its declared primitives from `std.crypto`
 (#199). No performance measurement against libcrypto or independent security
 review exists for native. Production builds must select `-Dcrypto=openssl` or
 `-Dcrypto=aws-lc`. Its capability table rejects primitive and handshake paths
-that lack an implementation. ECDSA signing runs in-tree (#183); ECDSA
-P-256/P-384 verification and ML-DSA verification call the backend seam (#245).
-Timing-safe comparison, secure zeroing, and randomness are
+that lack an implementation. ECDSA P-256/P-384 signing runs in-tree (#183);
+ECDSA P-256/P-384/P-521 verification, P-521 signing, and ML-DSA verification
+call the backend seam (#245). Timing-safe comparison, secure zeroing, and
+randomness are
 acceptable where they keep the code smaller and do not create backend policy or
 algorithm agility divergence.
 
@@ -343,9 +345,9 @@ EVP/provider paths as no-allocation.
 The Sans-I/O boundary is preserved. The backend supplies provider-sensitive
 primitive operations: AEAD, classical key exchange, pure ML-KEM for ztls-owned
 RFC 10024 hybrid KEX and draft-ietf-tls-mlkem standalone KEX, RSA-PSS signing,
-ECDSA P-256/P-384 verification, and ML-DSA verification and signing (#245).
-ECDSA signing, RSA signature verification, and Ed25519 verification are in-tree
-(#183). Hashing/HMAC/HKDF may stay
+ECDSA P-256/P-384/P-521 verification, P-521 signing, and ML-DSA verification
+and signing (#245). ECDSA P-256/P-384 signing, RSA signature verification, and
+Ed25519 verification are in-tree (#183). Hashing/HMAC/HKDF may stay
 on Zig stdlib unless measurement or provider-policy requirements justify a
 facade. The backend does not own sockets, BIOs, trust-store loading,
 certificate policy I/O, application buffers, or handshake state-machine

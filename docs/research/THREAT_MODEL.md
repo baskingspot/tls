@@ -33,9 +33,9 @@ in `NEGATIVE_SPACE.md`.
   Clients surface an `early_data` `max_early_data_size`; the v1 server does not
   advertise early data. Ticket identity, persistence, rotation, expiry, replay
   handling, and client-auth continuity are caller policy.
-- P-521, FFDHE, and named groups beyond the documented classical and RFC 10024
-  sets are outside the supported surface. Extension behavior beyond that
-  surface is tracked by the feature issue that introduces it.
+- P-521 key exchange, FFDHE, and named groups beyond the documented classical
+  and RFC 10024 sets are outside the supported surface. Extension behavior
+  beyond that surface is tracked by the feature issue that introduces it.
 
 ## In-scope adversary capabilities
 
@@ -257,9 +257,9 @@ reject 0-RTT.
 
 ### Unsupported TLS features
 
-P-521 and FFDHE key exchange, exporters, and broader extension negotiation
-beyond the implemented surface are not defended as features. Exporters and
-unscheduled extensions are not on the timeline.
+P-521 key exchange, FFDHE key exchange, exporters, and broader extension
+negotiation beyond the implemented surface are not defended as features.
+Exporters and unscheduled extensions are not on the timeline.
 
 ## Open threat-relevant gaps
 
@@ -293,9 +293,10 @@ libcrypto-family backend
 
 in-tree verification
   owns RSA PKCS#1 v1.5 and RSA-PSS, Ed25519, and the ECDSA hash pairings
-  other than P-256/SHA-256 and P-384/SHA-384 (#183). The two TLS ECDSA
-  schemes verify through the backend sign seam (p256_nistz/fastp on native,
-  EVP_DigestVerify on libcrypto); ML-DSA verifies in the provider (#245)
+  other than P-256/SHA-256, P-384/SHA-384, and (where fastp compiles)
+  P-521/SHA-512 (#183). The TLS ECDSA schemes verify through the backend
+  sign seam (p256_nistz/fastp on native, EVP_DigestVerify on libcrypto);
+  ML-DSA verifies in the provider (#245)
 ```
 
 The boundary is narrow: the engine defends the TLS state machine and the record

@@ -30,6 +30,7 @@ pub const SignatureScheme = enum(u16) {
     pub const supported_handshake: []const SignatureScheme = &.{
         .ecdsa_secp256r1_sha256,
         .ecdsa_secp384r1_sha384,
+        .ecdsa_secp521r1_sha512,
         .rsa_pss_rsae_sha256,
         .rsa_pss_rsae_sha384,
         .ed25519,
@@ -41,6 +42,7 @@ pub const SignatureScheme = enum(u16) {
         .rsa_pkcs1_sha512,
         .ecdsa_secp256r1_sha256,
         .ecdsa_secp384r1_sha384,
+        .ecdsa_secp521r1_sha512,
         .rsa_pss_rsae_sha256,
         .rsa_pss_rsae_sha384,
         .rsa_pss_rsae_sha512,

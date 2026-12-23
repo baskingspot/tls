@@ -1046,6 +1046,63 @@ test "handleRecord: ML-DSA-65 server credential completes the handshake" {
     try testing.expect(server.isConnected());
 }
 
+// RFC 8446 §4.2.3, §4.4.3 — a server holding a P-521/SHA-512 credential signs
+// CertificateVerify through the backend seam, and the client verifies the
+// P-521 chain and signature, where the compiled fastp engine backs P-521
+// (#237).
+test "handleRecord: P-521/SHA-512 server credential completes the handshake" {
+    if (comptime !capabilities.supportsCertificateVerifyScheme(.ecdsa_secp521r1_sha512))
+        return error.SkipZigTest;
+    var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
+        .keypairs = try .init(.generate()),
+        .host_name = "p521.test",
+        .now_sec = 1_800_000_000,
+        .insecure_no_chain_anchor = true,
+        .random = .zero,
+    });
+    defer client.deinit();
+    var signer: signature.PrivateKey = try .fromPemAuto(fixtures.ec_p521_key_pem);
+    defer signer.deinit();
+    try signer.pairsWith(&fixtures.p521_chain_leaf_der);
+    var server: tls.ServerHandshake = .init(.{
+        .credentials = .{ .single = try .init(
+            .init(&.{
+                &fixtures.p521_chain_leaf_der,
+                &fixtures.p521_chain_intermediate_der,
+                &fixtures.p521_chain_root_der,
+            }),
+            signer.signer(),
+        ) },
+    }, .{
+        .keypairs = try .init(.generate()),
+        .random = .zero,
+    });
+    defer server.deinit();
+
+    var client_out: [4096]u8 = undefined;
+    var server_out: [8192]u8 = undefined;
+    const hello = try client.start(&client_out);
+    client.completeWrite();
+    const sh = try server.acceptClientHello(hello, &server_out);
+    try client.processServerHello(sh[frame.header_len..]);
+    const flight = (try server.sendServerFlight(&server_out)).?;
+    var in: [8192]u8 = undefined;
+    @memcpy(in[0..flight.len], flight);
+    const event = try client.handleRecord(in[0..flight.len], &client_out);
+    const finished = switch (event) {
+        .write => |w| w,
+        else => return error.UnexpectedEvent,
+    };
+    client.completeWrite();
+    try testing.expect(client.isConnected());
+
+    var finished_copy: [4096]u8 = undefined;
+    @memcpy(finished_copy[0..finished.len], finished);
+    try server.processClientFinished(finished_copy[0..finished.len]);
+    try testing.expect(server.isConnected());
+}
+
 // RFC 8446 §4.4.4, §5.2 — a record that verifies the server Finished but cannot
 // emit the client Finished leaves every protocol and record-key input unchanged.
 test "handleRecord: client Finished failure rolls back the whole server flight" {

@@ -81,6 +81,11 @@ for target in "${targets[@]}"; do
     args=()
     if [[ $target == benchmark ]]; then
         args=(--filter=BenchmarkClientHandshakeReplay --benchtime=1x --count=1)
+    else
+        # Valgrind's VEX cannot translate the vendored fastp P-521 engine
+        # (arm64 aborts in genSpill_ARM64), and P-521 signing is fastp-only.
+        # The other lanes run the P-521 tests; Memcheck covers the rest.
+        args=(--skip=P-521)
     fi
     LD_LIBRARY_PATH="$provider/lib:$TLS_GLIBC_LIB_DIR" timeout 300 valgrind \
         --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all \

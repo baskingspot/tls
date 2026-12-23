@@ -5,6 +5,35 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+## 2026-12-23 P-521/SHA-512 ECDSA routing (#237)
+
+Scope: `baskingspot/crypto` pin `b4745c8` to `607c447`, P-521/SHA-512
+CertificateVerify, chain verification, private-key loading, and capability
+gating. Base revision `70340c3`; host Linux aarch64, Zig 0.17.1, OpenSSL 3.5.9,
+AWS-LC 5.15.0, BoringSSL 0.20261105.0.
+
+- `P-521/SHA-512` is advertised for CertificateVerify and certificate chains
+  only where `backend.supportsCurve(.p521)` and
+  `backend.supportsScheme(.ecdsa_p521_sha512)` hold (compiled fastp). P-521
+  signing and verification route through `backend.p521.publicKeyFromRaw` and
+  `backend.sign.verify`, with uncompressed SEC1 keys only.
+- A P-521/SHA-512 root-intermediate-leaf fixture, a CertificateVerify
+  sign/verify test with tamper rejection, and an in-memory P-521 server
+  handshake (the client verifies the chain and CertificateVerify; the server
+  processes the client Finished) run on every lane with fastp compiled. Both
+  the chain and CertificateVerify routing were mutation-checked: forcing the
+  P-521 branch to the P-384 scheme fails the new tests.
+- The ClientHello wire goldens and the OpenSSL replay archive were regenerated
+  for the P-521 scheme added after P-384. `just check`, `just check-native`,
+  `just check-backends`, `just check-approved-builds`, `just lint`,
+  `just integrations-ci`, `just examples-ci`, `just capi-ci`,
+  `just bench-adapter-test`, `just consumer-gate-selftest`,
+  `just conformance/ci`, and `just check-memory` passed locally. Memcheck skips
+  the `P-521` test names because Valgrind's arm64 VEX aborts translating the
+  vendored fastp P-521 NEON engine (a `genSpill_ARM64` assertion); the other
+  lanes run them.
+- No OpenSSL interop, TLS-Anvil, or tlsfuzzer row exercises P-521 yet.
+
 ## 2026-12-15 crypto update and readiness audit
 
 Scope: `baskingspot/crypto` pin `af398b05` to `1724bec`, `stdx` v0.7.0 to

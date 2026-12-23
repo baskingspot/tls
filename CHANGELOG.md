@@ -18,6 +18,9 @@ All notable changes to tls are recorded here. The format follows
   (`SSL_CERT_FILE`, `SSL_CERT_DIR`, standard distro PEM bundles and cert
   directories) and macOS (`SSL_CERT_FILE`, `SSL_CERT_DIR`, and
   `/etc/ssl/cert.pem`), preserving the DER pre-check on every block.
+- ECDSA P-521/SHA-512 CertificateVerify signing and verification, certificate
+  chain verification, and private-key loading are enabled where the compiled
+  fastp engine backs P-521 (#237).
 
 ### Changed
 

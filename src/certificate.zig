@@ -570,11 +570,13 @@ fn verifyIssuerNameConstraints(
 /// ECDSA, an RSAPublicKey for RSA, or a raw FIPS 204 key for ML-DSA. ECDSA
 /// P-256/SHA-256 and P-384/SHA-384 route through the backend sign seam:
 /// p256_nistz/fastp on native and EVP_DigestVerify on libcrypto, with
-/// std.crypto for compressed points. Ed25519 and RSASSA-PSS verify on in-tree
-/// primitives; the RSA verifier is the module in `certificate_parser.zig`, so
-/// #183 is where it starts to run. `crypto.mldsa.verify` runs in the linked
-/// provider on libcrypto backends, so a peer does exercise the C backend
-/// through an ML-DSA CertificateVerify (#245). RFC 8446 §4.4.3.
+/// std.crypto for compressed points. P-521/SHA-512 uses the same seam where
+/// the build compiles fastp, with uncompressed SEC1 points only. Ed25519 and
+/// RSASSA-PSS verify on in-tree primitives; the RSA verifier is the module in
+/// `certificate_parser.zig`, so #183 is where it starts to run.
+/// `crypto.mldsa.verify` runs in the linked provider on libcrypto backends, so
+/// a peer does exercise the C backend through an ML-DSA CertificateVerify
+/// (#245). RFC 8446 §4.4.3.
 fn verifySignedContent(
     scheme: SignatureScheme,
     pub_key: []const u8,
@@ -590,6 +592,12 @@ fn verifySignedContent(
         ),
         .ecdsa_secp384r1_sha384 => verifyEcdsa(
             .ecdsa_secp384r1_sha384,
+            pub_key,
+            signed_content,
+            sig,
+        ),
+        .ecdsa_secp521r1_sha512 => verifyEcdsa(
+            .ecdsa_secp521r1_sha512,
             pub_key,
             signed_content,
             sig,
@@ -672,7 +680,22 @@ fn verifyEcdsa(
         }
         return ecdsa.Ecdsa(std.crypto.ecc.P384, Sha384).verify(pub_key, signed_content, sig);
     }
-    @compileError("verifyEcdsa only supports the two TLS ECDSA schemes");
+    if (comptime scheme == .ecdsa_secp521r1_sha512) {
+        if (comptime backend.supportsCurve(.p521) and
+            backend.supportsScheme(.ecdsa_p521_sha512))
+        {
+            if (pub_key.len != backend.p521.public_key_len) return error.InvalidEncoding;
+            const raw: *const [backend.p521.public_key_len]u8 = @ptrCast(pub_key.ptr);
+            var key = backend.p521.publicKeyFromRaw(raw) catch |err| switch (err) {
+                error.IdentityElement => return error.InvalidEncoding,
+                error.LibcryptoFailed => return error.LibcryptoFailed,
+            };
+            defer backend.p521.freeKey(&key);
+            return verifyEcdsaBackend(key, .ecdsa_p521_sha512, signed_content, sig);
+        }
+        return error.UnsupportedSignatureScheme;
+    }
+    @compileError("verifyEcdsa only supports the three TLS ECDSA schemes");
 }
 
 fn verifyEcdsaBackend(
@@ -1521,6 +1544,28 @@ test "parse: validates P-384/SHA-384 leaf-intermediate-root chain" {
         testPolicy(.{ .bundle = &bundle, .now_sec = now_sec, .host_name = "p384.test" }),
     );
     try testing.expectEqual(@as(usize, 97), pub_key.len);
+}
+
+// RFC 5280 §6.1, RFC 8446 §4.4.2.2 — every link of a P-521/SHA-512 chain
+// verifies through the backend sign seam where the compiled fastp engine
+// backs P-521 (#237).
+test "parse: validates P-521/SHA-512 leaf-intermediate-root chain" {
+    if (comptime !capabilities.supportsCertificateSignatureScheme(.ecdsa_secp521r1_sha512))
+        return error.SkipZigTest;
+    const now_sec = 1_800_000_000;
+    var bundle: Certificate.Bundle = empty_bundle;
+    defer bundle.deinit(testing.allocator);
+    try addCertFromFixtureDer(&bundle, &fixtures.p521_chain_root_der, now_sec);
+
+    var buf: [4096]u8 = undefined;
+    const pub_key = try parse(
+        buildCertChainMsg(&buf, &.{
+            &fixtures.p521_chain_leaf_der,
+            &fixtures.p521_chain_intermediate_der,
+        }),
+        testPolicy(.{ .bundle = &bundle, .now_sec = now_sec, .host_name = "p521.test" }),
+    );
+    try testing.expectEqual(@as(usize, 133), pub_key.len);
 }
 
 // RFC 5280 §6.1, RFC 8017 §8.2 — the captured chains verify through the RSA
@@ -3473,6 +3518,34 @@ test "verifySignedContent: Wycheproof ECDSA P-384 tcId 6 invalid DER encoding" {
     try testing.expectError(
         error.InvalidEncoding,
         verifySignedContent(.ecdsa_secp384r1_sha384, &pub_sec1, &msg, &sig),
+    );
+}
+
+// RFC 8446 §4.2.3, §4.4.3 — P-521/SHA-512 CertificateVerify signs and
+// verifies through the backend sign seam where the compiled fastp engine
+// backs P-521 (#237).
+test "verifySignedContent: P-521/SHA-512 signs and verifies through the backend" {
+    if (comptime !capabilities.supportsCertificateVerifyScheme(.ecdsa_secp521r1_sha512))
+        return error.SkipZigTest;
+    var key: sig_mod.PrivateKey = try .fromPemAuto(fixtures.ec_p521_key_pem);
+    defer key.deinit();
+    try testing.expectEqual(SignatureScheme.ecdsa_secp521r1_sha512, key.scheme);
+
+    const leaf = try Certificate.parse(.{
+        .buffer = &fixtures.p521_chain_leaf_der,
+        .index = 0,
+    });
+    const content = "P-521 CertificateVerify content";
+    var sig_buf: [141]u8 = undefined;
+    const sig = try key.sign(content, &sig_buf);
+    try verifySignedContent(.ecdsa_secp521r1_sha512, leaf.pubKey(), content, sig);
+
+    var tampered: [141]u8 = undefined;
+    @memcpy(tampered[0..sig.len], sig);
+    tampered[sig.len - 1] ^= 1;
+    try testing.expectError(
+        error.SignatureVerificationFailed,
+        verifySignedContent(.ecdsa_secp521r1_sha512, leaf.pubKey(), content, tampered[0..sig.len]),
     );
 }
 

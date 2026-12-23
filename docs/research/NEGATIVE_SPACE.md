@@ -172,8 +172,8 @@ These are deliberately not closed by writing the inventory:
   fixture set; if it becomes a supported lane, give it its own issue.
 - BoGo remains deferred per `BOGO_DEFERRED.md`; TLS-Anvil server/client evidence
   lives in the dedicated workflows.
-- P-521, FFDHE, exporters, and unscheduled extensions remain outside the
-  current supported surface. RFC 10024 malformed-share and unsupported-policy
+- P-521 key exchange, FFDHE, exporters, and unscheduled extensions remain
+  outside the current supported surface. RFC 10024 malformed-share and unsupported-policy
   rejection is covered in the core handshake/parser suites; evidence status
   lives in `PRODUCTION_READINESS.md`.
 - The following negative-side families are covered for the supported surface:

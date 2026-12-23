@@ -2447,10 +2447,14 @@ test "encode: hybrid group and key_share lead both lists" {
 
     // 1459 for a libcrypto row: header, three key shares (hybrid, X25519,
     // P-256), twelve chain schemes, and eight CertificateVerify schemes.
-    // Native's CertificateVerify row adds rsa_pss_rsae_sha512 (+2). Any
-    // layout change moves these.
-    const expected_len: usize = if (comptime capabilities
-        .supportsCertificateVerifyScheme(.rsa_pss_rsae_sha512)) 1461 else 1459;
+    // Native's CertificateVerify row adds rsa_pss_rsae_sha512 (+2); a build
+    // with P-521/SHA-512 adds it to both scheme lists (+4). Any layout change
+    // moves these.
+    var expected_len: usize = 1459;
+    if (comptime capabilities.supportsCertificateVerifyScheme(.rsa_pss_rsae_sha512))
+        expected_len += 2;
+    if (comptime capabilities.supportsCertificateSignatureScheme(.ecdsa_secp521r1_sha512))
+        expected_len += 4;
     try testing.expectEqual(expected_len, encoded.len);
 }
 

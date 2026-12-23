@@ -18,8 +18,9 @@ const Io = std.Io;
 const mem = std.mem;
 const testing = std.testing;
 
-/// Provider seam for ML-DSA, and for ECDSA P-256/SHA-256 and P-384/SHA-384
-/// verification, which route through the active backend's sign seam.
+/// Provider seam for ML-DSA, and for ECDSA P-256/SHA-256, P-384/SHA-384, and
+/// P-521/SHA-512 verification, which route through the active backend's sign
+/// seam.
 const backend = @import("crypto");
 const stdx = @import("stdx");
 
@@ -3540,6 +3541,32 @@ fn verify_ecdsa(
 
     switch (sig_named_curve) {
         .secp521r1 => {
+            // P-521/SHA-512 has no std.crypto fallback. Uncompressed SEC1
+            // points route through the backend handle path where the build
+            // compiles fastp; compressed points and unsupported builds keep
+            // the unsupported-curve verdict.
+            if (comptime Hash == crypto.hash.sha2.Sha512) {
+                if (comptime backend.supportsCurve(.p521) and
+                    backend.supportsScheme(.ecdsa_p521_sha512))
+                {
+                    if (sec1_pub_key.len == backend.p521.public_key_len) {
+                        const raw: *const [backend.p521.public_key_len]u8 = @ptrCast(sec1_pub_key.ptr);
+                        var key = backend.p521.publicKeyFromRaw(raw) catch |err| switch (err) {
+                            error.IdentityElement => return error.CertificateSignatureInvalid,
+                            error.LibcryptoFailed => return error.LibcryptoFailed,
+                        };
+                        defer backend.p521.freeKey(&key);
+                        backend.sign.verify(key, .ecdsa_p521_sha512, message, encoded_sig) catch |err| switch (err) {
+                            error.InvalidEncoding,
+                            error.SignatureVerificationFailed,
+                            => return error.CertificateSignatureInvalid,
+                            error.LibcryptoFailed => return error.LibcryptoFailed,
+                            else => unreachable,
+                        };
+                        return;
+                    }
+                }
+            }
             return error.CertificateSignatureNamedCurveUnsupported;
         },
         // The two TLS ECDSA schemes route through the backend sign seam:

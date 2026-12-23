@@ -85,6 +85,11 @@ pub const chain_root_der = decodeSection("chain_root_der");
 pub const p384_chain_leaf_der = decodeSection("p384_chain_leaf_der");
 pub const p384_chain_intermediate_der = decodeSection("p384_chain_intermediate_der");
 pub const p384_chain_root_der = decodeSection("p384_chain_root_der");
+/// P-521/SHA-512 chain: root CA, intermediate CA, and leaf p521.test. The
+/// leaf key is `ec_p521_key_pem`. Provenance: tests/fixtures/p521-chain/README.md.
+pub const p521_chain_leaf_der = decodeSection("p521_chain_leaf_der");
+pub const p521_chain_intermediate_der = decodeSection("p521_chain_intermediate_der");
+pub const p521_chain_root_der = decodeSection("p521_chain_root_der");
 pub const crosssigned_root_der = decodeSection("crosssigned_root_der");
 pub const nc_root_der = decodeSection("nc_root_der");
 pub const eku_root_der = decodeSection("eku_root_der");
@@ -284,8 +289,8 @@ pub const rsa_pss_key_encrypted_legacy_pem: []const u8 =
 pub const ec_p256_key_pem: []const u8 = rawSection("ec_p256_key_pem");
 /// P-384 PKCS#8 key — infers ecdsa_secp384r1_sha384 (#112).
 pub const ec_p384_key_pem: []const u8 = rawSection("ec_p384_key_pem");
-/// P-521 PKCS#8 key — libcrypto loads it, but native rejects the curve and no
-/// profile advertises ecdsa_secp521r1_sha512 without in-tree P-521 arithmetic.
+/// P-521 PKCS#8 key — pairs with `p521_chain_leaf_der`; loads and signs where
+/// the compiled fastp engine backs P-521 (#237).
 pub const ec_p521_key_pem: []const u8 = rawSection("ec_p521_key_pem");
 /// Ed25519 PKCS#8 key and its RFC 8410 seed — pairs with `ed25519_cert_der`.
 /// OpenSSL 3.6.5 generated the self-signed serverAuth credential on 2026-12-02;

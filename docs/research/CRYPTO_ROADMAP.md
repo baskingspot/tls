@@ -52,10 +52,11 @@ The non-AEAD seams are mixed. HKDF and HMAC are ztls code, and their SHA-2
 runs on the backend (see §4). X25519, ML-KEM, AEAD, and RSA-PSS signing are
 real backend boundaries and need a `src/crypto/` facade so provider decisions
 do not leak through the handshake state machines. ECDSA signing runs in-tree
-with RFC 6979 nonces (#183). ECDSA P-256/SHA-256 and P-384/SHA-384 verification
-routes through the backend sign facade (`p256_nistz`/`fastp` on native,
-`EVP_DigestVerify` on libcrypto); RSA signature verification, Ed25519, and the
-other ECDSA hash pairings stay in tree.
+with RFC 6979 nonces (#183), and P-521 signing uses the compiled fastp engine.
+ECDSA P-256/SHA-256, P-384/SHA-384, and (where fastp compiles) P-521/SHA-512
+verification routes through the backend sign facade (`p256_nistz`/`fastp` on
+native, `EVP_DigestVerify` on libcrypto); RSA signature verification, Ed25519,
+and the other ECDSA hash pairings stay in tree.
 
 The backend facade should target the libcrypto family first, not a native rewrite
 first. Required facade areas:
@@ -169,13 +170,15 @@ advertisement and server selection.
 
 ### 6. Signatures and certificates
 
-TLS `CertificateVerify` RSA-PSS signing uses libcrypto EVP. ECDSA signing runs
-in-tree over `crypto/ecdsa.zig` with deterministic RFC 6979 nonces on every
-backend. ECDSA P-256/SHA-256 and P-384/SHA-384 verification for
-`CertificateVerify` and certificate chains routes through `backend.sign.verify`
-(`p256_nistz`/`fastp` on native, `EVP_DigestVerify` on libcrypto). Other ECDSA
-hash pairings, RSA-PSS and PKCS#1 v1.5 (through the module in
-`certificate_parser.zig`), and Ed25519 verify in tree (#183).
+TLS `CertificateVerify` RSA-PSS signing uses libcrypto EVP. ECDSA P-256/P-384
+signing runs in-tree over `crypto/ecdsa.zig` with deterministic RFC 6979
+nonces on every backend; P-521/SHA-512 uses `crypto/p521.zig` and the compiled
+fastp engine. ECDSA P-256/SHA-256, P-384/SHA-384, and (where fastp compiles)
+P-521/SHA-512 verification for `CertificateVerify` and certificate chains
+routes through `backend.sign.verify` (`p256_nistz`/`fastp` on native,
+`EVP_DigestVerify` on libcrypto). Other ECDSA hash pairings, RSA-PSS and PKCS#1
+v1.5 (through the module in `certificate_parser.zig`), and Ed25519 verify in
+tree (#183).
 
 - expand EVP private-key loading beyond unencrypted DER/PEM when needed;
 - decide whether the ztls-owned X.509 parser/chain validation remains an

@@ -84,8 +84,9 @@ const approved_groups: []const NamedGroup = &.{
     .mlkem1024,
 };
 
-/// Certificate-chain signature schemes every backend verifies in tree
-/// (RFC 8446 §4.4.2.2).
+/// Certificate-chain signature schemes with an in-tree verifier (RFC 8446
+/// §4.4.2.2). Backend-conditional schemes are appended by
+/// `withBackendSchemes`.
 const classical_chain_signature_schemes: []const SignatureScheme = &.{
     .rsa_pkcs1_sha256,
     .rsa_pkcs1_sha384,
@@ -97,6 +98,14 @@ const classical_chain_signature_schemes: []const SignatureScheme = &.{
     .rsa_pss_rsae_sha512,
     .ed25519,
 };
+
+/// ECDSA P-521/SHA-512 needs the compiled fastp engine on native: Zig 0.17
+/// std.crypto has no P-521 curve arithmetic, so there is no std fallback.
+/// Libcrypto lanes use the same compiled engine for signing and the linked
+/// library for EVP verification. Both capability predicates are comptime.
+const p521_ecdsa_supported: bool = backend.supportsCurve(.p521) and
+    backend.supportsScheme(.ecdsa_p521_sha512);
+const p521_scheme_count: usize = if (p521_ecdsa_supported) 1 else 0;
 
 /// ML-DSA chain schemes, one row per parameter set with the seam's name for
 /// it. Presence follows `crypto.mldsa.supports`, which is comptime: a header
@@ -119,27 +128,36 @@ const mldsa_scheme_count = blk: {
     break :blk count;
 };
 
-/// Append the ML-DSA code points this build can verify to a base list. Both
-/// chain signatures and CertificateVerify use the same three sets, so one
-/// builder serves both.
-fn withMldsaSchemes(
+/// Append the backend-conditional code points to a base list: P-521/SHA-512
+/// after P-384/SHA-384 when this build verifies it, then the ML-DSA sets this
+/// build can verify. Chain signatures and CertificateVerify share the same
+/// conditional set.
+fn withBackendSchemes(
     comptime base: []const SignatureScheme,
-) [base.len + mldsa_scheme_count]SignatureScheme {
-    var out: [base.len + mldsa_scheme_count]SignatureScheme = undefined;
-    @memcpy(out[0..base.len], base);
-    var i: usize = base.len;
+) [base.len + p521_scheme_count + mldsa_scheme_count]SignatureScheme {
+    var out: [base.len + p521_scheme_count + mldsa_scheme_count]SignatureScheme = undefined;
+    var i: usize = 0;
+    for (base) |scheme| {
+        out[i] = scheme;
+        i += 1;
+        if (p521_ecdsa_supported and scheme == .ecdsa_secp384r1_sha384) {
+            out[i] = .ecdsa_secp521r1_sha512;
+            i += 1;
+        }
+    }
     inline for (mldsa_chain_signature_schemes) |row| {
         if (backend.mldsa.supports(row.set)) {
             out[i] = row.scheme;
             i += 1;
         }
     }
+    assert(i == out.len);
     return out;
 }
 
 /// Certificate-chain signature schemes (RFC 8446 §4.4.2.2): the classical
-/// in-tree set plus the ML-DSA sets this build can verify.
-const chain_scheme_list = withMldsaSchemes(classical_chain_signature_schemes);
+/// in-tree set plus the backend-conditional schemes this build can verify.
+const chain_scheme_list = withBackendSchemes(classical_chain_signature_schemes);
 const chain_signature_schemes: []const SignatureScheme = &chain_scheme_list;
 
 /// Approved-only CertificateVerify keeps Ed25519 out: signing and verification
@@ -152,7 +170,7 @@ const classical_approved_verify_schemes: []const SignatureScheme = &.{
     .rsa_pss_rsae_sha384,
 };
 
-const approved_verify_list = withMldsaSchemes(classical_approved_verify_schemes);
+const approved_verify_list = withBackendSchemes(classical_approved_verify_schemes);
 const approved_verify_schemes: []const SignatureScheme = &approved_verify_list;
 
 /// CertificateVerify schemes the libcrypto backends negotiate (RFC 8446
@@ -160,13 +178,9 @@ const approved_verify_schemes: []const SignatureScheme = &approved_verify_list;
 /// SHA-512 is absent here and present in the native row; the two lists stay
 /// independent so neither grows by accident.
 ///
-/// ecdsa_secp521r1_sha512 remains excluded on every backend. Zig 0.17
-/// std.crypto has no P-521 curve implementation (`Certificate.NamedCurve.Curve`
-/// marks secp521r1 unimplemented), and the pinned baskingspot/crypto revision
-/// exposes only P-256/P-384 ECDSA arithmetic. The libcrypto key loader rejects
-/// a P-521 key with `InvalidEncoding`; CertificateVerify signing is in tree,
-/// and supporting P-521 would require a new curve implementation or a wider
-/// provider signing seam (#237).
+/// ecdsa_secp521r1_sha512 is appended by `withBackendSchemes` where the
+/// compiled fastp engine backs P-521 signing and the linked library backs EVP
+/// verification (#237).
 const classical_provider_verify_schemes: []const SignatureScheme = &.{
     .ecdsa_secp256r1_sha256,
     .ecdsa_secp384r1_sha384,
@@ -175,7 +189,7 @@ const classical_provider_verify_schemes: []const SignatureScheme = &.{
     .ed25519,
 };
 
-const provider_verify_list = withMldsaSchemes(classical_provider_verify_schemes);
+const provider_verify_list = withBackendSchemes(classical_provider_verify_schemes);
 const provider_verify_schemes: []const SignatureScheme = &provider_verify_list;
 
 /// CertificateVerify schemes native signs and verifies in tree: ECDSA and
@@ -189,7 +203,7 @@ const classical_native_verify_schemes: []const SignatureScheme = &.{
     .ed25519,
 };
 
-const native_verify_list = withMldsaSchemes(classical_native_verify_schemes);
+const native_verify_list = withBackendSchemes(classical_native_verify_schemes);
 const native_verify_schemes: []const SignatureScheme = &native_verify_list;
 
 const native: Profile = .{
@@ -214,10 +228,11 @@ const openssl: Profile = .{
 /// This narrows negotiation to algorithms a NIST-approved FIPS policy covers.
 /// It is not a validation claim: tls is not a FIPS 140-3 validated module, and
 /// the TLS key schedule, all randomness, and (on OpenSSL) the transcript hash
-/// and EC key construction run outside the linked module. ECDSA P-256/SHA-256
-/// and P-384/SHA-384 verification calls EVP_DigestVerify on the libcrypto
-/// backends, and ML-DSA verification and signing call the provider (#245);
-/// RSA and Ed25519 signature verification run in tree (#183).
+/// and EC key construction run outside the linked module. ECDSA P-256/SHA-256,
+/// P-384/SHA-384, and (where fastp compiles) P-521/SHA-512 verification calls
+/// EVP_DigestVerify on the libcrypto backends, and ML-DSA verification and
+/// signing call the provider (#245); RSA and Ed25519 signature verification run
+/// in tree (#183).
 /// `PRODUCTION_READINESS.md` lists what runs where.
 const openssl_approved: Profile = .{
     .cipher_suites = approved_cipher_suites,
@@ -235,13 +250,14 @@ const aws_lc: Profile = .{
     .certificate_signature_schemes = chain_signature_schemes,
 };
 
-/// FIPS 140-3 narrowed capability table. ECDSA P-256/SHA-256 and
-/// P-384/SHA-384 verification calls EVP_DigestVerify on the linked libcrypto,
-/// and ML-DSA verification runs in the provider (#245). RSA and Ed25519
-/// signatures verify in tree (#183). `-Dcrypto-approved-only=true` selects
-/// this table when AWS-LC headers are active. The caller is responsible for
-/// ensuring the linked AWS-LC libcrypto is actually a FIPS-validated build. No
-/// runtime provider probing is performed by tls.
+/// FIPS 140-3 narrowed capability table. ECDSA P-256/SHA-256, P-384/SHA-384,
+/// and (where fastp compiles) P-521/SHA-512 verification calls
+/// EVP_DigestVerify on the linked libcrypto, and ML-DSA verification runs in
+/// the provider (#245). RSA and Ed25519 signatures verify in tree (#183).
+/// `-Dcrypto-approved-only=true` selects this table when AWS-LC headers are
+/// active. The caller is responsible for ensuring the linked AWS-LC libcrypto
+/// is actually a FIPS-validated build. No runtime provider probing is
+/// performed by tls.
 const aws_lc_approved: Profile = .{
     .cipher_suites = approved_cipher_suites,
     .client_groups = approved_groups,
@@ -907,6 +923,19 @@ test "certificate chain schemes follow the ML-DSA seam" {
             supportsCertificateVerifyScheme(scheme),
         );
     }
+}
+
+// RFC 8446 §4.2.3 — P-521/SHA-512 is advertised for CertificateVerify and
+// certificate chains exactly where the active backend verifies it.
+test "P-521/SHA-512 follows the backend capability" {
+    try testing.expectEqual(
+        p521_ecdsa_supported,
+        supportsCertificateSignatureScheme(.ecdsa_secp521r1_sha512),
+    );
+    try testing.expectEqual(
+        p521_ecdsa_supported,
+        supportsCertificateVerifyScheme(.ecdsa_secp521r1_sha512),
+    );
 }
 
 test "approved: x25519 excluded from the approved group capability" {

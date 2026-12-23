@@ -125,6 +125,7 @@ pub const Signer = struct {
 const signable_certificate_verify_schemes = [_]SignatureScheme{
     .ecdsa_secp256r1_sha256,
     .ecdsa_secp384r1_sha384,
+    .ecdsa_secp521r1_sha512,
     .rsa_pss_rsae_sha256,
     .rsa_pss_rsae_sha384,
     .rsa_pss_rsae_sha512,
@@ -417,9 +418,10 @@ pub const PrivateKey = struct {
     /// path derives the scheme from the key's exact type and curve, then
     /// gates it against the active backend's advertised CertificateVerify
     /// schemes. The backend loader accepts RSA 2048-4096, P-256/P-384, and
-    /// Ed25519; any other key fails at load (`InvalidEncoding` on libcrypto,
-    /// the native loader's own error on native), and a loaded key the active
-    /// backend cannot sign fails here with `error.UnsupportedKeyScheme`.
+    /// Ed25519, and P-521 where the compiled fastp engine backs it; any other
+    /// key fails at load (`InvalidEncoding` on libcrypto, the native loader's
+    /// own error on native), and a loaded key the active backend cannot sign
+    /// fails here with `error.UnsupportedKeyScheme`.
     pub fn fromPemAuto(pem: []const u8) LoadError!PrivateKey {
         var buf: [8192]u8 = undefined;
         defer secureZero(u8, &buf);
@@ -1005,19 +1007,29 @@ test "PrivateKey.fromPemAuto: P-384 infers ecdsa_secp384r1_sha384 and signs" {
     try testing.expect(out.len > 0);
 }
 
-// RFC 8446 §4.2.3 — secp521r1 maps to ecdsa_secp521r1_sha512, but the backend
-// key loader accepts only RSA 2048-4096, P-256/P-384, and Ed25519. The key
-// fails at load before scheme inference runs (#112).
-test "PrivateKey.fromPemAuto: P-521 is rejected at load by the backend key policy" {
+// RFC 8446 §4.2.3 — secp521r1 maps to ecdsa_secp521r1_sha512. Where the
+// compiled fastp engine backs P-521, the loader infers the scheme and signs;
+// elsewhere the key fails at load on native or at the scheme capability gate
+// on libcrypto (#112, #237).
+test "PrivateKey.fromPemAuto: P-521 follows the backend capability" {
     const ec_p521_key_pem = @import("fixtures").ec_p521_key_pem;
-    if (comptime capabilities.active_backend == .native) {
+    if (comptime capabilities.supportsCertificateVerifyScheme(.ecdsa_secp521r1_sha512)) {
+        var key: PrivateKey = try .fromPemAuto(ec_p521_key_pem);
+        defer key.deinit();
+        try testing.expectEqual(SignatureScheme.ecdsa_secp521r1_sha512, key.scheme);
+
+        const content = certificateVerifyContent();
+        var sig: [141]u8 = undefined;
+        const out = try key.sign(&content, &sig);
+        try testing.expect(out.len > 0);
+    } else if (comptime capabilities.active_backend == .native) {
         try testing.expectError(
             error.UnsupportedCurve,
             PrivateKey.fromPemAuto(ec_p521_key_pem),
         );
     } else {
         try testing.expectError(
-            error.InvalidEncoding,
+            error.UnsupportedKeyScheme,
             PrivateKey.fromPemAuto(ec_p521_key_pem),
         );
     }
