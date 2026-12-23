@@ -19,6 +19,13 @@ All notable changes to tls are recorded here. The format follows
   directories) and macOS (`SSL_CERT_FILE`, `SSL_CERT_DIR`, and
   `/etc/ssl/cert.pem`), preserving the DER pre-check on every block.
 
+### Changed
+
+- CertificateVerify and certificate-chain ECDSA P-256/SHA-256 and P-384/SHA-384
+  verification routes through the active crypto backend (`p256_nistz`/`fastp`
+  on native, `EVP_DigestVerify` on OpenSSL, AWS-LC, and BoringSSL). Other ECDSA
+  hash pairings and Ed25519 remain on `std.crypto`.
+
 ## [0.10.0] - 2026-12-16
 
 ### Added

@@ -164,13 +164,15 @@ primitive buffers caller-owned. Explicit libcrypto backends allocate during
 setup and inside their own routines. The engine's own code, the parsing,
 framing, transcript, and record sequencing, allocates nothing on every backend.
 
-The protocol path is Zig. AEAD, ECDHE, CertificateVerify, and the SHA-2 under
-the key schedule come from `std.crypto` on the default native backend, or from
-libcrypto when an explicit libcrypto backend is selected. ECDSA signing and
-classical certificate signature verification run in-tree on every backend;
-ML-DSA verification and signing use the selected backend's implementation.
-Ed25519 certificate-chain verification uses `std.crypto`. The only library C source is
-at the edge: the partial C ABI and its example.
+The protocol path is Zig. AEAD, ECDHE, and the SHA-2 under the key schedule use
+`std.crypto` and in-tree code on the default native backend, or libcrypto when
+an explicit libcrypto backend is selected. ECDSA P-256/SHA-256 and P-384/SHA-384
+verification for CertificateVerify and certificate chains routes through the
+selected backend (`p256_nistz`/`fastp` on native, `EVP_DigestVerify` on
+libcrypto). ECDSA signing, RSA signature verification, and Ed25519 verification
+run in-tree; ML-DSA verification and signing use the selected backend's
+implementation. The only library C source is at the edge: the partial C ABI and
+its example.
 
 # Supported surface
 

@@ -86,16 +86,18 @@ and `src/bench/`.
 The libcrypto backends allocate during setup and inside their
 own routines, and that is stated rather than hidden.
 
-CertificateVerify and classical certificate-chain signatures verify in-tree:
-ECDSA through `crypto.ecdsa` for CertificateVerify and `std.crypto.sign.ecdsa`
-for certificate chains, RSA-PSS and RSA PKCS#1 v1.5 through the module in
-`certificate_parser.zig`, and Ed25519 through `std.crypto.sign.Ed25519`.
-ML-DSA is the exception (#245): verification and signing call `crypto.mldsa`,
-which runs in the linked provider on OpenSSL, AWS-LC, and BoringSSL and in the
-crypto package's in-tree implementation on native. RSA-PSS signing also goes
-through the backend seam: provider-backed on libcrypto and in-tree `crypto.rsa`
-on native. #183's "verification is in tree" statement holds for every algorithm
-except ML-DSA.
+ECDSA P-256/SHA-256 and P-384/SHA-384 CertificateVerify and certificate-chain
+signatures route through the backend sign seam: `p256_nistz`/`fastp` on native
+and `EVP_DigestVerify` on OpenSSL, AWS-LC, and BoringSSL, loading an
+uncompressed SEC1 key handle per verification. Other ECDSA hash pairings and
+compressed points stay on `std.crypto.sign.ecdsa`, RSA-PSS and RSA PKCS#1 v1.5
+verify through the module in `certificate_parser.zig`, and Ed25519 through
+`std.crypto.sign.Ed25519`. ML-DSA (#245) calls `crypto.mldsa`, which runs in the
+linked provider on OpenSSL, AWS-LC, and BoringSSL and in the crypto package's
+in-tree implementation on native. RSA-PSS signing also goes through the backend
+seam: provider-backed on libcrypto and in-tree `crypto.rsa` on native. #183's
+"verification is in tree" statement holds for RSA and Ed25519 and the other
+ECDSA hash pairings; the two TLS ECDSA schemes verify in the selected backend.
 ECDSA P-256/P-384 signing uses `crypto.ecdsa`, with RFC 6979 nonces on every
 backend (#82, #183). Ed25519 signing and verification use
 `std.crypto.sign.Ed25519` on every backend; libcrypto only loads the key and

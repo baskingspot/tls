@@ -292,13 +292,13 @@ libcrypto-family backend
   posture, and backend allocation/zeroization behavior
 
 in-tree verification
-  owns every signature this engine checks: certificate-chain signatures
-  (ECDSA, RSA PKCS#1 v1.5, Ed25519) and CertificateVerify (ECDSA, RSA-PSS),
-  with no call into the backend (#183)
+  owns RSA PKCS#1 v1.5 and RSA-PSS, Ed25519, and the ECDSA hash pairings
+  other than P-256/SHA-256 and P-384/SHA-384 (#183). The two TLS ECDSA
+  schemes verify through the backend sign seam (p256_nistz/fastp on native,
+  EVP_DigestVerify on libcrypto); ML-DSA verifies in the provider (#245)
 ```
 
 The boundary is narrow: the engine defends the TLS state machine and the record
 protocol over caller-provided buffers. Everything below the primitive API
-belongs to the backend, except signature verification, which the engine does
-itself for both certificate chains and CertificateVerify. Everything around the
-engine belongs to the caller.
+belongs to the backend, with RSA, Ed25519, and the other ECDSA hash pairings
+verified in tree. Everything around the engine belongs to the caller.

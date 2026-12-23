@@ -80,6 +80,11 @@ pub const ed25519_cert_der = decodeSection("ed25519_cert_der");
 pub const chain_leaf_der = decodeSection("chain_leaf_der");
 pub const chain_intermediate_der = decodeSection("chain_intermediate_der");
 pub const chain_root_der = decodeSection("chain_root_der");
+/// P-384/SHA-384 chain: root CA, intermediate CA, and leaf p384.test.
+/// Provenance: tests/fixtures/p384-chain/README.md.
+pub const p384_chain_leaf_der = decodeSection("p384_chain_leaf_der");
+pub const p384_chain_intermediate_der = decodeSection("p384_chain_intermediate_der");
+pub const p384_chain_root_der = decodeSection("p384_chain_root_der");
 pub const crosssigned_root_der = decodeSection("crosssigned_root_der");
 pub const nc_root_der = decodeSection("nc_root_der");
 pub const eku_root_der = decodeSection("eku_root_der");

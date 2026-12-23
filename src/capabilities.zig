@@ -213,11 +213,12 @@ const openssl: Profile = .{
 ///
 /// This narrows negotiation to algorithms a NIST-approved FIPS policy covers.
 /// It is not a validation claim: tls is not a FIPS 140-3 validated module, and
-/// classical signature verification, the TLS key schedule, all randomness, and
-/// (on OpenSSL) the transcript hash and EC key construction run outside the
-/// linked module. ML-DSA chain verification is the exception: it runs inside
-/// the provider on the libcrypto backends (#245). `PRODUCTION_READINESS.md`
-/// lists what runs where.
+/// the TLS key schedule, all randomness, and (on OpenSSL) the transcript hash
+/// and EC key construction run outside the linked module. ECDSA P-256/SHA-256
+/// and P-384/SHA-384 verification calls EVP_DigestVerify on the libcrypto
+/// backends, and ML-DSA verification and signing call the provider (#245);
+/// RSA and Ed25519 signature verification run in tree (#183).
+/// `PRODUCTION_READINESS.md` lists what runs where.
 const openssl_approved: Profile = .{
     .cipher_suites = approved_cipher_suites,
     .client_groups = approved_groups,
@@ -234,13 +235,13 @@ const aws_lc: Profile = .{
     .certificate_signature_schemes = chain_signature_schemes,
 };
 
-/// FIPS 140-3 narrowed capability table. Classical signature verification is
-/// outside the validated module: certificate-chain and CertificateVerify
-/// signatures verify in-tree (#183). ML-DSA chain verification runs inside the
-/// provider (#245). `-Dcrypto-approved-only=true` selects this table when
-/// AWS-LC headers are active. The caller is responsible for ensuring the linked
-/// AWS-LC libcrypto is actually a FIPS-validated build. No runtime provider
-/// probing is performed by tls.
+/// FIPS 140-3 narrowed capability table. ECDSA P-256/SHA-256 and
+/// P-384/SHA-384 verification calls EVP_DigestVerify on the linked libcrypto,
+/// and ML-DSA verification runs in the provider (#245). RSA and Ed25519
+/// signatures verify in tree (#183). `-Dcrypto-approved-only=true` selects
+/// this table when AWS-LC headers are active. The caller is responsible for
+/// ensuring the linked AWS-LC libcrypto is actually a FIPS-validated build. No
+/// runtime provider probing is performed by tls.
 const aws_lc_approved: Profile = .{
     .cipher_suites = approved_cipher_suites,
     .client_groups = approved_groups,

@@ -18,8 +18,8 @@ const Io = std.Io;
 const mem = std.mem;
 const testing = std.testing;
 
-/// Provider seam for ML-DSA, whose verification runs inside the linked
-/// libcrypto on those backends and in tree on native.
+/// Provider seam for ML-DSA, and for ECDSA P-256/SHA-256 and P-384/SHA-384
+/// verification, which route through the active backend's sign seam.
 const backend = @import("crypto");
 const stdx = @import("stdx");
 
@@ -3532,7 +3532,7 @@ fn verify_ecdsa(
     encoded_sig: []const u8,
     pub_key_algo: Parsed.PubKeyAlgo,
     sec1_pub_key: []const u8,
-) !void {
+) Parsed.VerifyError!void {
     const sig_named_curve = switch (pub_key_algo) {
         .X9_62_id_ecPublicKey => |named_curve| named_curve,
         else => return error.CertificateSignatureAlgorithmMismatch,
@@ -3542,25 +3542,76 @@ fn verify_ecdsa(
         .secp521r1 => {
             return error.CertificateSignatureNamedCurveUnsupported;
         },
-        inline .X9_62_prime256v1,
-        .secp384r1,
-        => |curve| {
-            const Ecdsa = crypto.sign.ecdsa.Ecdsa(curve.Curve(), Hash);
-            const sig = Ecdsa.Signature.fromDer(encoded_sig) catch |err| switch (err) {
-                error.InvalidEncoding => return error.CertificateSignatureInvalid,
-            };
-            const pub_key = Ecdsa.PublicKey.fromSec1(sec1_pub_key) catch |err| switch (err) {
-                error.InvalidEncoding => return error.CertificateSignatureInvalid,
-                error.NonCanonical => return error.CertificateSignatureInvalid,
-                error.NotSquare => return error.CertificateSignatureInvalid,
-            };
-            sig.verify(message, pub_key) catch |err| switch (err) {
-                error.IdentityElement => return error.CertificateSignatureInvalid,
-                error.NonCanonical => return error.CertificateSignatureInvalid,
-                error.SignatureVerificationFailed => return error.CertificateSignatureInvalid,
-            };
+        // The two TLS ECDSA schemes route through the backend sign seam:
+        // p256_nistz/fastp on native and EVP_DigestVerify on libcrypto. The
+        // handle path takes an uncompressed SEC1 point; compressed points,
+        // other hash pairings, and malformed key lengths stay on std.crypto.
+        .X9_62_prime256v1 => {
+            if (comptime Hash == crypto.hash.sha2.Sha256) {
+                if (sec1_pub_key.len == backend.p256.public_key_len) {
+                    const raw: *const [backend.p256.public_key_len]u8 = @ptrCast(sec1_pub_key.ptr);
+                    var key = backend.p256.publicKeyFromRaw(raw) catch |err| switch (err) {
+                        error.IdentityElement => return error.CertificateSignatureInvalid,
+                        error.LibcryptoFailed => return error.LibcryptoFailed,
+                    };
+                    defer backend.p256.freeKey(&key);
+                    backend.sign.verify(key, .ecdsa_p256_sha256, message, encoded_sig) catch |err| switch (err) {
+                        error.InvalidEncoding,
+                        error.SignatureVerificationFailed,
+                        => return error.CertificateSignatureInvalid,
+                        error.LibcryptoFailed => return error.LibcryptoFailed,
+                        else => unreachable,
+                    };
+                    return;
+                }
+            }
+            return verify_ecdsa_std(.X9_62_prime256v1, Hash, message, encoded_sig, sec1_pub_key);
+        },
+        .secp384r1 => {
+            if (comptime Hash == crypto.hash.sha2.Sha384) {
+                if (sec1_pub_key.len == backend.p384.public_key_len) {
+                    const raw: *const [backend.p384.public_key_len]u8 = @ptrCast(sec1_pub_key.ptr);
+                    var key = backend.p384.publicKeyFromRaw(raw) catch |err| switch (err) {
+                        error.IdentityElement => return error.CertificateSignatureInvalid,
+                        error.LibcryptoFailed => return error.LibcryptoFailed,
+                    };
+                    defer backend.p384.freeKey(&key);
+                    backend.sign.verify(key, .ecdsa_p384_sha384, message, encoded_sig) catch |err| switch (err) {
+                        error.InvalidEncoding,
+                        error.SignatureVerificationFailed,
+                        => return error.CertificateSignatureInvalid,
+                        error.LibcryptoFailed => return error.LibcryptoFailed,
+                        else => unreachable,
+                    };
+                    return;
+                }
+            }
+            return verify_ecdsa_std(.secp384r1, Hash, message, encoded_sig, sec1_pub_key);
         },
     }
+}
+
+fn verify_ecdsa_std(
+    comptime curve: NamedCurve,
+    comptime Hash: type,
+    message: []const u8,
+    encoded_sig: []const u8,
+    sec1_pub_key: []const u8,
+) Parsed.VerifyError!void {
+    const Ecdsa = crypto.sign.ecdsa.Ecdsa(curve.Curve(), Hash);
+    const sig = Ecdsa.Signature.fromDer(encoded_sig) catch |err| switch (err) {
+        error.InvalidEncoding => return error.CertificateSignatureInvalid,
+    };
+    const pub_key = Ecdsa.PublicKey.fromSec1(sec1_pub_key) catch |err| switch (err) {
+        error.InvalidEncoding => return error.CertificateSignatureInvalid,
+        error.NonCanonical => return error.CertificateSignatureInvalid,
+        error.NotSquare => return error.CertificateSignatureInvalid,
+    };
+    sig.verify(message, pub_key) catch |err| switch (err) {
+        error.IdentityElement => return error.CertificateSignatureInvalid,
+        error.NonCanonical => return error.CertificateSignatureInvalid,
+        error.SignatureVerificationFailed => return error.CertificateSignatureInvalid,
+    };
 }
 
 fn verifyEd25519(

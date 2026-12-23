@@ -13,6 +13,7 @@ const Io = std.Io;
 const mem = std.mem;
 const testing = std.testing;
 
+const backend = @import("crypto");
 const ecdsa = @import("crypto").ecdsa;
 const mldsa = @import("crypto").mldsa;
 const fixtures = @import("fixtures");
@@ -566,25 +567,33 @@ fn verifyIssuerNameConstraints(
 /// Verify a signature over the CertificateVerify signed content.
 ///
 /// `pub_key` is the leaf certificate's SubjectPublicKey bits: a SEC1 point for
-/// ECDSA, an RSAPublicKey for RSA, or a raw FIPS 204 key for ML-DSA. Classical
-/// schemes verify on in-tree primitives rather than the crypto backend:
-/// std.crypto for ECDSA and Ed25519, and the RSA module in
-/// `certificate_parser.zig` for RSASSA-PSS. That module's PSS verifier had no
-/// caller before this path, so #183 is where it starts to run. ML-DSA is the
-/// one scheme that leaves the process for verification: `crypto.mldsa.verify`
-/// runs in the linked provider on libcrypto backends, so a peer does exercise
-/// the C backend through an ML-DSA CertificateVerify (#245). RFC 8446 §4.4.3.
+/// ECDSA, an RSAPublicKey for RSA, or a raw FIPS 204 key for ML-DSA. ECDSA
+/// P-256/SHA-256 and P-384/SHA-384 route through the backend sign seam:
+/// p256_nistz/fastp on native and EVP_DigestVerify on libcrypto, with
+/// std.crypto for compressed points. Ed25519 and RSASSA-PSS verify on in-tree
+/// primitives; the RSA verifier is the module in `certificate_parser.zig`, so
+/// #183 is where it starts to run. `crypto.mldsa.verify` runs in the linked
+/// provider on libcrypto backends, so a peer does exercise the C backend
+/// through an ML-DSA CertificateVerify (#245). RFC 8446 §4.4.3.
 fn verifySignedContent(
     scheme: SignatureScheme,
     pub_key: []const u8,
     signed_content: []const u8,
     sig: []const u8,
 ) VerifyError!void {
-    const P256 = std.crypto.ecc.P256;
-    const P384 = std.crypto.ecc.P384;
     return switch (scheme) {
-        .ecdsa_secp256r1_sha256 => verifyEcdsa(P256, Sha256, pub_key, signed_content, sig),
-        .ecdsa_secp384r1_sha384 => verifyEcdsa(P384, Sha384, pub_key, signed_content, sig),
+        .ecdsa_secp256r1_sha256 => verifyEcdsa(
+            .ecdsa_secp256r1_sha256,
+            pub_key,
+            signed_content,
+            sig,
+        ),
+        .ecdsa_secp384r1_sha384 => verifyEcdsa(
+            .ecdsa_secp384r1_sha384,
+            pub_key,
+            signed_content,
+            sig,
+        ),
         .rsa_pss_rsae_sha256 => verifyRsaPss(Sha256, pub_key, signed_content, sig),
         .rsa_pss_rsae_sha384 => verifyRsaPss(Sha384, pub_key, signed_content, sig),
         .rsa_pss_rsae_sha512 => verifyRsaPss(Sha512, pub_key, signed_content, sig),
@@ -634,13 +643,50 @@ fn verifyMlDsa(
 /// both gets the key verdict, as the deleted EVP path did and as
 /// `verifyRsaPss` does.
 fn verifyEcdsa(
-    comptime Curve: type,
-    comptime Hash: type,
+    comptime scheme: SignatureScheme,
     pub_key: []const u8,
     signed_content: []const u8,
     sig: []const u8,
 ) VerifyError!void {
-    return ecdsa.Ecdsa(Curve, Hash).verify(pub_key, signed_content, sig);
+    if (comptime scheme == .ecdsa_secp256r1_sha256) {
+        if (pub_key.len == backend.p256.public_key_len) {
+            const raw: *const [backend.p256.public_key_len]u8 = @ptrCast(pub_key.ptr);
+            var key = backend.p256.publicKeyFromRaw(raw) catch |err| switch (err) {
+                error.IdentityElement => return error.InvalidEncoding,
+                error.LibcryptoFailed => return error.LibcryptoFailed,
+            };
+            defer backend.p256.freeKey(&key);
+            return verifyEcdsaBackend(key, .ecdsa_p256_sha256, signed_content, sig);
+        }
+        return ecdsa.Ecdsa(std.crypto.ecc.P256, Sha256).verify(pub_key, signed_content, sig);
+    }
+    if (comptime scheme == .ecdsa_secp384r1_sha384) {
+        if (pub_key.len == backend.p384.public_key_len) {
+            const raw: *const [backend.p384.public_key_len]u8 = @ptrCast(pub_key.ptr);
+            var key = backend.p384.publicKeyFromRaw(raw) catch |err| switch (err) {
+                error.IdentityElement => return error.InvalidEncoding,
+                error.LibcryptoFailed => return error.LibcryptoFailed,
+            };
+            defer backend.p384.freeKey(&key);
+            return verifyEcdsaBackend(key, .ecdsa_p384_sha384, signed_content, sig);
+        }
+        return ecdsa.Ecdsa(std.crypto.ecc.P384, Sha384).verify(pub_key, signed_content, sig);
+    }
+    @compileError("verifyEcdsa only supports the two TLS ECDSA schemes");
+}
+
+fn verifyEcdsaBackend(
+    key: backend.sign.pkey,
+    comptime scheme: backend.SignatureAlgorithm,
+    signed_content: []const u8,
+    sig: []const u8,
+) VerifyError!void {
+    return backend.sign.verify(key, scheme, signed_content, sig) catch |err| switch (err) {
+        error.InvalidEncoding => error.InvalidEncoding,
+        error.SignatureVerificationFailed => error.SignatureVerificationFailed,
+        error.LibcryptoFailed => error.LibcryptoFailed,
+        else => unreachable,
+    };
 }
 
 /// RFC 8032 §5.1.7 — Ed25519 verifies PureEdDSA over the complete RFC 8446
@@ -1455,6 +1501,26 @@ test "parse: validates leaf-intermediate-root chain" {
         testPolicy(.{ .bundle = &bundle, .now_sec = 1_780_300_000, .host_name = "chain.test" }),
     );
     try testing.expect(pub_key.len > 0);
+}
+
+// RFC 5280 §6.1, RFC 8446 §4.4.2.2 — every link of a P-384/SHA-384 chain
+// verifies through the backend sign seam (p256_nistz/fastp on native,
+// EVP_DigestVerify on libcrypto).
+test "parse: validates P-384/SHA-384 leaf-intermediate-root chain" {
+    const now_sec = 1_800_000_000;
+    var bundle: Certificate.Bundle = empty_bundle;
+    defer bundle.deinit(testing.allocator);
+    try addCertFromFixtureDer(&bundle, &fixtures.p384_chain_root_der, now_sec);
+
+    var buf: [4096]u8 = undefined;
+    const pub_key = try parse(
+        buildCertChainMsg(&buf, &.{
+            &fixtures.p384_chain_leaf_der,
+            &fixtures.p384_chain_intermediate_der,
+        }),
+        testPolicy(.{ .bundle = &bundle, .now_sec = now_sec, .host_name = "p384.test" }),
+    );
+    try testing.expectEqual(@as(usize, 97), pub_key.len);
 }
 
 // RFC 5280 §6.1, RFC 8017 §8.2 — the captured chains verify through the RSA
@@ -3109,7 +3175,7 @@ test "verifyCertificateVerify: wrong handshake type" {
 // ---------------------------------------------------------------------------
 //
 // These vectors used to run through EVP_DigestVerify* in the libcrypto
-// backend. #183 moved verification in-tree, so they now pin the shipped
+// backend. #183 moved the verifier into tls, and they now pin the shipped
 // verifier at the level it runs: `verifySignedContent` takes the raw signed
 // content (context string followed by the transcript hash).
 
