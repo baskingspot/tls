@@ -29,6 +29,13 @@ All notable changes to tls are recorded here. The format follows
   on native, `EVP_DigestVerify` on OpenSSL, AWS-LC, and BoringSSL). Other ECDSA
   hash pairings and Ed25519 remain on `std.crypto`.
 
+### Fixed
+
+- ServerHello parsing accepts `pre_shared_key` in any extension position
+  (RFC 8446 §4.2.11). Resumed handshakes against servers that send it before
+  `key_share` and `supported_versions` no longer fail with
+  `error.IllegalParameter`.
+
 ## [0.10.0] - 2026-12-16
 
 ### Added

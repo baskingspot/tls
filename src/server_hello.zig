@@ -600,11 +600,10 @@ pub fn parseWithSessionIdEcho(
                 got_key_share = true;
             },
             // pre_shared_key (RFC 8446 §4.2.11): server selects a PSK identity.
-            // ext_data is a single u16 selected_identity. MUST be the last
-            // extension.
+            // ext_data is a single u16 selected_identity. Unlike ClientHello,
+            // ServerHello extensions may appear in any order (§4.2).
             .pre_shared_key => {
                 if (selected_identity != null) return error.DuplicateExtension;
-                if (r.end + ext_len != extensions_end) return error.IllegalParameter;
                 if (ext_len != 2) return error.InvalidExtensionLength;
                 selected_identity = r.assumeRead(u16);
             },
@@ -777,6 +776,42 @@ test "parse: rejects compressed secp384r1 key_share" {
         &ks,
     );
     try testing.expectError(error.UnsupportedKeyShareGroup, parse(msg));
+}
+
+// RFC 8446 §4.2.11 — pre_shared_key must be the last extension in ClientHello
+// only; in ServerHello it may appear anywhere. OpenSSL sends it first,
+// followed by key_share and supported_versions.
+test "parse: accepts pre_shared_key before key_share and supported_versions" {
+    const random: [32]u8 = @splat(0x61);
+    var key: x25519.PublicKey = .init(@splat(0x42));
+    const key_share_ext_len: u16 = 2 + 2 + key.data.len;
+    const extensions_len: u16 = 6 + (4 + key_share_ext_len) + 6;
+    var msg: [128]u8 = undefined;
+    var w: wire.Writer = .init(&msg);
+
+    w.appendAssumeCapacity(handshake.Type, .server_hello);
+    w.appendAssumeCapacity(u24, @intCast(2 + 32 + 1 + 2 + 1 + 2 + extensions_len));
+    w.appendAssumeCapacity(ProtocolVersion, .tls_1_2);
+    w.appendSliceAssumeCapacity(&random);
+    w.appendAssumeCapacity(u8, 0); // legacy_session_id_echo
+    w.appendAssumeCapacity(CipherSuite, .aes_128_gcm_sha256);
+    w.appendAssumeCapacity(CompressionMethod, .no_compression);
+    w.appendAssumeCapacity(u16, extensions_len);
+    w.appendAssumeCapacity(ExtensionType, .pre_shared_key);
+    w.appendAssumeCapacity(u16, 2);
+    w.appendAssumeCapacity(u16, 7);
+    w.appendAssumeCapacity(ExtensionType, .key_share);
+    w.appendAssumeCapacity(u16, key_share_ext_len);
+    w.appendAssumeCapacity(NamedGroup, .x25519);
+    w.appendAssumeCapacity(u16, @intCast(key.data.len));
+    w.appendSliceAssumeCapacity(&key.data);
+    w.appendAssumeCapacity(ExtensionType, .supported_versions);
+    w.appendAssumeCapacity(u16, 2);
+    w.appendAssumeCapacity(ProtocolVersion, .tls_1_3);
+
+    const parsed = try parse(w.buffered());
+    try testing.expectEqual(@as(?u16, 7), parsed.selected_identity);
+    try testing.expectEqualSlices(u8, &key.data, parsed.key_share.x25519);
 }
 
 test "encode: echoes session id" {
