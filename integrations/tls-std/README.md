@@ -710,7 +710,7 @@ client side: the worker scratch holds `ClientHandshake`, reassembly, and the
 leaf public key storage, and the finished connection stores only
 `EstablishedClientSession`. On aarch64 with
 default buffers, a finished `tls.Server` is 66,768 bytes (OpenSSL) / 67,776
-(native) and a finished `tls.Client` is 66,800 / 67,808 — the engine and its
+(native) and a finished `tls.Client` is 66,824 / 67,840 — the engine and its
 reassembly are one per worker, not one per connection, and the TX staging
 buffer is shared with the record buffer.
 

@@ -297,7 +297,7 @@ kTLS paths stay on the handshake engine.
 A connected client has the same split through
 `ClientHandshake.extractEstablished()` (#271): the compact
 `EstablishedClientSession` (248 bytes on OpenSSL against the handshake engine's
-1,768 after #274; 1,240 / 3,456 on native at crypto v0.1.0) carries the
+1,768 after #274; 1,248 / 3,456 on native aarch64 at crypto v0.1.0) carries the
 directional traffic layers, both
 application traffic secrets plus the RFC 8446 §7.5 resumption master secret,
 negotiated group, post-handshake KeyUpdate and NewSessionTicket flood counters,

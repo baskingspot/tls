@@ -246,10 +246,10 @@ target. The report excludes shared credentials, trust anchors, optional
 client-certificate storage, and backend allocations. The engine owns no
 allocations. Libcrypto can allocate internally, and native fastp can allocate
 through its work-pool fallback. On aarch64-linux native at the current HEAD,
-the report measures `Server` 1,312 bytes, `Client` 1,360,
-`EstablishedSession` 1,168, `EstablishedClientSession` 1,216, `ClientHandshake`
+the report measures `Server` 1,312 bytes, `Client` 1,408,
+`EstablishedSession` 1,168, `EstablishedClientSession` 1,248, `ClientHandshake`
 3,456, `Server.HandshakeScratch` 40,832, `Client.HandshakeScratch` 71,904, and
-`SocketClient` 34,928.
+`SocketClient` 34,976.
 
 ## Readiness loop
 
