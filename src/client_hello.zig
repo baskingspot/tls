@@ -3987,7 +3987,9 @@ test "encodeRetry: frames extra_extensions and rejects reserved or duplicate one
         .random = .zero,
         .x25519_public_key = x_key,
         .p256_public_key = p_key,
-        .selected_group = .x25519,
+        // An approved-only build advertises no X25519, so use its leading
+        // P-256 group; the extension assertions are independent of the group.
+        .selected_group = first_flight_group,
         .extra_extensions = &extras,
     });
     try testing.expectEqualSlices(
@@ -4004,7 +4006,7 @@ test "encodeRetry: frames extra_extensions and rejects reserved or duplicate one
         .random = .zero,
         .x25519_public_key = x_key,
         .p256_public_key = p_key,
-        .selected_group = .x25519,
+        .selected_group = first_flight_group,
         .extra_extensions = &reserved,
     }));
     const duplicate = [_]extension_type.ExtraExtension{
@@ -4015,7 +4017,7 @@ test "encodeRetry: frames extra_extensions and rejects reserved or duplicate one
         .random = .zero,
         .x25519_public_key = x_key,
         .p256_public_key = p_key,
-        .selected_group = .x25519,
+        .selected_group = first_flight_group,
         .extra_extensions = &duplicate,
     }));
 }
