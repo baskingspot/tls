@@ -46,8 +46,9 @@ ENDPOINT_MODE_MISMATCH_REASON = "TestEndpointMode doesn't match"
 
 # #52: six TLS-Anvil client/both TLS 1.3 rows whose only failed cases are
 # DSA-root certificate parameter combinations. tls correctly rejects DSA
-# under RFC 8446 §4.2.3 / Appendix D, so these failures are expected and must
-# not be hidden as expected_skipped or accepted by making tls accept DSA.
+# under RFC 8446 §4.2.3 / Appendix D, so these failures are expected for any
+# leaf key type, including the P-521 chain the client suite now derives. They
+# must not be hidden as expected_skipped or accepted by making tls accept DSA.
 # Gate by exact test-id suffix so non-DSA coverage in the same rows stays
 # visible and unrelated failures are not absorbed.
 DSA_ROOT_EXPECTED_FAIL_IDS = frozenset(
@@ -127,28 +128,21 @@ def _cert_leaf(combo: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def is_dsa_root_combination(combo: dict[str, Any]) -> bool:
-    """True when a TLS-Anvil failure-inducing combination is a DSA-root
-    RSA-leaf certificate parameter combination (ROOT=DSA, LEAF keyType=RSA,
-    keySize in {1024, 2048, 4096}).
+    """True when a TLS-Anvil failure-inducing combination has a DSA-root
+    certificate chain (ROOT=DSA) and a leaf certificate object.
 
-    TLS-Anvil encodes these as
+    TLS-Anvil encodes RSA leaves as
     `{"CERTIFICATE": {"ROOT": "DSA",
-                      "LEAF": {"keyType": "RSA", "keySize": 2048}}}`.
-    The classifier only matches the documented #52 shape; any other root
-    type, leaf key type, or key size returns False so unrelated failures
-    stay unexpected.
+                      "LEAF": {"keyType": "RSA", "keySize": 2048}}}` and
+    ECDSA leaves with `keyType` `ECDH_ECDSA` and a curve group. RFC 8446
+    §4.2.3 / Appendix D excludes DSA for every leaf type, so a DSA root is
+    expected to fail regardless of the leaf key. A combination with no
+    certificate object returns False so unrelated failures stay unexpected.
     """
     if _cert_root(combo) != "DSA":
         return False
     leaf = _cert_leaf(combo)
-    if not isinstance(leaf, dict):
-        return False
-    if leaf.get("keyType") != "RSA":
-        return False
-    key_size = leaf.get("keySize")
-    if not isinstance(key_size, int):
-        return False
-    return key_size in DSA_ROOT_RSA_LEAF_SIZES
+    return isinstance(leaf, dict)
 
 
 def qualifies_dsa_root_expected_fail(
@@ -159,7 +153,7 @@ def qualifies_dsa_root_expected_fail(
 
     Requires the test id suffix to be one of the six #52 rows, the test to
     carry at least one failure-inducing combination, and *every* carried
-    combination to be a DSA-root RSA-leaf triple. Non-failed cases are not
+    combination to be a DSA-root certificate chain. Non-failed cases are not
     represented in failure_combinations by TLS-Anvil, so the absence of a
     non-DSA combination is the evidence that non-DSA cases did not fail.
     """

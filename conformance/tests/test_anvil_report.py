@@ -920,15 +920,18 @@ def test_parser_rejects_missing_skip_list(tmp_path):
 # ─── #52 expected-failure classification ─────────────────────────────────
 # RFC 8446 §4.2.3 / Appendix D: DSA MUST NOT be used in TLS 1.3. tls
 # correctly rejects DSA-root certificate chains, so the six TLS-Anvil rows
-# in #52 fail only on DSA-root RSA-leaf parameter combinations. These are
-# classified as expected_failed (visible, not expected_skipped, not hidden)
-# so non-DSA coverage in the same rows stays visible and unrelated failures
-# stay unexpected.
+# in #52 fail only on DSA-root parameter combinations, across RSA and ECDSA
+# leaves. These are classified as expected_failed (visible, not
+# expected_skipped, not hidden) so non-DSA coverage in the same rows stays
+# visible and unrelated failures stay unexpected.
 
 
 DSA_ROOT_COMBO_2048 = {"CERTIFICATE": {"ROOT": "DSA", "LEAF": {"keyType": "RSA", "keySize": 2048}}}
 DSA_ROOT_COMBO_1024 = {"CERTIFICATE": {"ROOT": "DSA", "LEAF": {"keyType": "RSA", "keySize": 1024}}}
 DSA_ROOT_COMBO_4096 = {"CERTIFICATE": {"ROOT": "DSA", "LEAF": {"keyType": "RSA", "keySize": 4096}}}
+DSA_ROOT_COMBO_P521 = {
+    "CERTIFICATE": {"ROOT": "DSA", "LEAF": {"keyType": "ECDH_ECDSA", "group": "SECP521R1"}}
+}
 
 
 def _dsa_root_fixture(test_id: str, combos: list) -> dict:
@@ -987,7 +990,7 @@ def test_dsa_root_failure_classified_as_expected_failed(tmp_path):
 
 def test_dsa_root_failure_all_six_gated_ids(tmp_path):
     """Every one of the six #52 test id suffixes is accepted when the
-    failure combinations are all DSA-root RSA-leaf triples."""
+    failure combinations are all DSA-root certificate chains."""
     ids = [
         "de.rub.nds.tlstest.suite.tests.client.tls13.rfc8446.SupportedVersions.invalidLegacyVersion",
         "de.rub.nds.tlstest.suite.tests.both.tls13.rfc8446.HappyFlow.happyFlow",
@@ -1097,7 +1100,7 @@ def test_dsa_root_failure_without_combinations_stays_unexpected(tmp_path):
 def test_mixed_combinations_with_non_dsa_stays_unexpected(tmp_path):
     """If failure_combinations contains a non-DSA-root combination alongside
     DSA-root ones, the failure is not classified as expected — the classifier
-    requires every combination to be DSA-root RSA-leaf."""
+    requires every combination to be DSA-root."""
     fixture = tmp_path / "mixed.json"
     fixture.write_text(
         json.dumps(
@@ -1150,15 +1153,15 @@ def test_dsa_root_all_three_rsa_leaf_sizes(tmp_path):
         assert s["counts"]["expected_failed"] == 1, size
 
 
-def test_dsa_root_non_rsa_leaf_stays_unexpected(tmp_path):
-    """A DSA-root combination with a non-RSA leaf (ECDSA) is not in the #52
-    shape and must stay unexpected."""
-    fixture = tmp_path / "ecdsa-leaf.json"
+def test_dsa_root_non_rsa_leaf_is_expected_failed(tmp_path):
+    """A DSA-root combination fails for every leaf key type; the P-521 leaf
+    added to the client TLS-Anvil suite is expected_failed."""
+    fixture = tmp_path / "p521-leaf.json"
     fixture.write_text(
         json.dumps(
             _dsa_root_fixture(
                 "de.rub.nds.tlstest.suite.tests.both.tls13.rfc8446.HappyFlow.happyFlow",
-                [{"CERTIFICATE": {"ROOT": "DSA", "LEAF": {"keyType": "ECDSA", "keySize": 256}}}],
+                [DSA_ROOT_COMBO_P521],
             )
         )
     )
@@ -1169,9 +1172,10 @@ def test_dsa_root_non_rsa_leaf_stays_unexpected(tmp_path):
 
     cp = run_report(str(fixture), "--output-dir", str(out), "--skip-list", str(skip_list))
 
-    assert cp.returncode == 1
+    assert cp.returncode == 0, cp.stderr
     s = load_summary_json(out)
-    assert s["counts"]["expected_failed"] == 0
+    assert s["counts"]["expected_failed"] == 1
+    assert s["unexpected"] == []
 
 
 def test_expected_failed_not_counted_as_unexpected_for_exit_code(tmp_path):
