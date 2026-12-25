@@ -1,0 +1,11 @@
+host=launchpad
+cpu=Neoverse-V3
+arch=aarch64
+kernel=7.3.7
+zig=0.17.1
+revision=346a8cdcaf3b14f9f55569844d67da37a71e78e9
+git_dirty=false
+load_average=1.02 1.02 1.58
+native_command=zig build bench -Dcrypto=native -- --filter aes256 --count=10 --benchtime=500ms
+openssl_command=zig build bench -Dcrypto=openssl -- --filter aes256 --count=10 --benchtime=500ms
+openssl_version=3.5.9

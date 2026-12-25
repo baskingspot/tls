@@ -552,29 +552,27 @@ those into the claim ztls can make.
 
 One primitive is measured both ways: record AEAD, direct seal and open over a
 keyed context, no record framing. Host `launchpad` (ARM Neoverse-V3, aarch64),
-Zig 0.17 ReleaseFast, native CPU target, `--count 5 --benchtime 500ms`,
-revision `94957db`. Raw output:
-`docs/research/perf/20261127-095500-launchpad-aead-backends/`.
+Zig 0.17.1 ReleaseFast, native CPU target, `--count 10 --benchtime 500ms`,
+revision `346a8cd` (`native` command: `zig build bench -Dcrypto=native --
+--filter aes256 --count=10 --benchtime=500ms`; `openssl` command uses
+`-Dcrypto=openssl`). Raw output:
+`docs/research/perf/20261225-214140-launchpad-aead-backends/`.
 
-| row | native | openssl | ratio |
+| row | native | openssl | native/openssl |
 | --- | ---: | ---: | ---: |
-| aes256/seal/4096 | 3374 ns | 665 ns | 5.07x |
-| aes256/open/4096 | 3394 ns | 665 ns | 5.10x |
-| aes256/seal/16384 | 12898 ns | 2328 ns | 5.54x |
-| aes256/open/16384 | 12915 ns | 2329 ns | 5.55x |
+| aes256/seal/4096 | 593 ns | 851 ns | 0.70x |
+| aes256/open/4096 | 601 ns | 808 ns | 0.74x |
+| aes256/seal/16384 | 2257 ns | 3105 ns | 0.73x |
+| aes256/open/16384 | 2264 ns | 2941 ns | 0.77x |
 
-`zig build bench -Dcrypto=native -- --filter aes256 --count=5 --benchtime=500ms`
-reproduces the native rows at that revision; the same command with
-`-Dcrypto=openssl` gives the others. At `94957db` the gap was the composition:
-libcrypto interleaves the AES rounds with GHASH, and the native path ran CTR and
-GHASH as two passes. Caching the key schedule and the GHASH table in the context
-measured 1.8-2.1% at 4 KiB and 0.5% at 16 KiB, which is why #230 dropped it.
-
-This capture predates `baskingspot/crypto` v0.1.0 and is historical, not a
-current claim. A local `bench -- --filter aes256` re-measurement at `39b8473` on
-the same host (OpenSSL 3.5.9, load average about 5) measured native at about
-0.70-0.77x the OpenSSL time at 4 KiB and 16 KiB; that was a measurement under
-load, not a publishable capture. No current committed native capture exists.
+The capture records load average 1.02 and OpenSSL 3.5.9 in its metadata. The
+older `docs/research/perf/20261127-095500-launchpad-aead-backends/` capture at
+revision `94957db` measured native 5.07-5.55x slower; it predates
+`baskingspot/crypto` v0.1.0 and is historical. At `94957db` the gap was the
+composition: libcrypto interleaves the AES rounds with GHASH, and the native
+path ran CTR and GHASH as two passes. Caching the key schedule and the GHASH
+table in the context measured 1.8-2.1% at 4 KiB and 0.5% at 16 KiB, which is
+why #230 dropped it.
 
 ### Evidence basis
 

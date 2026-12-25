@@ -254,15 +254,14 @@ of malformed input.
 
 ## Performance
 
-The committed TLS performance captures use libcrypto. The only committed
+The committed TLS performance captures use libcrypto. The current
 native-vs-libcrypto AEAD capture compares AES-256-GCM seal/open over a keyed
-context at revision `94957db` on `launchpad` (Neoverse-V3)
-(`docs/research/perf/20261127-095500-launchpad-aead-backends/`). It predates
-crypto v0.1.0 and is historical, not a current claim. A local
-`bench -- --filter aes256` re-measurement at `39b8473` on the same host (OpenSSL
-3.5.9, load average about 5) measured native at about 0.70-0.77x the OpenSSL
-time at 4 KiB and 16 KiB; that is a measurement under load, not a publishable
-capture. No current committed native capture exists.
+context at revision `346a8cd` on `launchpad` (Neoverse-V3, OpenSSL 3.5.9) in
+`docs/research/perf/20261225-214140-launchpad-aead-backends/` (n=10, 500ms,
+load average 1.02): native measured 0.70-0.77x the OpenSSL time across the
+4 KiB and 16 KiB seal/open rows. The older capture at revision `94957db`
+(`docs/research/perf/20261127-095500-launchpad-aead-backends/`) predates
+crypto v0.1.0 and is historical.
 
 Three host-native n=10 TLS captures, on an Intel `c7i.2xlarge`
 (`sapphirerapids`), a Graviton3 `c7g.2xlarge` (`neoverse_v1`), and an Apple M1

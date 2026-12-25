@@ -1,0 +1,43 @@
+target: aarch64-linux-gnu
+cpu: neoverse_v3
+mode: fast
+Benchmarkaes256/seal/4096	  702006	       851.0 ns/op	4811.38 MB/s
+Benchmarkaes256/seal/4096	  704989	       851.0 ns/op	4811.68 MB/s
+Benchmarkaes256/seal/4096	  704695	       851.0 ns/op	4813.15 MB/s
+Benchmarkaes256/seal/4096	  704437	       851.0 ns/op	4812.39 MB/s
+Benchmarkaes256/seal/4096	  704808	       851.0 ns/op	4812.21 MB/s
+Benchmarkaes256/seal/4096	  704653	       851.0 ns/op	4811.30 MB/s
+Benchmarkaes256/seal/4096	  704731	       850.0 ns/op	4813.38 MB/s
+Benchmarkaes256/seal/4096	  705664	       851.0 ns/op	4812.99 MB/s
+Benchmarkaes256/seal/4096	  704834	       851.0 ns/op	4812.99 MB/s
+Benchmarkaes256/seal/4096	  705206	       851.0 ns/op	4812.53 MB/s
+Benchmarkaes256/open/4096	  742041	       808.0 ns/op	5067.86 MB/s
+Benchmarkaes256/open/4096	  742257	       808.0 ns/op	5066.64 MB/s
+Benchmarkaes256/open/4096	  742513	       808.0 ns/op	5068.12 MB/s
+Benchmarkaes256/open/4096	  742236	       808.0 ns/op	5067.46 MB/s
+Benchmarkaes256/open/4096	  742130	       808.0 ns/op	5068.64 MB/s
+Benchmarkaes256/open/4096	  741558	       808.0 ns/op	5064.98 MB/s
+Benchmarkaes256/open/4096	  742413	       808.0 ns/op	5067.03 MB/s
+Benchmarkaes256/open/4096	  742293	       808.0 ns/op	5065.34 MB/s
+Benchmarkaes256/open/4096	  740965	       808.0 ns/op	5067.49 MB/s
+Benchmarkaes256/open/4096	  742332	       808.0 ns/op	5066.55 MB/s
+Benchmarkaes256/seal/16384	  193132	      3104 ns/op	5277.13 MB/s
+Benchmarkaes256/seal/16384	  193401	      3105 ns/op	5276.40 MB/s
+Benchmarkaes256/seal/16384	  193155	      3105 ns/op	5275.35 MB/s
+Benchmarkaes256/seal/16384	  193318	      3105 ns/op	5276.45 MB/s
+Benchmarkaes256/seal/16384	  193189	      3106 ns/op	5274.90 MB/s
+Benchmarkaes256/seal/16384	  193146	      3106 ns/op	5274.90 MB/s
+Benchmarkaes256/seal/16384	  193014	      3105 ns/op	5275.88 MB/s
+Benchmarkaes256/seal/16384	  193416	      3105 ns/op	5276.24 MB/s
+Benchmarkaes256/seal/16384	  193147	      3106 ns/op	5274.90 MB/s
+Benchmarkaes256/seal/16384	  193154	      3106 ns/op	5273.90 MB/s
+Benchmarkaes256/open/16384	  203973	      2941 ns/op	5570.71 MB/s
+Benchmarkaes256/open/16384	  204091	      2941 ns/op	5569.77 MB/s
+Benchmarkaes256/open/16384	  203790	      2941 ns/op	5570.49 MB/s
+Benchmarkaes256/open/16384	  204178	      2941 ns/op	5570.64 MB/s
+Benchmarkaes256/open/16384	  204062	      2940 ns/op	5571.46 MB/s
+Benchmarkaes256/open/16384	  203965	      2941 ns/op	5570.62 MB/s
+Benchmarkaes256/open/16384	  203980	      2940 ns/op	5572.38 MB/s
+Benchmarkaes256/open/16384	  203925	      2941 ns/op	5570.62 MB/s
+Benchmarkaes256/open/16384	  203942	      2940 ns/op	5572.24 MB/s
+Benchmarkaes256/open/16384	  204013	      2939 ns/op	5573.16 MB/s
