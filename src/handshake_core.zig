@@ -3704,15 +3704,12 @@ pub const Server = struct {
         else
             null;
         deriveHandshakeSecrets(&self.suite, dhe, psk);
-        // The PSK and early traffic secret are never needed past
-        // handshake-secret derivation; wipe them before leaving
-        // wait_server_hello so they do not survive in the union tail.
+        // The PSK is never needed past handshake-secret derivation; wipe it
+        // before leaving wait_server_hello. The accepted early traffic
+        // secret stays live until EndOfEarlyData: the server still has to
+        // decrypt in-flight 0-RTT records while in wait_flight.
         negotiation.pending_psk_secret.secureZero();
         negotiation.pending_psk_secret = .empty;
-        if (negotiation.early_data == .accepted) {
-            crypto.secureZero(u8, &negotiation.early_data.accepted.secret);
-            negotiation.early_data.accepted.len = 0;
-        }
         try self.queue.push(.{ .message = .{ .level = .plaintext, .bytes = msg } });
         try self.queue.push(.{ .read_level = .handshake });
         try self.queue.push(.{ .write_level = .handshake });
@@ -6971,14 +6968,15 @@ test "early data: the server derives the same early secret, and demands EndOfEar
     );
 
     try client.provideWithSecret(.plaintext, sh, &dhe);
-    // ServerHello commit wipes the ephemeral keypairs and both early
-    // traffic secrets while retaining the non-secret offer marker.
+    // ServerHello commit wipes the client's ephemeral keypairs and early
+    // secret while retaining the non-secret offer marker. The server keeps
+    // its early traffic secret until EndOfEarlyData for in-flight 0-RTT.
     try testing.expect(client.keypairs == null);
     try testing.expect(client.early == null);
     try testing.expect(client.earlySecret() == null);
     try testing.expect(client.early_offered);
     try testing.expect(server.keypairs == null);
-    try testing.expect(server.earlySecret() == null);
+    try testing.expect(server.earlySecret() != null);
     while (server.next()) |out| switch (out) {
         .message => |m| try client.provideHandshake(.handshake, m.bytes),
         else => {},

@@ -492,7 +492,7 @@ test "handshake core phases: rejected server ClientHello is retry-safe" {
     ch_buf[3] +%= 1;
     for (0..2) |_| {
         try testing.expectError(
-            error.UnexpectedMessage,
+            error.InvalidHandshakeLength,
             server.provideClientHello(.plaintext, ch_buf[0..ch_len], .aes_128_gcm_sha256),
         );
         try testing.expectEqual(Server.State.wait_client_hello, server.state());
@@ -533,7 +533,7 @@ test "handshake core phases: rejected server ClientHello2 is retry-safe" {
     ch2_buf[3] +%= 1;
     for (0..2) |_| {
         try testing.expectError(
-            error.UnexpectedMessage,
+            error.InvalidHandshakeLength,
             server.provideClientHello(.plaintext, ch2, .aes_128_gcm_sha256),
         );
         try testing.expectEqual(Server.State.wait_client_hello2, server.state());
