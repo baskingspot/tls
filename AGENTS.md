@@ -349,19 +349,19 @@ harnesses; AWS-LC must remain a first-class design target, with BoringSSL
 possible later behind its own backend if the API surface is worth it.
 
 The default `native` backend is the explicit exception to the libcrypto-only
-backend rule (#199). It is for development and iteration, not production, and
-has not been re-qualified. The `baskingspot/crypto` package records two
-independent reviews of its native primitives at refs `3527720` and `0c7fc5a`;
-the `tls` integration has a December 2026 audit record at `39b8473` (reports
-under `docs/slop/reviews/2026-12-25-audit.md`) with fixes in `73a412d`,
-`76e0f81`, `b59ed08`, `d4b59b0`, `68f926d`, and `d460811` after a verification
-pass at `d4cd2f8`. The only committed
-native-vs-libcrypto AEAD capture predates crypto v0.1.0 and is historical; a
-local re-measure at `39b8473` showed native faster under load, not a publishable
-capture. There is no aarch64-linux CI lane and no TLS-Anvil or scheduled-green
-fuzz run at the fixed HEAD. Production builds must select `-Dcrypto=openssl` or
-`-Dcrypto=aws-lc`. `-Dcrypto=auto` remains selectable for libcrypto header
-detection.
+backend rule (#199) and is production-supported. The `baskingspot/crypto`
+package records two independent reviews of its native primitives at refs
+`3527720` and `0c7fc5a`; the `tls` integration has a December 2026 audit record
+at `39b8473` (reports under `docs/slop/reviews/2026-12-25-audit.md`) with fixes
+in `73a412d`, `76e0f81`, `b59ed08`, `d4b59b0`, `68f926d`, and `d460811` after a
+verification pass at `d4cd2f8`. Native runs in the x86_64 and aarch64 Linux CI
+lanes, the TLS-Anvil client and server workflows, tlsfuzzer, and the native fuzz
+job. The only committed native-vs-libcrypto AEAD capture predates crypto v0.1.0
+and is historical; a local re-measure at `39b8473` showed native faster under
+load, not a publishable capture. Remaining limits are documented in
+`PRODUCTION_READINESS.md`: arm64 Memcheck skips P-521, and the differential
+X.509 chain fuzz oracle runs in the libcrypto root. `-Dcrypto=auto` remains
+selectable for libcrypto header detection.
 
 Native uses `std.crypto`, in-tree code, and crypto v0.1.0's vendored `fastp`
 and `fastpq` C/assembly engines on supported targets, with support limited to
@@ -527,3 +527,8 @@ SHA when one is not. A red or absent consumer run holds the tag. The 0.6.0
 release is the example: it passed `just ci`, then handoff hit the aws-lc 5.14
 symbol prefix and the mixed pkg-config path within hours, and 0.6.1 had to
 follow the next day.
+
+`release.yml` calls the shared `release-library.yml`, which runs the
+repository's own CI on the release commit before the tag and GitHub release
+jobs can start. Never dispatch it from a red commit; a red or pending CI run
+holds the tag.

@@ -7,15 +7,15 @@
 
 TLS 1.3 in Zig: a sans-I/O engine over caller-owned buffers, with blocking, nonblocking, and kTLS integrations.
 
-**Warning: the default `native` backend is for development and iteration, not
-production.** The `baskingspot/crypto` package records two independent reviews
-of its native primitives, and the `tls` integration has a December 2026 review
-at `39b8473` with fixes landed in subsequent commits; no TLS-Anvil, tlsfuzzer,
-fuzz, or performance run covers the fixed HEAD, there is no aarch64-linux CI
-lane, and native has not been re-qualified. Production builds must select
-`-Dcrypto=openssl` or `-Dcrypto=aws-lc`; selecting libcrypto does not move
-ECDSA P-256/P-384 or Ed25519 signing, RSA or Ed25519 verification, or P-521
-signing out of tree.
+**The default `native` backend is production-supported.** Its primitives have
+two independent reviews at refs `3527720` and `0c7fc5a`, and the `tls`
+integration was audited at `39b8473` with fixes through `d460811` and a
+verification pass at `d4cd2f8`. Native runs in the x86_64 and aarch64 Linux CI
+lanes, the scheduled TLS-Anvil client and server workflows, tlsfuzzer, and the
+native fuzz job. See `PRODUCTION_READINESS.md` for the current run records and
+the remaining limits. Selecting a libcrypto backend does not move ECDSA
+P-256/P-384 or Ed25519 signing, RSA or Ed25519 verification, or P-521 signing
+out of tree.
 
 Native compiles vendored `fastp` and `fastpq` C and assembly on supported
 targets. ML-DSA signing can reach about 170 KiB of stack and `fastp` up to
@@ -43,19 +43,17 @@ Against rustls they win every AES-GCM row on x86_64 and macOS and 26 of 30 on
 the aarch64 `c7g.2xlarge` capture (trailing by 0.7-5.6% on 16B and 128B
 server-to-client rows), and lose on small ChaCha20 records.
 
-The engine is in production use with libcrypto. The test suite is 1,267 tests on
-the OpenSSL lane (1,258 passed, 9 skipped) and 1,148 in the native main root
-(1,140 passed, 8 skipped), plus separate native core and socket-interop roots,
-with fuzzing on the parser, record-decrypt, stateful handshake, and differential
-X.509 surfaces, four crypto backends, and conformance runs against TLS-Anvil and
-tlsfuzzer on libcrypto. The scheduled fuzz workflow was red from 2026-12-06
-through 2026-12-20 on an oracle budget bug fixed in `68f926d`; a green
-dispatched run is still pending. The API is not frozen, so pin a version.
+The engine is in production use. The test suite is 1,269 tests on the OpenSSL
+lane (1,260 passed, 9 skipped) and 1,154 in the native main root (1,146 passed,
+8 skipped), plus separate native core and socket-interop roots, with fuzzing on
+the parser, record-decrypt, stateful handshake, and differential X.509 surfaces,
+four crypto backends, and conformance runs against TLS-Anvil and tlsfuzzer on
+all four backends. The API is not frozen, so pin a version.
 
 ## What is in it
 
 - [Why this exists](https://baskingspot.dev/tls/#why-this-exists): when to reach for it, when to use something mature instead, and what the engine and libcrypto each do. TLS 1.3 only, on Linux and macOS.
-- [Supported surface](https://baskingspot.dev/tls/#supported-surface): what CI exercises, what the caller owns, and what is out of scope. Native crypto is the development default. OpenSSL and AWS-LC are the production choices.
+- [Supported surface](https://baskingspot.dev/tls/#supported-surface): what CI exercises, what the caller owns, and what is out of scope. Native crypto is the default production backend; OpenSSL, AWS-LC, and BoringSSL are also production choices.
 - [The buffer model](https://baskingspot.dev/tls/#the-buffer-model): the engine owns the protocol, you own every buffer, and `RecordBuffer` frames a byte stream into records.
 - [The drive loop](https://baskingspot.dev/tls/#the-drive-loop): working client and server code, the `pending_write` interlock, close semantics, and peer alerts.
 - [Credentials and negotiation](https://baskingspot.dev/tls/#credentials-and-negotiation): server credentials, external PSKs, certificate policy, tickets, SNI, ALPN, and the RFC 10024 hybrid groups.

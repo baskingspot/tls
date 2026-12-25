@@ -7,11 +7,20 @@ All notable changes to tls are recorded here. The format follows
 
 ## [0.11.1] - 2026-12-25
 
+### Changed
+
+- The default `native` backend is documented as production-supported. Its CI
+  coverage now includes an aarch64 Linux lane, native TLS-Anvil client and
+  server workflows, stateful-handshake and name-constraints/SAN fuzz targets,
+  and x86_64 P-521 Memcheck where Valgrind can translate fastp.
+
 ### Fixed
 
 - The approved-only test build uses the build's leading group in the
   `encodeRetry` extra-extensions test, so `just check-approved-builds` passes
   under OpenSSL and AWS-LC.
+- `release.yml` now runs the repository CI before creating a tag or release, so
+  a red commit cannot be published.
 
 ## [0.11.0] - 2026-12-25
 

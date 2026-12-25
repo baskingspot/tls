@@ -28,11 +28,12 @@ Everything else is ours.
   struct layouts. Don't waste cache lines.
 - **SIMD where it matters.** Zig exposes SIMD via `@Vector`. AES-GCM, ChaCha,
   SHA-256, and record scanning are all candidates. Measure first, then apply.
-- **Use libcrypto-family for provider-sensitive production primitives.**
+- **Use the audited backend for provider-sensitive production primitives.**
   OpenSSL/libcrypto is the first concrete backend target. AWS-LC remains
-  first-class in the architecture. The default native backend uses `std.crypto`
-  for development and iteration. It is not the production profile (#199).
-  ECDSA P-256/P-384 signing runs in-tree (#183): on libcrypto builds the scalar
+  first-class in the architecture. The default native backend uses
+  `std.crypto`, in-tree code, and vendored fastp/fastpq; it is production-supported
+  after the December 2026 review (#199). ECDSA P-256/P-384 signing runs in-tree
+  (#183): on libcrypto builds the scalar
   is copied out of the provider key and signed over `std.crypto` arithmetic; on
   native P-256 uses `std.crypto`/`p256_nistz` and P-384 uses the vendored fastp
   engine. P-521/SHA-512 signing uses `crypto.p521` and fastp on every backend.
@@ -59,14 +60,6 @@ Everything else is ours.
 
 ## What We Are Not Doing (Yet)
 
-- A production profile based on the native backend. Production primitives use
-  libcrypto-family/provider-backed implementations. Native capabilities come
-  from `std.crypto`, in-tree code, and the crypto package's vendored
-  `fastp`/`fastpq` engines and remain subject to measurement and review (#199).
-  ECDSA P-256/P-384 and Ed25519 signing, RSA and Ed25519 verification, and
-  non-TLS ECDSA verification are explicit in-tree paths on every backend (#183);
-  the backend seam carries ECDSA P-256/P-384/P-521 verification for the three
-  TLS schemes, P-521 signing, RSA-PSS signing, and ML-DSA (#245).
 - TLS 1.2 or earlier.
 - DTLS.
 - Post-handshake client authentication.
@@ -317,20 +310,21 @@ buffer that carried EncryptedExtensions.
 
 ### Crypto backends
 
-Production crypto is a libcrypto-family backend. OpenSSL/libcrypto is the first
-implementation target because the project already has OpenSSL interop and EVP
-benchmark coverage. AWS-LC remains a first-class architecture target, not an
-afterthought hidden behind an accidental OpenSSL-only design. BoringSSL may be a
-later backend if its API differences are worth supporting directly.
+Production crypto can use the audited native backend or a libcrypto-family
+backend. OpenSSL/libcrypto is the first concrete implementation target because
+the project already has OpenSSL interop and EVP benchmark coverage. AWS-LC
+remains a first-class architecture target, not an afterthought hidden behind an
+accidental OpenSSL-only design. BoringSSL may be a later backend if its API
+differences are worth supporting directly.
 
 The default native backend supplies its declared primitives from `std.crypto`,
 in-tree code, and the pinned crypto package's vendored `fastp`/`fastpq` engines
 on supported targets (#199). The crypto package records two independent reviews
 of its native primitives; the tls integration has a December 2026 audit at
-`39b8473` with fixes landed, but native has not been re-qualified and the only
-committed native-vs-libcrypto AEAD capture predates crypto v0.1.0. Production
-builds must select `-Dcrypto=openssl` or `-Dcrypto=aws-lc`. Its capability table
-rejects primitive and handshake paths that lack an implementation. ECDSA
+`39b8473` with fixes through `d460811` and a verification pass at `d4cd2f8`.
+The only committed native-vs-libcrypto AEAD capture predates crypto v0.1.0; a
+local re-measure at `39b8473` showed native faster under load. Its capability
+table rejects primitive and handshake paths that lack an implementation. ECDSA
 P-256/P-384 signing runs in-tree (#183); ECDSA P-256/P-384/P-521 verification,
 P-521 signing, RSA-PSS signing, and ML-DSA call the backend seam (#245).
 Timing-safe comparison, secure zeroing, and randomness are acceptable where they

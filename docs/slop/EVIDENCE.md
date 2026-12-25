@@ -5,6 +5,41 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+## 2026-12-25 native production closure and release guard
+
+Scope: the native backend coverage gaps left after the December audit
+(`ccdabfd`), the production-readiness update, and the release guard in
+`baskingspot/gh-actions` v0.16.0 (`02946f9`). Host launchpad Linux aarch64,
+Zig 0.17.1, OpenSSL 3.5.9.
+
+- **Release guard.** `gh-actions` v0.16.0 adds a `ci` job to
+  `release-library.yml`; the `release` job needs it before it can create a tag
+  or GitHub release. All library callers pin v0.16.0 (the deleted
+  `release-probe` clone has no remote).
+- **Native CI.** CI run `51811778852` at `ccdabfd`: x86_64 and macOS lanes plus
+  the new aarch64 Linux `check-native` lane all passed. The aarch64 lane runs
+  the native debug, safe, and fast suites, the OpenSSL baseline, and
+  `conformance/ci-native`.
+- **Native TLS-Anvil.** Client run `51811798600` at `ccdabfd`:
+  437/437 finished, 92 passed, 6 expected failed, 134 expected skipped,
+  0 unexpected skipped. The six expected cases are the DSA-root cases from #52;
+  the same report shape as the libcrypto lanes. Server run `51811802247` at
+  `ccdabfd`: 437/437 finished, 105 passed, 0 failed, 175 expected skipped,
+  157 not attempted, 0 unexpected skipped. `anvil-client-c` stays libcrypto-only
+  because the C ABI refuses native.
+- **Fuzzing.** Run `51811806187` at `ccdabfd`: both `fuzz` (libcrypto) and the
+  new `fuzz-native` job passed with the workflow's 10,000-iteration setting.
+  The native root now includes `test/handshake_stateful_fuzz.zig` and
+  `test/certificate_name_constraints_differential_test.zig`; the differential
+  X.509 chain oracle remains in the libcrypto root by construction.
+- **P-521 Memcheck.** `scripts/check-memory.sh` skips P-521 only on arm64,
+  where Valgrind's VEX cannot translate the fastp NEON engine. The x86_64
+  `ci` job runs the P-521 tests under Valgrind.
+- **Local validation.** `zig build test -Dcrypto=native` passed 1,154 tests
+  (1,146 passed, 8 skipped), core root 16 passed, native socket-interop root 27
+  tests (26 passed, 1 skipped); `just fuzz-native 1000` passed; `just
+  check-approved-builds` passed; `just conformance/ci-native` passed.
+
 ## 2026-12-25 crypto v0.1.0 pin, December audit, and fixes
 
 Scope: the `baskingspot/crypto` v0.1.0 pin (`39b8473`), the independent audit

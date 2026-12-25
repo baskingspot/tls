@@ -2,7 +2,7 @@
 
 This page answers one question: what does tls actually do, and what proves it?
 
-It is not a release note and not a roadmap. Tags through v0.11.0 exist, but the
+It is not a release note and not a roadmap. Tags through v0.11.1 exist, but the
 API is not frozen. The claims below bind to the commits that produced their
 evidence; a later commit inherits nothing automatically.
 
@@ -24,22 +24,23 @@ groups (#258), P-521/SHA-512 (#237), the v0.10.0 state and record rewrite
 Qualification is per commit and per profile. It does not travel to a later
 commit because the branch moved.
 
-**Warning: the default `native` backend is for development and iteration. It is
-not yet for production use.** The `baskingspot/crypto` package records two
-independent reviews of its native primitives at refs `3527720` and `0c7fc5a`
-and calls native its production target. The `tls` integration itself was
-independently reviewed in December 2026 at `39b8473` (five Opus 5.6 surfaces and
-two Mythos 5.2 passes, all FIX-FIRST); the findings are fixed in `73a412d`,
-`76e0f81`, `b59ed08`, `d4b59b0`, `68f926d`, and `d460811`, with documentation
-fixes in the following commit. A verification pass at `d4cd2f8` checked the
-fixes and found two medium regressions and five low items; `d460811` closes the
-regressions and all but the documented anchor-lookup performance residual. No TLS-Anvil, tlsfuzzer, fuzz, or performance run has been
-repeated at the fixed HEAD, there is no aarch64-linux CI lane, and native has
-not been re-qualified. The only committed native-vs-libcrypto AEAD capture
-(`94957db`, `launchpad` Neoverse-V3) predates crypto v0.1.0 and is historical;
-a local re-measurement at `39b8473` on the same host showed native about
-0.70-0.77x the OpenSSL 3.5.9 time under host load, which is not a publishable
-capture. Production builds must select `-Dcrypto=openssl` or `-Dcrypto=aws-lc`.
+**The default `native` backend is production-supported.** The
+`baskingspot/crypto` package records two independent reviews of its native
+primitives at refs `3527720` and `0c7fc5a` and calls native its production
+target. The `tls` integration was independently reviewed in December 2026 at
+`39b8473` (five Opus 5.6 surfaces and two Mythos 5.2 passes, all FIX-FIRST); the
+findings are fixed in `73a412d`, `76e0f81`, `b59ed08`, `d4b59b0`, `68f926d`,
+and `d460811`, with a verification pass at `d4cd2f8` closing the two medium
+regressions and low residue. Native runs in the x86_64 and aarch64 Linux CI
+lanes, the TLS-Anvil client and server workflows, tlsfuzzer, and the native
+fuzz job; current run records are in the evidence log. The only committed
+native-vs-libcrypto AEAD capture (`94957db`, `launchpad` Neoverse-V3) predates
+crypto v0.1.0 and is historical; a local re-measurement at `39b8473` on the same
+host showed native about 0.70-0.77x the OpenSSL 3.5.9 time under host load,
+which is not a publishable capture. Native keeps the documented constraints:
+vendored `fastp`/`fastpq` stack, lazy-init, speculative-store-bypass, and work
+pool obligations below. Production builds may select `native`, `openssl`,
+`aws-lc`, or `boringssl`.
 
 Native compiles the vendored `fastp` and `fastpq` C and assembly from
 `baskingspot/crypto` v0.1.0 on supported targets (`fastp` also compiles into
@@ -74,7 +75,7 @@ CertificateVerify.
 | Client and server RFC 8449 `record_size_limit` | Partial | ClientHello/EncryptedExtensions boundary tests, inbound/outbound and KeyUpdate enforcement in both roles, 64/512-byte flight fragmentation and retry, resumption-epoch early data, and fragmented client second flight with client auth (`record_size_limit: fragmented client second flight completes with client auth`). The client has no post-handshake handshake-message reassembly: a `NewSessionTicket` or `KeyUpdate` split across records fails with `error.UnexpectedEof`, so a server that fragments a ticket under a small client offer terminates the connection; the server role reassembles `KeyUpdate`. The OpenSSL 3.5.x interop test asserts the negotiated state rather than claiming OpenSSL honors the offer (OpenSSL does not answer the extension); no third-party RFC 8449 peer interop is gated. |
 | Certificate chains, hostname verification, leaf policy | Proven | Chain and policy tests, name-constraint fixtures, and TLS-Anvil |
 | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 | Proven | Record tests and OpenSSL interop for each |
-| Default `native` crypto backend | Partial | ECDH, ECDSA, ML-KEM-768, RSA PKCS#1 v1.5 and RSA-PSS chain verification, and RSA-PSS CertificateVerify match libcrypto. Native client/server examples exchange application data in memory and over TCP. The in-memory server loads its P-256 key from a PKCS#8 PEM file. Native loads unencrypted P-256/P-384 (and P-521 where the compiled fastp engine backs it) PKCS#8 and SEC1 keys from PEM and DER, RSA private keys from PEM and DER, and Ed25519 seeds from PKCS#8. Native tests cover verified chains, hostname rejection, untrusted anchors, RSA-signed ECDSA chains, RSA-PSS-signed RSA chains, RSA-PSS CertificateVerify signing and verification with SHA-256/384/512, Ed25519 CertificateVerify in memory and against OpenSSL in both directions, P-384 ECDH, P-384 CertificateVerify, P-521/SHA-512 chain and CertificateVerify, all three RFC 10024 hybrid groups, and both standalone ML-KEM groups. Captured Google, Cloudflare, and example.com chains verify through their RSA issuer roots. All 777 RSA PKCS#1 v1.5 and 428 RSA-PSS Wycheproof cases match the expected results. Captured signatures match libcrypto on acceptance and tamper rejection. Native ECDH and ECDSA reject malformed P-256 and P-384 points. A foreign ServerHello with those points receives an exact `illegal_parameter` alert. Encrypted PEM remains unsupported on every backend. Local end-to-end tests complete a handshake over a `ServerHello` whose `legacy_version` reads 0x0301 while `supported_versions` selects 0x0304, and feed an unknown extension inside a post-handshake `NewSessionTicket` while application data keeps flowing. Native TLS-Anvil is not in the CI workflow matrices. Its recorded client and server runs are local at revision `7bb2ed1` (2026-12-02, Linux arm64; no committed raw capture, not repeated at HEAD): client 65/65 tests finished (35 strictly succeeded, 2 conceptually succeeded, 2 partially failed, 26 disabled, 0 fully failed, zero unexpected results; the twelve failing cases in the two partial classes all carried `CERTIFICATE.ROOT = DSA`, while the RSA-root and ECDH_ECDSA-root combinations in those same rows, including `RSA_PSS_RSAE_SHA512`, strictly succeeded, #52) and server 73/73 finished (43 strictly succeeded, 30 disabled, 0 partially or fully failed, zero unexpected results across 247 executed cases). Native compiles vendored fastp/fastpq C and assembly; see the native crypto constraints above. |
+| Default `native` crypto backend | Proven | ECDH, ECDSA, ML-KEM-768, RSA PKCS#1 v1.5 and RSA-PSS chain verification, and RSA-PSS CertificateVerify match libcrypto. Native client/server examples exchange application data in memory and over TCP. The in-memory server loads its P-256 key from a PKCS#8 PEM file. Native loads unencrypted P-256/P-384 (and P-521 where the compiled fastp engine backs it) PKCS#8 and SEC1 keys from PEM and DER, RSA private keys from PEM and DER, and Ed25519 seeds from PKCS#8. Native tests cover verified chains, hostname rejection, untrusted anchors, RSA-signed ECDSA chains, RSA-PSS-signed RSA chains, RSA-PSS CertificateVerify signing and verification with SHA-256/384/512, Ed25519 CertificateVerify in memory and against OpenSSL in both directions, P-384 ECDH, P-384 CertificateVerify, P-521/SHA-512 chain and CertificateVerify, all three RFC 10024 hybrid groups, and both standalone ML-KEM groups. Captured Google, Cloudflare, and example.com chains verify through their RSA issuer roots. All 777 RSA PKCS#1 v1.5 and 428 RSA-PSS Wycheproof cases match the expected results. Captured signatures match libcrypto on acceptance and tamper rejection. Native ECDH and ECDSA reject malformed P-256 and P-384 points. A foreign ServerHello with those points receives an exact `illegal_parameter` alert. Encrypted PEM remains unsupported on every backend. Local end-to-end tests complete a handshake over a `ServerHello` whose `legacy_version` reads 0x0301 while `supported_versions` selects 0x0304, and feed an unknown extension inside a post-handshake `NewSessionTicket` while application data keeps flowing. Native TLS-Anvil client and server runs are workflow-gated with the native backend; the latest workflow runs and the earlier local `7bb2ed1` attribution are recorded in the evidence log. Native compiles vendored fastp/fastpq C and assembly; see the native crypto constraints above. |
 | X25519 and P-256 key exchange | Proven | Handshake tests and OpenSSL interop |
 | P-384 key exchange | Proven, opt-in | Bidirectional OpenSSL interop on every non-FIPS libcrypto backend. Native conformance covers client-side P-384 key exchange against OpenSSL. |
 | RFC 10024 hybrid groups | Proven, default on | `ClientHandshake` shares `x25519_mlkem768` and `ServerConfig` answers both ML-KEM-768 hybrids (the P-384 hybrid is opt-in because it requires a P-384 keypair); an in-memory default-policy handshake reaches application data over the hybrid group. The upstream tlsfuzzer matrix covers all three groups on OpenSSL, AWS-LC, BoringSSL, and native; the libcrypto lanes also run OpenSSL `s_server`/`s_client` interop. Native's ML-KEM-768 differential compares against OpenSSL, and its every-advertised-PQ-group handshake matrix covers all three hybrids and both standalone ML-KEM groups. Both roles report `negotiatedGroup()` once connected, and the server's group survives `extractEstablished()` as `EstablishedSession.negotiatedGroup()`; the C ABI does not expose it. A server also reports the groups a ClientHello advertised through `peerOfferedGroup()`, including after a `KeyExchangePolicyRejected` refusal rolled the handshake back (#261). A resumed handshake reports the group it used. A client with `classical_fallback = .reject` fails a classical ServerHello with `ClassicalKeyExchangeRejected` and `handshake_failure` before key derivation. An approved-only build ships no hybrid group, so both defaults resolve to classical there. One in-memory test (#260) completes an authenticated handshake over every PQ group the build's capability row lists, with both roles restricted to that group, so a lane whose linked provider cannot answer a listed group fails; the capability queries themselves remain build policy, not a provider probe. |
@@ -202,21 +203,21 @@ job exercises the published C ABI on all three backends and passed in run
 `50067049579` at `47882c7` and run `51603330841` at `3757be8` (three C summaries:
 437/437 finished, 92 passed, 6 expected failed, 0 unexpected skips).
 
-Native TLS-Anvil is not in either workflow matrix. Its recorded runs are local
-at `7bb2ed1` (2026-12-02, Linux arm64), with no committed raw capture and no rerun
-at HEAD: strength 1 and the RFC 8446 package for one endpoint, 65 of 65 client
-tests and 73 of 73 server tests finished with zero unexpected results. In the
-client run the only failing cases, six in each of the two partial classes, were
-DSA-root certificate combinations, while every RSA-root and ECDH_ECDSA-root
-combination in those same rows strictly succeeded. That is the attribution #52
-predicted, checked case by case rather than inferred from the alert text.
+Native TLS-Anvil runs are now part of both workflow matrices alongside the
+libcrypto backends. Native client run `51811798600` at `ccdabfd` finished
+437/437 reports with 92 passed, 6 expected failed, 134 expected skipped, and
+0 unexpected skipped; the expected failures are the DSA-root cases from #52.
+Native server run `51811802247` at `ccdabfd` finished 437/437 with 105 passed,
+0 failed, 175 expected skipped, 157 not attempted, and 0 unexpected skipped.
+Earlier local runs at `7bb2ed1` (2026-12-02, Linux arm64) had the same
+DSA-root attribution.
 
 **tlsfuzzer** drives the server over a real socket with an independently
 maintained TLS test suite. The conformance suite also connects the built client
 to OpenSSL `s_server` and the built server to OpenSSL `s_client`. Client-side
-behavior against a hostile server is covered by the unit and replay tests. The
-most recent CI run covering tlsfuzzer is `51756919434` at `39b8473` (green); no
-tlsfuzzer run covers the fixed HEAD.
+behavior against a hostile server is covered by the unit and replay tests. CI
+run `51811778852` at `ccdabfd` is green and covers tlsfuzzer on the native and
+libcrypto lanes.
 
 **Fuzzing** runs through `just fuzz` (OpenSSL, every target) and
 `just fuzz-native` (native-reachable targets); both run under safe mode from
@@ -226,10 +227,11 @@ stateful handshake model` with `expected 4, found 0`). The engine resets both
 post-handshake budgets on non-empty server application data; the oracle reset
 only the KeyUpdate budget. `68f926d` resets the ticket budget, adds the 12-20
 reproducer to the corpus, splits the corpus restore/save steps with
-`if: always()`, and adds the native job. No scheduled fuzz run has completed
-green at the fixed HEAD: the workflow must be dispatched and the run recorded.
-The native fuzz root omits the stateful handshake, differential X.509 chain, and
-name-constraints/SAN targets.
+`if: always()`, and adds the native job. The native fuzz root now includes the
+stateful handshake and name-constraints/SAN targets; the differential X.509
+chain fuzz oracle stays in the libcrypto root because it compares against
+libcrypto. Fuzz run `51811806187` at `ccdabfd` passed both the libcrypto and
+native jobs with the workflow's 10,000-iteration setting.
 
 **The consumer gate** replaces the dependency pins in two downstream consumers
 and runs their suites against one fixed tls commit. It proves the package works
@@ -324,8 +326,9 @@ The row is reported on its own.
   has re-qualified a commit that contains them or the later ML-DSA (#245),
   standalone ML-KEM (#258), P-521 (#237), v0.10.0 state/record rewrite
   (#269-#275), or December 2026 audit fixes. The candidate's qualification is
-  evidence for that commit only, and no committed consumer record exists after
-  it.
+  evidence for that commit only. A consumer-gate record for v0.11.0 is at
+  `docs/research/CONSUMER_GATE/20261225-launchpad-de4fb15/`; it did not repeat
+  the conformance, resource, or recovery gates.
 - **Caller obligations.** Ticket storage, expiry, rotation, replay rejection,
   SNI partitioning, 0-RTT anti-replay, trust anchors, and the drive loop belong
   to you. The engine documents the seam; it does not enforce your policy. Native
@@ -359,14 +362,14 @@ The row is reported on its own.
   counted, expired anchors are skipped, FIFOs/devices/directories are skipped
   without blocking, duplicate-subject roots both stay and anchor, and an
   anchor's `notBefore`/`notAfter` is checked against verification time.
-- **The conformance and architecture gaps.** Native has no TLS-Anvil CI matrix
-  and its recorded Anvil runs are local at `7bb2ed1` with no committed capture.
-  No aarch64-linux CI lane runs the tls suite, so the aarch64 native kernels
-  have local evidence only. The native fuzz root omits the stateful handshake,
-  differential X.509 chain, and name-constraints/SAN targets, and no scheduled
-  fuzz run has completed green at the fixed HEAD. P-521 tests are skipped under
-  Linux arm64 Memcheck (`--skip=P-521`), and P-521 has no interop, TLS-Anvil,
-  tlsfuzzer, or crypto-package constant-time run.
+- **The remaining native coverage limits.** Native has a Linux aarch64 CI lane
+  and native TLS-Anvil client and server workflows; its fuzz root includes the
+  stateful handshake and name-constraints/SAN targets, while the differential
+  X.509 chain oracle remains in the libcrypto root by construction. P-521 tests
+  run under x86_64 Memcheck and are skipped under Linux arm64 Memcheck
+  (`--skip=P-521`) because Valgrind cannot translate the fastp NEON engine;
+  P-521 has no OpenSSL interop, TLS-Anvil, tlsfuzzer, or crypto-package
+  constant-time run.
 - **The hardware matrix.** AMD, Graviton4, and Intel Macs are not measured. The
   claims cover the three n=10 TLS captures and the `launchpad` Neoverse-V3
   captures (TLS application data and historical native AEAD).

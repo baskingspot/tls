@@ -13,15 +13,15 @@ Production readiness is tracked per commit in
 [`PRODUCTION_READINESS.md`](https://github.com/baskingspot/tls/blob/main/PRODUCTION_READINESS.md).
 Releases are tagged, so pin a version and read the docs at that tag.
 
-**Warning: the default `native` backend is for development and iteration, not
-production.** The `baskingspot/crypto` package records two independent reviews
-of its native primitives, and the `tls` integration has a December 2026 review
-at `39b8473` with fixes landed in subsequent commits. No TLS-Anvil, tlsfuzzer,
-fuzz, or performance run covers the fixed HEAD, there is no aarch64-linux CI
-lane, and native has not been re-qualified. Production builds must select
-`-Dcrypto=openssl` or `-Dcrypto=aws-lc`; selecting libcrypto does not move
-ECDSA P-256/P-384 or Ed25519 signing, RSA or Ed25519 verification, or P-521
-signing out of tree.
+**The default `native` backend is production-supported.** Its primitives have
+two independent reviews at refs `3527720` and `0c7fc5a`, and the `tls`
+integration was audited at `39b8473` with fixes through `d460811` and a
+verification pass at `d4cd2f8`. Native runs in the x86_64 and aarch64 Linux CI
+lanes, the scheduled TLS-Anvil client and server workflows, tlsfuzzer, and the
+native fuzz job. See `PRODUCTION_READINESS.md` for the current run records and
+the remaining limits. Selecting a libcrypto backend does not move ECDSA
+P-256/P-384 or Ed25519 signing, RSA or Ed25519 verification, or P-521 signing
+out of tree.
 
 Native compiles vendored `fastp` and `fastpq` C and assembly on supported
 targets. ML-DSA signing can reach about 170 KiB of stack and `fastp` up to
@@ -244,10 +244,10 @@ Select crypto primitives at build time:
 
 | Backend   | Selection and support                                      |
 | --------- | ---------------------------------------------------------- |
-| Native    | Default. `std.crypto`, in-tree code, and vendored fastp/fastpq for development, with no libcrypto |
-| OpenSSL   | `-Dcrypto=openssl`. Explicit production libcrypto          |
-| AWS-LC    | `-Dcrypto=aws-lc`. Explicit production libcrypto           |
-| BoringSSL | `-Dcrypto=boringssl`. Explicit libcrypto                   |
+| Native    | Default. `std.crypto`, in-tree code, and vendored fastp/fastpq, with no libcrypto |
+| OpenSSL   | `-Dcrypto=openssl`. Explicit libcrypto                      |
+| AWS-LC    | `-Dcrypto=aws-lc`. Explicit libcrypto                       |
+| BoringSSL | `-Dcrypto=boringssl`. Explicit libcrypto                    |
 | Auto      | `-Dcrypto=auto`. Detect the family from the selected headers |
 
 Native supports X25519, P-256/P-384, ECDSA P-256/P-384 (and P-521/SHA-512
@@ -257,10 +257,10 @@ verification with SHA-256/384/512, ML-DSA-44/65/87 chain signatures and
 CertificateVerify, all three RFC 10024 hybrid groups, and both standalone
 ML-KEM groups. It loads unencrypted P-256/P-384 PKCS#8 and SEC1 keys, RSA
 private keys, Ed25519 seeds from PKCS#8, and ML-DSA seeds from a seed-only
-PKCS#8; encrypted PEM remains unsupported. P-521 tests are skipped under Linux
-arm64 Memcheck (`scripts/check-memory.sh --skip=P-521`), and no OpenSSL interop,
-TLS-Anvil, tlsfuzzer, or crypto-package constant-time run exercises P-521.
-Production builds must select `-Dcrypto=openssl` or `-Dcrypto=aws-lc`.
+PKCS#8; encrypted PEM remains unsupported. P-521 tests run under x86_64
+Memcheck; the Linux arm64 lane skips them because Valgrind cannot translate the
+fastp NEON engine, and no OpenSSL interop, TLS-Anvil, tlsfuzzer, or crypto-package
+constant-time run exercises P-521.
 
 The symbol prefix is a packaging choice, not an aws-lc default: nixpkgs
 enables it (`symbolPrefix = "AWS_LC"`, nixpkgs 5.14 and later), while

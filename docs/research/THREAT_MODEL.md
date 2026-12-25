@@ -279,8 +279,8 @@ Exporters and unscheduled extensions are not on the timeline.
 | directoryName name-constraint forms are unsupported: a critical NameConstraints extension rejects, non-critical instances are ignored (RFC 5280 §4.2) | Certificate policy | out of scope; no expansion issue |
 | BoGo is deferred; TLS-Anvil stays outside PR `just ci` but has dedicated server and client workflows | External conformance breadth | `BOGO_DEFERRED.md`, #50 |
 | The client has no post-handshake reassembly: a `NewSessionTicket` or `KeyUpdate` split across records returns `UnexpectedEof` | Post-handshake handshake messages | documented limitation; `PRODUCTION_READINESS.md`, `NEGATIVE_SPACE.md` |
-| Native is absent from both TLS-Anvil workflow matrices and has no aarch64-linux CI lane; its recorded Anvil runs are local at `7bb2ed1` with no committed capture | External conformance and architecture coverage | `PRODUCTION_READINESS.md`, evidence log |
-| The native fuzz root omits the stateful handshake, differential X.509 chain, and name-constraints/SAN targets, and the scheduled fuzz workflow has no green run at the fixed HEAD | Parser and state-machine fuzz breadth | `PRODUCTION_READINESS.md`, `.github/workflows/fuzz.yml` |
+| P-521 tests are skipped under Linux arm64 Memcheck because Valgrind cannot translate the fastp NEON engine; P-521 lacks OpenSSL interop, TLS-Anvil, tlsfuzzer, and crypto-package constant-time runs | Remaining P-521 coverage and arm64 Memcheck | `PRODUCTION_READINESS.md`, evidence log |
+| Differential X.509 chain fuzz runs in the libcrypto root because its oracle is libcrypto; the native fuzz root includes the stateful handshake and name-constraints/SAN targets | Fuzz oracle breadth | `PRODUCTION_READINESS.md`, `NEGATIVE_SPACE.md` |
 | The provider matrix lacks runtime FIPS-provider verification and full facade-direct Wycheproof coverage | Backend diversity | backend tracking issues |
 
 ## Boundary diagram

@@ -74,8 +74,8 @@ The protocol-level ML-DSA gate is `tests/test_tls13.py::test_tls13_ml_dsa_65_han
 
 ### Crypto backends
 
-The default backend is `native`, which is for development and iteration, not
-production. From the repository root, run the native suite with:
+The default backend is `native`, a production-supported backend. From the
+repository root, run the native suite with:
 
 ```sh
 just conformance/ci-native
@@ -86,8 +86,8 @@ This command forwards `-Dcrypto=native` to tls. It includes both OpenSSL interop
 Run `just conformance/ci` or `just conformance/tlsfuzzer-auto` for the
 auto-detected libcrypto control. Run `just conformance/tlsfuzzer-openssl` for an
 explicit OpenSSL run. Run `just conformance/tlsfuzzer` for the default native
-suite without the helper tests. Production builds must select
-`-Dcrypto=openssl` or `-Dcrypto=aws-lc`.
+suite without the helper tests. The TLS-Anvil client and server workflows also
+run the native backend.
 
 The client wrapper accepts `TLS_CA_FILE` for trust anchors and `TLS_HOST_NAME` for hostname verification. `TLS_CLIENT_GROUP` adds a selected classical or hybrid group to the offer. Standalone ML-KEM names are rejected with `UnknownClientGroup` until the wrapper grows a standalone configuration path; they never fall through to the default offer. The OpenSSL cases cover chain and hostname failures, P-384 ECDH, P-384 CertificateVerify, and hybrid negotiation outcomes.
 
