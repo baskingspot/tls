@@ -9,8 +9,8 @@ page is true.
 
 Scope: the `baskingspot/crypto` v0.1.0 pin (`39b8473`), the independent audit
 of `39b8473` against base `ac38440`, and the fixes that followed in `73a412d`,
-`76e0f81`, `b59ed08`, `d4b59b0`, and `68f926d`, plus the documentation and
-evidence update. Host Linux aarch64, Zig 0.17.1, OpenSSL 3.5.9. Full finding
+`76e0f81`, `b59ed08`, `d4b59b0`, `68f926d`, and `d460811`, plus the documentation
+and evidence update. Host Linux aarch64, Zig 0.17.1, OpenSSL 3.5.9. Full finding
 record: `docs/slop/reviews/2026-12-25-audit.md`.
 
 - **CI at the pinned commit.** CI run `51756919434` at `39b8473` was green
@@ -24,8 +24,10 @@ record: `docs/slop/reviews/2026-12-25-audit.md`.
   found no exploitable engine defect and blocked on documentation, fuzz-gate,
   and evidence drift. Findings and resolution are itemized in the audit record;
   every actionable finding is fixed in the commits above except the documented
-  limitations below. No second independent review pass was run against the
-  fixes.
+  limitations below. A verification pass at `d4cd2f8` confirmed the blocking
+  and medium findings fixed and found two medium regressions (IPv4 name
+  constraints and oversized-record EOF) plus five low items; `d460811` fixes
+  them. No independent pass ran after `d460811`.
 - **Fuzz gate history.** Scheduled `fuzz.yml` runs `47655253577` (12-06),
   `49150861513` (12-13), and `50611469262` (12-20) failed in `fuzz: stateful
   handshake model` with `expected 4, found 0`; the last green run was
@@ -55,12 +57,14 @@ record: `docs/slop/reviews/2026-12-25-audit.md`.
   71,584, `Server.Scratch` 39,008 bytes. `ClientHandshake` 3,456 and
   `ServerHandshake` 3,632 are the current handshake engines; `EstablishedSession`
   1,168 and `EstablishedClientSession` 1,216.
-- **Test counts at fixed HEAD.** `zig build test -Dcrypto=native --summary all`
-  passed: main root 1,148 tests (1,140 passed, 8 skipped), core root 16 passed,
-  native socket-interop root 27 tests (26 passed, 1 skipped). `zig build test
-  -Dcrypto=openssl --summary all` passed: 1,267 tests (1,258 passed, 9 skipped),
-  with `errq-alloc-check` and `encrypted-pem-check` passing. `just lint` and
-  `just doc` passed at the documentation commit.
+- **Test counts at fixed HEAD `d460811`.** `zig build test -Dcrypto=native
+  --summary all` passed: main root 1,150 tests (1,142 passed, 8 skipped), core
+  root 16 passed, native socket-interop root 27 tests (26 passed, 1 skipped).
+  `zig build test -Dcrypto=openssl --summary all` passed: 1,269 tests (1,260
+  passed, 9 skipped), with `errq-alloc-check` and `encrypted-pem-check` passing.
+  `just test` and `just lint` passed in `integrations/tls-std` and
+  `integrations/tls-nonblocking` on both backends; `just lint` passed at the
+  root. `zig build footprint` and `just doc` were not rerun after `d4cd2f8`.
 - **Unresolved limitations documented in the same change.** Client
   post-handshake reassembly of NewSessionTicket/KeyUpdate split across records is
   not implemented (client second-flight fragmentation is fixed); native
@@ -80,6 +84,9 @@ record: `docs/slop/reviews/2026-12-25-audit.md`.
   not every primitive buffer is caller-owned. The crypto package records two
   independent reviews at `3527720` and `0c7fc5a`; this audit covers the tls
   integration at `39b8473` plus fixes and does not qualify the fixed HEAD.
+  Anchor lookup still parses every bundle certificate on each lookup and the
+  loader keeps byte-identical duplicate roots; no ThreadSanitizer lane covers
+  the shared `key_update_obligation` field on split `tls_std` halves.
 - **Evidence correction.** The 2026-12-10 entry below states "RX never owns TX
   state" for split `tls_std` halves. At `39b8473` the client control-record path
   copied the whole engine and wrote TX fields back, which `73a412d` fixed by

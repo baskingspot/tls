@@ -354,7 +354,8 @@ has not been re-qualified. The `baskingspot/crypto` package records two
 independent reviews of its native primitives at refs `3527720` and `0c7fc5a`;
 the `tls` integration has a December 2026 audit record at `39b8473` (reports
 under `docs/slop/reviews/2026-12-25-audit.md`) with fixes in `73a412d`,
-`76e0f81`, `b59ed08`, `d4b59b0`, and `68f926d`. The only committed
+`76e0f81`, `b59ed08`, `d4b59b0`, `68f926d`, and `d460811` after a verification
+pass at `d4cd2f8`. The only committed
 native-vs-libcrypto AEAD capture predates crypto v0.1.0 and is historical; a
 local re-measure at `39b8473` showed native faster under load, not a publishable
 capture. There is no aarch64-linux CI lane and no TLS-Anvil or scheduled-green

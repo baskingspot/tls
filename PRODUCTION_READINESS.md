@@ -28,8 +28,10 @@ independent reviews of its native primitives at refs `3527720` and `0c7fc5a`
 and calls native its production target. The `tls` integration itself was
 independently reviewed in December 2026 at `39b8473` (five Opus 5.6 surfaces and
 two Mythos 5.2 passes, all FIX-FIRST); the findings are fixed in `73a412d`,
-`76e0f81`, `b59ed08`, `d4b59b0`, and `68f926d`, with documentation fixes in the
-following commit. No TLS-Anvil, tlsfuzzer, fuzz, or performance run has been
+`76e0f81`, `b59ed08`, `d4b59b0`, `68f926d`, and `d460811`, with documentation
+fixes in the following commit. A verification pass at `d4cd2f8` checked the
+fixes and found two medium regressions and five low items; `d460811` closes the
+regressions and all but the documented anchor-lookup performance residual. No TLS-Anvil, tlsfuzzer, fuzz, or performance run has been
 repeated at the fixed HEAD, there is no aarch64-linux CI lane, and native has
 not been re-qualified. The only committed native-vs-libcrypto AEAD capture
 (`94957db`, `launchpad` Neoverse-V3) predates crypto v0.1.0 and is historical;
@@ -308,9 +310,12 @@ The row is reported on its own.
   not a third-party audit. The December 2026 independent review of `39b8473`
   was model-assisted (Opus 5.6 on five surfaces and Mythos 5.2 on two targeted
   passes); every report was FIX-FIRST and the findings are fixed in commits
-  `73a412d`, `76e0f81`, `b59ed08`, `d4b59b0`, and `68f926d`, with the
-  documentation update following. There was no second independent review of
-  the fixed HEAD, and that review is not a qualification or a third-party audit.
+  `73a412d`, `76e0f81`, `b59ed08`, `d4b59b0`, `68f926d`, and `d460811`, with
+  the documentation update following. A verification pass at `d4cd2f8` found
+  two medium regressions and five low items; `d460811` fixes the regressions
+  and all but the documented anchor-lookup performance residual. No
+  independent pass ran after `d460811`, and that review is not a qualification
+  or a third-party audit.
 - **The qualified candidate predates the October 2026 audit and the post-candidate
   features.** PlanetScale's audit run `tls-95c3d57` led to issues #153–#163. Each
   fix landed with a regression test after candidate `8814f1e`, but no gate run
