@@ -39,13 +39,18 @@ behavior against a malicious server is not covered by this runner.
 
 ## Wycheproof boundary vectors
 
-`zig build test` runs selected Wycheproof v1 vectors at ztls's libcrypto
-boundary. These tests do **not** claim that ztls implements primitive
-crypto. ztls does not implement AES-GCM, ChaCha20-Poly1305, X25519, or ECDSA
-primitives. The purpose is to verify wrapper behavior:
+`zig build test` runs selected Wycheproof v1 vectors at ztls's crypto boundary.
+On libcrypto builds these vectors exercise provider-backed primitives; they do
+**not** claim that those primitives are implemented in this repository. The
+crypto package supplied for native builds implements the primitive operations in
+in-tree code and its vendored `fastp`/`fastpq` C and assembly, while ECDSA
+P-256/P-384 and Ed25519 signing, RSA and Ed25519 verification, and the non-TLS
+ECDSA pairings run in-tree or in the crypto package on every backend (see
+`DESIGN.md` and `THREAT_MODEL.md`). The Wycheproof purpose is to verify wrapper
+and seam behavior:
 
 - AEAD AAD/nonce/tag plumbing
-- invalid tag rejection through `EVP_DecryptFinal_ex`
+- invalid tag rejection through the backend
 - X25519 byte order and shared-secret handling
 - low-order/identity public key rejection mapped to `error.IdentityElement`
 
@@ -56,10 +61,18 @@ mode, for example:
 
 ```sh
 just fuzz 100K
+just fuzz-native 100K
 ```
 
-Remaining fuzz gaps are tracked in GitHub issues; add a target here when it
-covers a new surface.
+`just fuzz` builds the OpenSSL root and runs every target; `just fuzz-native`
+builds the native-reachable root (`src/test_native.zig`). The scheduled workflow
+runs both under safe mode. The native root omits the stateful handshake model,
+the differential X.509 chain target, and the name-constraints/SAN target; those
+run only in the libcrypto root. The stateful handshake oracle resets both
+post-handshake budgets on non-empty server application data, matching the
+engine, and the 12-20 scheduled-failure reproducer is in the corpus. Remaining
+fuzz gaps are tracked in GitHub issues; add a target here when it covers a new
+surface.
 
 The server `handleRecord` fuzz targets cover both the pre-auth boundary where
 raw wire bytes first enter the Sans-I/O server and the connected post-auth

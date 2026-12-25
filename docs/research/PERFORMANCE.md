@@ -564,11 +564,17 @@ revision `94957db`. Raw output:
 | aes256/open/16384 | 12915 ns | 2329 ns | 5.55x |
 
 `zig build bench -Dcrypto=native -- --filter aes256 --count=5 --benchtime=500ms`
-reproduces the native rows; the same command with `-Dcrypto=openssl` gives the
-others. The gap is the composition: libcrypto interleaves the AES rounds with
-GHASH, and the native path runs CTR and GHASH as two passes. Caching the key
-schedule and the GHASH table in the context measured 1.8-2.1% at 4 KiB and 0.5%
-at 16 KiB, which is why #230 dropped it.
+reproduces the native rows at that revision; the same command with
+`-Dcrypto=openssl` gives the others. At `94957db` the gap was the composition:
+libcrypto interleaves the AES rounds with GHASH, and the native path ran CTR and
+GHASH as two passes. Caching the key schedule and the GHASH table in the context
+measured 1.8-2.1% at 4 KiB and 0.5% at 16 KiB, which is why #230 dropped it.
+
+This capture predates `baskingspot/crypto` v0.1.0 and is historical, not a
+current claim. A local `bench -- --filter aes256` re-measurement at `39b8473` on
+the same host (OpenSSL 3.5.9, load average about 5) measured native at about
+0.70-0.77x the OpenSSL time at 4 KiB and 16 KiB; that was a measurement under
+load, not a publishable capture. No current committed native capture exists.
 
 ### Evidence basis
 

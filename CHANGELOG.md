@@ -11,16 +11,30 @@ All notable changes to tls are recorded here. The format follows
   `formatKeyLogLine` format TLS 1.3 and QUIC traffic secrets into NSS
   `SSLKEYLOGFILE` lines without coupling the core engine to filesystem I/O.
   `tls_nonblocking.Client.Options.key_log` exports handshake and application
-  secrets as each level completes (including on mid-handshake failures) and
-  wipes retained scratch secrets at establish or teardown.
-- `tls_nonblocking.anchors.addSystemCerts`, `loadSystem`, and
-  `addCertsFromFile` load host OS trust stores without `std.Io` across Linux
-  (`SSL_CERT_FILE`, `SSL_CERT_DIR`, standard distro PEM bundles and cert
-  directories) and macOS (`SSL_CERT_FILE`, `SSL_CERT_DIR`, and
-  `/etc/ssl/cert.pem`), preserving the DER pre-check on every block.
+  secrets as each level completes (including on mid-handshake failures), wipes
+  retained scratch secrets at establish, failure, or teardown, and wipes the
+  key-log callback's temporary secret references after each flush.
+- `tls_nonblocking.anchors.addSystemCerts` and `loadSystem` take explicit
+  `SystemOptions` (`cert_file`, `cert_dir`) and load host OS trust stores without
+  `std.Io` on Linux and macOS; the loader never reads environment variables, so
+  callers handle `SSL_CERT_FILE` and `SSL_CERT_DIR` themselves (and `cert_dir`
+  is one directory, not a colon-separated list). Well-formed certificates tls
+  does not support are skipped and counted, malformed DER fails the load,
+  FIFO/device/directory entries are skipped without blocking, and
+  `addCertsFromPemBytesCounted`/`loadSystemCounted` report added and skipped
+  counts. macOS loads `/etc/ssl/cert.pem`; `tls_std.trust_store.loadSystem`
+  remains a separate loader that ignores those variables and reads the macOS
+  keychain.
 - ECDSA P-521/SHA-512 CertificateVerify signing and verification, certificate
   chain verification, and private-key loading are enabled where the compiled
-  fastp engine backs P-521 (#237).
+  fastp engine backs P-521 (#237). P-521 tests are skipped under Linux arm64
+  Memcheck via `scripts/check-memory.sh --skip=P-521` because Valgrind cannot
+  translate the fastp NEON engine.
+- `RecordLayer.keyUpdateDue()`, `ClientHandshake.txKeyUpdateDue()`,
+  `ServerHandshake.txKeyUpdateDue()`, `EstablishedSession.txKeyUpdateDue()`,
+  `EstablishedClientSession.txKeyUpdateDue()`, and the `tls_std` engine
+  delegates expose the RFC 8446 §5.5 AEAD usage-limit threshold; `tls_std` and
+  `tls_nonblocking` act on it automatically.
 
 ### Changed
 
@@ -28,9 +42,78 @@ All notable changes to tls are recorded here. The format follows
   verification routes through the active crypto backend (`p256_nistz`/`fastp`
   on native, `EVP_DigestVerify` on OpenSSL, AWS-LC, and BoringSSL). Other ECDSA
   hash pairings and Ed25519 remain on `std.crypto`.
+- **Breaking:** `x25519.KeyPair.generate()` returns `Error!KeyPair` instead of
+  hiding a fallible backend call behind `catch unreachable`; callers handle
+  `error.LibcryptoFailed` and `error.IdentityElement`.
+- The pinned `baskingspot/crypto` dependency is v0.1.0 (with `stdx` v0.10.0),
+  passing `pkey` handles by pointer and compiling vendored `fastp`/`fastpq` C and
+  assembly on supported targets (`fastp` also on libcrypto builds for P-521
+  signing). Native ML-DSA signing can reach about 170 KiB of stack (`fastp` up
+  to 56 KiB; reserve 192 KiB), lazy curve initialisation is a spin wait that is
+  not fork-safe, affected Intel cores require process-wide speculative store
+  bypass disablement, and the fastp work pool's `page_allocator` fallback means
+  not every primitive buffer is caller-owned.
 
 ### Fixed
 
+- A connected client control record (`NewSessionTicket`, `KeyUpdate`, or alert)
+  commits only RX-owned fields and `clientSendKeyUpdate` commits only TX-owned
+  fields, so a `tls_std` client with concurrent reader and writer no longer
+  rewinds `tx.seq` or reuses an AEAD nonce; `tls_std` also answers a peer
+  `KeyUpdate` or automatic usage-limit rekey under the TX lease instead of
+  poisoning a racing writer with `PendingKeyUpdateResponse`. A fatal `tls_std`
+  read error latches, sends the mapped alert where possible, and refuses later
+  reads and writes.
+- The AES-GCM AEAD usage limit applies only to TX application data: at `2^24`
+  records `sendApplicationData` and `sendPreparedApplicationData` return
+  `error.KeyUpdateRequired`, while `KeyUpdate` and alert records remain sendable;
+  RX enforces only the `u64` sequence wrap. `tls_std` and `tls_nonblocking`
+  send `KeyUpdate(update_not_requested)` automatically one record before the
+  limit, and `tls_nonblocking.write` returns `WouldBlock` without accepting
+  plaintext at the threshold.
+- Key-exchange ephemeral private keys and early secrets are wiped when
+  ServerHello commits and in `extractEstablished()`; native ML-KEM private seeds
+  are wiped from the phase-union tail; staged handshake copies, `HandshakeSecrets`
+  temporaries, and named secret locals in C init are securely zeroed. The
+  server keeps its accepted 0-RTT early traffic secret until EndOfEarlyData so
+  in-flight early records still decrypt.
+- Strict parsing and state-machine conformance: ClientHello, ServerHello, and
+  CertificateVerify reject trailing bytes; the certificate-list parsers require
+  exact lengths; a ServerHello selecting an advertised group with no client key
+  share returns `IllegalParameter`; a PSK-authenticated server may not send
+  CertificateRequest or Certificate; the core server propagates ClientHello
+  parse errors instead of collapsing them to `UnexpectedMessage`; and
+  `extra_extensions` survive into PSK ClientHello1 and ClientHello2.
+- `deriveSessionTicket` stores the full configured reference identity
+  (`policy.host_name`), including address literals that send no SNI, and
+  resumption binds offers to that identity.
+- A client with a negotiated RFC 8449 `record_size_limit` splits its second
+  flight (Certificate, CertificateVerify, Finished) across records instead of
+  failing with `PlaintextTooLarge`. The OpenSSL `record_size_limit` interop test
+  asserts the negotiated state rather than claiming OpenSSL honors the offer;
+  client post-handshake reassembly remains unimplemented.
+- Certificate and chain-policy fixes: non-canonical certificate envelopes and
+  trailing bytes are rejected; optional `issuerUniqueID`/`subjectUniqueID` fields
+  no longer hide KeyUsage, EKU, SAN, or critical extensions; RSASSA-PSS SPKI
+  leaves are rejected with `CertificateSignatureAlgorithmUnsupported`; the
+  signature-algorithm policy exempts only actual self-signed anchors, not a
+  self-issued intermediate; IPv4-mapped IPv6 SANs match IPv4 name constraints;
+  and ECDSA chain verification rejects non-minimal DER on the `std` fallback for
+  every curve/hash pairing.
+- Trust-anchor lookup scans every bundle certificate, checks anchor `notBefore`
+  and `notAfter` against the verification time, and tries each same-subject
+  candidate so duplicate-subject roots both anchor chains. The shared anchor
+  decoder installs ML-DSA and RSASSA-PSS-signed roots from tls's parsed subject
+  and validity instead of std's parser.
+- `tls_nonblocking.Server` acquires an overflow slot only once the small RX ring
+  is full, so a 5-byte pre-auth header no longer pins a shared slot; a peer that
+  fills the ring can still hold a slot until record completion or teardown, so
+  callers must enforce a per-connection deadline.
+- C ABI: `baskingspot_tls_version()` returns the package version instead of
+  `"0.1.0"`; `baskingspot_tls_client_handle_record` initializes the
+  event on every return including zero-length-record rejection; and the header
+  documents the minimum output buffer, that `BASKINGSPOT_TLS_ERR_BUFFER_TOO_SHORT`
+  from `handle_record` is not retryable, and the insecure-initializer warning.
 - ServerHello parsing accepts `pre_shared_key` in any extension position
   (RFC 8446 §4.2.11). Resumed handshakes against servers that send it before
   `key_share` and `supported_versions` no longer fail with

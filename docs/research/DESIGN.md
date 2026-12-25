@@ -32,15 +32,20 @@ Everything else is ours.
   OpenSSL/libcrypto is the first concrete backend target. AWS-LC remains
   first-class in the architecture. The default native backend uses `std.crypto`
   for development and iteration. It is not the production profile (#199).
-  ECDSA P-256/P-384 signing runs in-tree over `std.crypto` (#183); P-521/SHA-512
-  signing uses `crypto.p521` and the compiled fastp engine. ECDSA P-256/SHA-256,
-  P-384/SHA-384, and (where the compiled fastp engine backs it) P-521/SHA-512
-  verification, for CertificateVerify and certificate chains, routes through
-  the provider seam: `p256_nistz`/`fastp` on native and `EVP_DigestVerify` on
-  libcrypto. Other ECDSA hash pairings, RSA, and Ed25519 verify in-tree. ML-DSA
-  verification calls the provider seam on libcrypto backends and
-  `std.crypto.sign.mldsa` on native (#245). ztls owns TLS framing, transcripts,
-  alerts, record sequencing, and caller-buffer discipline.
+  ECDSA P-256/P-384 signing runs in-tree (#183): on libcrypto builds the scalar
+  is copied out of the provider key and signed over `std.crypto` arithmetic; on
+  native P-256 uses `std.crypto`/`p256_nistz` and P-384 uses the vendored fastp
+  engine. P-521/SHA-512 signing uses `crypto.p521` and fastp on every backend.
+  ECDSA P-256/SHA-256, P-384/SHA-384, and (where the compiled fastp engine backs
+  it) P-521/SHA-512 verification, for CertificateVerify and certificate chains,
+  routes through the provider seam: `p256_nistz`/`fastp` on native and
+  `EVP_DigestVerify` on libcrypto. Other ECDSA hash pairings and compressed
+  P-256/P-384 points stay on `std.crypto`; RSA (PSS and PKCS#1 v1.5) and
+  Ed25519 verify in-tree on every backend. ML-DSA verification and signing call
+  the provider seam on libcrypto backends and the crypto package's fastpq or
+  in-tree implementation on native (#245). The vendored `fastp`/`fastpq` C and
+  assembly engines are trusted code on supported targets. ztls owns TLS framing,
+  transcripts, alerts, record sequencing, and caller-buffer discipline.
 - **Linux and macOS only.** No Windows. Design for real targets.
 - **Higher-level wrappers are separate.** If someone wants a `net.Stream`
   adapter or an async wrapper, that's a thin layer on top, not baked in.
@@ -56,11 +61,12 @@ Everything else is ours.
 
 - A production profile based on the native backend. Production primitives use
   libcrypto-family/provider-backed implementations. Native capabilities come
-  from `std.crypto` or in-tree code and remain subject to measurement and review
-  (#199). ECDSA P-256/P-384 signing, RSA signature verification, and Ed25519
-  verification are explicit in-tree paths on every backend (#183); the backend
-  seam carries ECDSA P-256/P-384/P-521 verification, P-521 signing, and ML-DSA
-  (#245).
+  from `std.crypto`, in-tree code, and the crypto package's vendored
+  `fastp`/`fastpq` engines and remain subject to measurement and review (#199).
+  ECDSA P-256/P-384 and Ed25519 signing, RSA and Ed25519 verification, and
+  non-TLS ECDSA verification are explicit in-tree paths on every backend (#183);
+  the backend seam carries ECDSA P-256/P-384/P-521 verification for the three
+  TLS schemes, P-521 signing, RSA-PSS signing, and ML-DSA (#245).
 - TLS 1.2 or earlier.
 - DTLS.
 - Post-handshake client authentication.
@@ -200,7 +206,9 @@ The engine has no threads, no callbacks, no I/O. It's a struct you poke.
 - Nonce construction (XOR of IV with sequence number, §5.3)
 - Sequence number tracking per direction
 - Padding stripping (scan from end for non-zero byte to find real ContentType)
-- Key usage limit tracking (§5.5 — 2^24.5 records per key for AES-GCM)
+- Key usage limit tracking (§5.5 — AES-GCM TX application data stops at `2^24`
+  records per key and the wrappers rekey one record before; RX enforces only
+  the `u64` sequence wrap)
 
 **Layer 2 — Handshake state machine**
 - Client path: ClientHello → (HelloRetryRequest?) → ServerHello →
@@ -284,8 +292,8 @@ storage and decide how bytes move.
 At handshake completion a server can hand the connection's remaining life to a
 compact `EstablishedSession` via `ServerHandshake.extractEstablished()` (#115,
 #275): 176 bytes on the OpenSSL lane against the handshake engine's 2,080
-(1,328 / 3,808 on AWS-LC, 1,312 / 3,776 on BoringSSL, and 1,104 / 3,536 on
-native; Zig 0.17.1 aarch64-linux, crypto a6b830f), carrying only the
+(1,328 / 3,808 on AWS-LC, 1,312 / 3,776 on BoringSSL, and 1,168 / 3,632 on
+native; Zig 0.17.1 aarch64-linux, crypto v0.1.0), carrying only the
 directional traffic record layers, the two application traffic secrets,
 KeyUpdate fragment/counter, peer alert, response obligation, and TX latch. The connected record paths are shared
 code (handshake.zig), not a second engine. Extraction is a move: the handshake
@@ -296,8 +304,8 @@ kTLS paths stay on the handshake engine.
 A connected client has the same split through
 `ClientHandshake.extractEstablished()` (#271): the compact
 `EstablishedClientSession` (224 bytes on OpenSSL against the handshake engine's
-1,768 after #274; 1,152 / 3,360 on native) carries the directional traffic
-layers, both
+1,768 after #274; 1,216 / 3,456 on native at crypto v0.1.0) carries the
+directional traffic layers, both
 application traffic secrets plus the RFC 8446 §7.5 resumption master secret,
 negotiated group, post-handshake KeyUpdate and NewSessionTicket flood counters,
 peer alert, response obligation, and TX latch. The client connected record path
@@ -315,16 +323,23 @@ benchmark coverage. AWS-LC remains a first-class architecture target, not an
 afterthought hidden behind an accidental OpenSSL-only design. BoringSSL may be a
 later backend if its API differences are worth supporting directly.
 
-The default native backend supplies its declared primitives from `std.crypto`
-(#199). No performance measurement against libcrypto or independent security
-review exists for native. Production builds must select `-Dcrypto=openssl` or
-`-Dcrypto=aws-lc`. Its capability table rejects primitive and handshake paths
-that lack an implementation. ECDSA P-256/P-384 signing runs in-tree (#183);
-ECDSA P-256/P-384/P-521 verification, P-521 signing, and ML-DSA verification
-call the backend seam (#245). Timing-safe comparison, secure zeroing, and
-randomness are
-acceptable where they keep the code smaller and do not create backend policy or
-algorithm agility divergence.
+The default native backend supplies its declared primitives from `std.crypto`,
+in-tree code, and the pinned crypto package's vendored `fastp`/`fastpq` engines
+on supported targets (#199). The crypto package records two independent reviews
+of its native primitives; the tls integration has a December 2026 audit at
+`39b8473` with fixes landed, but native has not been re-qualified and the only
+committed native-vs-libcrypto AEAD capture predates crypto v0.1.0. Production
+builds must select `-Dcrypto=openssl` or `-Dcrypto=aws-lc`. Its capability table
+rejects primitive and handshake paths that lack an implementation. ECDSA
+P-256/P-384 signing runs in-tree (#183); ECDSA P-256/P-384/P-521 verification,
+P-521 signing, RSA-PSS signing, and ML-DSA call the backend seam (#245).
+Timing-safe comparison, secure zeroing, and randomness are acceptable where they
+keep the code smaller and do not create backend policy or algorithm agility
+divergence. Native ML-DSA signing can reach about 170 KiB of stack (`fastp` up
+to 56 KiB; reserve 192 KiB), lazy curve initialisation is a spin wait that is
+not fork-safe, affected Intel cores require process-wide speculative store
+bypass disablement, and the fastp work pool falls back to `page_allocator`
+when all eight slots are busy.
 
 A libcrypto handshake key schedule uses libcrypto SHA-2 (#138). Stdlib SHA-2
 selects its code at compile time from the target CPU, so a portable build loses
@@ -338,16 +353,20 @@ This changes the memory contract. ztls-owned code still does not allocate, does
 not import `std.heap`, does not own TLS buffers, and does no I/O. A production
 libcrypto-family backend may link libc and may perform backend/provider-owned
 allocation during initialization, context setup, provider fetch, or primitive
-operation depending on the selected library. That behavior must be called out
-honestly and kept behind the crypto backend boundary. Do not describe OpenSSL
-EVP/provider paths as no-allocation.
+operation depending on the selected library. On native, the crypto package's
+`fastp` engine keeps a process-global pool of eight work slots and falls back
+to `std.heap.page_allocator` for a work area of about 70 KiB when all slots are
+busy, so not every primitive buffer is caller-owned. That behavior must be
+called out honestly and kept behind the crypto backend boundary. Do not
+describe OpenSSL EVP/provider paths as no-allocation.
 
 The Sans-I/O boundary is preserved. The backend supplies provider-sensitive
 primitive operations: AEAD, classical key exchange, pure ML-KEM for ztls-owned
 RFC 10024 hybrid KEX and draft-ietf-tls-mlkem standalone KEX, RSA-PSS signing,
 ECDSA P-256/P-384/P-521 verification, P-521 signing, and ML-DSA verification
-and signing (#245). ECDSA P-256/P-384 signing, RSA signature verification, and
-Ed25519 verification are in-tree (#183). Hashing/HMAC/HKDF may stay
+and signing (#245). ECDSA P-256/P-384 and Ed25519 signing, RSA signature
+verification, and Ed25519 verification are in-tree (#183); P-521 signing uses
+fastp on every backend. Hashing/HMAC/HKDF may stay
 on Zig stdlib unless measurement or provider-policy requirements justify a
 facade. The backend does not own sockets, BIOs, trust-store loading,
 certificate policy I/O, application buffers, or handshake state-machine

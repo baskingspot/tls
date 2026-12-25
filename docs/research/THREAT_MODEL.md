@@ -22,8 +22,8 @@ in `NEGATIVE_SPACE.md`.
   `TLS_CHACHA20_POLY1305_SHA256`.
 - Server-authenticated 1-RTT handshake, and client certificate authentication
   in both directions.
-- HelloRetryRequest in memory and in TLS-Anvil. OpenSSL forced-HRR interop is
-  still a gap.
+- HelloRetryRequest in memory and in TLS-Anvil, plus forced-HRR OpenSSL
+  interop in both directions in CI.
 - PSK and session resumption, ticket storage, and binder verification, with
   OpenSSL interop gated in CI.
 - 0-RTT early data with EndOfEarlyData in both directions and OpenSSL interop
@@ -155,8 +155,10 @@ critical Name Constraints extension are rejected, not ignored.
 
 ### Key-exchange invalid-point handling
 
-X25519 arithmetic is delegated to libcrypto, and identity-element shared secrets
-are rejected before they enter the TLS key schedule.
+X25519 arithmetic is delegated to the selected crypto backend (libcrypto on
+libcrypto builds, the crypto package's s2n-bignum or in-tree code on native),
+and identity-element shared secrets are rejected before they enter the TLS key
+schedule.
 
 Evidence:
 
@@ -229,10 +231,17 @@ or backend handles.
 ### Side-channel resistance
 
 The engine does not claim whole-engine constant-time behavior. It uses
-timing-safe comparisons for Finished verify_data and X25519 identity detection,
-and relies on the selected libcrypto-family backend for primitive side-channel
-posture. Cache, power, EM, and backend-internal timing are deployment and
-backend concerns.
+timing-safe comparisons for Finished verify_data and X25519 identity detection.
+Primitive side-channel posture comes from the selected crypto backend where
+operations are provider-backed, and otherwise from the in-tree or vendored
+`fastp`/`fastpq` code in the pinned `baskingspot/crypto` package. The three TLS
+ECDSA verification schemes verify with `EVP_DigestVerify` on libcrypto builds;
+ECDSA P-256/P-384 and Ed25519 signing, RSA and Ed25519 verification, non-TLS
+ECDSA pairings, P-521 signing (fastp on every backend), and ML-DSA run in tree
+or in the crypto package. `fastp` and `fastpq` are outside that package's
+Valgrind constant-time suite, and its readiness page lists the accepted limits.
+Cache, power, EM, and backend-internal timing are deployment and backend
+concerns.
 
 ### Secret erasure and backend compromise
 
@@ -242,8 +251,10 @@ The secret-lifetime audit of the #125 change records that distinction in
 optimized binaries.
 
 `deinit` releases backend contexts. Providers control erasure of backend-owned
-memory. The engine does not implement fallback primitives. A compromised crypto
-backend compromises the engine.
+memory, and the crypto package controls erasure inside its in-tree and
+`fastp`/`fastpq` engines (including its work pool). The engine does not
+implement fallback primitives. A compromise of the linked libcrypto provider or
+of the pinned crypto package compromises the engine.
 
 ### Replay safety for 0-RTT
 
@@ -267,9 +278,9 @@ Exporters and unscheduled extensions are not on the timeline.
 |---|---|---|
 | directoryName name-constraint forms are unsupported: a critical NameConstraints extension rejects, non-critical instances are ignored (RFC 5280 §4.2) | Certificate policy | out of scope; no expansion issue |
 | BoGo is deferred; TLS-Anvil stays outside PR `just ci` but has dedicated server and client workflows | External conformance breadth | `BOGO_DEFERRED.md`, #50 |
-| Oversized SNI hostnames are accepted on the ClientHello parse path (`parseSni`); the encode path caps at 253 octets | Parser hardening | `NEGATIVE_SPACE.md` policy difference, #123 |
-| Finished-with-a-trailing-message and non-Finished-in-`wait_client_finished` negative unit tests are absent | Server state-machine evidence | #124 |
-| EncryptedExtensions has no standalone parser fuzz target | Parser fuzz breadth | #124 |
+| The client has no post-handshake reassembly: a `NewSessionTicket` or `KeyUpdate` split across records returns `UnexpectedEof` | Post-handshake handshake messages | documented limitation; `PRODUCTION_READINESS.md`, `NEGATIVE_SPACE.md` |
+| Native is absent from both TLS-Anvil workflow matrices and has no aarch64-linux CI lane; its recorded Anvil runs are local at `7bb2ed1` with no committed capture | External conformance and architecture coverage | `PRODUCTION_READINESS.md`, evidence log |
+| The native fuzz root omits the stateful handshake, differential X.509 chain, and name-constraints/SAN targets, and the scheduled fuzz workflow has no green run at the fixed HEAD | Parser and state-machine fuzz breadth | `PRODUCTION_READINESS.md`, `.github/workflows/fuzz.yml` |
 | The provider matrix lacks runtime FIPS-provider verification and full facade-direct Wycheproof coverage | Backend diversity | backend tracking issues |
 
 ## Boundary diagram
@@ -288,18 +299,24 @@ tls engine
         | primitive calls and backend-owned contexts
         v
 libcrypto-family backend
-  owns AEAD, X25519, signing, provider internals, primitive side-channel
-  posture, and backend allocation/zeroization behavior
+  owns AEAD, classical and pure ML-KEM key exchange, RSA-PSS signing,
+  ML-DSA (on libcrypto builds), provider internals, primitive side-channel
+  posture for provider operations, and backend allocation/zeroization
 
-in-tree verification
-  owns RSA PKCS#1 v1.5 and RSA-PSS, Ed25519, and the ECDSA hash pairings
-  other than P-256/SHA-256, P-384/SHA-384, and (where fastp compiles)
-  P-521/SHA-512 (#183). The TLS ECDSA schemes verify through the backend
-  sign seam (p256_nistz/fastp on native, EVP_DigestVerify on libcrypto);
-  ML-DSA verifies in the provider (#245)
+in-tree and pinned crypto-package code
+  owns ECDSA P-256/P-384/P-521 and Ed25519 signing, RSA PKCS#1 v1.5 and
+  RSA-PSS verification, Ed25519 verification, the non-TLS ECDSA hash
+  pairings and compressed P-256/P-384 verification, P-521 signing (fastp on
+  every backend), and ML-DSA on native. The three TLS ECDSA schemes verify
+  through the backend sign seam (p256_nistz/fastp on native,
+  EVP_DigestVerify on libcrypto; #183, #237). fastp/fastpq C and assembly
+  are trusted code on supported targets.
 ```
 
 The boundary is narrow: the engine defends the TLS state machine and the record
-protocol over caller-provided buffers. Everything below the primitive API
-belongs to the backend, with RSA, Ed25519, and the other ECDSA hash pairings
-verified in tree. Everything around the engine belongs to the caller.
+protocol over caller-provided buffers. Below the primitive API, libcrypto owns
+the provider-backed operations and the pinned `baskingspot/crypto` package owns
+the in-tree and fastp/fastpq operations; its readiness page lists the
+side-channel and erasure limits. Everything around the engine belongs to the
+caller. Selecting libcrypto does not move ECDSA P-256/P-384 or Ed25519 signing,
+RSA or Ed25519 verification, or P-521 signing into the provider.

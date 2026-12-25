@@ -188,10 +188,14 @@ Signing should stay behind a vtable-shaped interface: scheme + opaque context +
 should expose a backend-neutral function and hide backend-specific public-key
 construction.
 
-Verification satisfies that shape by leaving the backend entirely (#183):
 `certificate.verifySignedContent` takes the scheme and the leaf's
-SubjectPublicKey bits, so no backend key object exists on that path. The
-`verify` shape below is therefore the engine's, not a provider entry point.
+SubjectPublicKey bits and supplies no backend key object. ECDSA
+P-256/P-384/P-521 CertificateVerify and chain verification route through the
+backend sign seam for the three TLS schemes (`p256_nistz`/`fastp` on native,
+`EVP_DigestVerify` on libcrypto); other ECDSA hash pairings and compressed
+P-256/P-384 points stay on `std.crypto`, with strict DER. RSA-PSS and RSA
+PKCS#1 v1.5 verify in tree through `certificate_parser.zig`, and Ed25519
+verifies in tree through `std.crypto.sign.Ed25519` on every backend.
 
 Facade shape:
 
@@ -201,11 +205,16 @@ pub fn verify(scheme: SignatureScheme, pubkey: PublicKey,
 // signing stays behind the existing Signer vtable
 ```
 
-RSA-PSS signing uses `EVP_DigestSign`. ECDSA P-256/P-384 signing runs in-tree
-over std.crypto curve arithmetic, with RFC 6979 nonces on every backend (#82,
-#183). Verification also stays in-tree: CertificateVerify accepts
-rsa_pss_rsae_sha256/384/512 and ECDSA P-256/384. Ed25519 is a
-certificate-chain scheme only, never a CertificateVerify one.
+RSA-PSS signing uses `EVP_DigestSign` on libcrypto and in-tree `crypto.rsa` on
+native. ECDSA P-256/P-384 signing runs in-tree with RFC 6979 nonces on every
+backend (#82, #183): the scalar is copied out of the provider key on libcrypto
+builds and signed over `std.crypto` arithmetic; native P-256 uses
+`std.crypto`/`p256_nistz` and P-384 uses fastp. P-521 signing uses fastp on
+every backend. CertificateVerify accepts ECDSA P-256/P-384/P-521 (where
+compiled fastp backs P-521), RSA-PSS, Ed25519, and ML-DSA (#237, #245);
+Ed25519 is a CertificateVerify scheme as well as a certificate-chain scheme.
+ML-DSA verification and signing call the provider on libcrypto backends and the
+crypto package's fastpq or in-tree implementation on native (#245).
 
 The key-construction caveat below applies to RSA-PSS signing and to private-key
 parsing and storage. ECDSA borrows the scalar from the stored `EVP_PKEY`.
@@ -241,9 +250,16 @@ Algorithm policy is explicit at build time through
 `-Dcrypto-approved-only=true`. The flag narrows the capability table to
 approved algorithms. It does not prove OpenSSL FIPS-provider activation or
 select an AWS-LC FIPS library, and it does not put the library's own crypto
-inside a validated module: verification, the key schedule, all randomness, and
-on OpenSSL the transcript hash and EC key construction run in-tree. BoringSSL
-does not support this policy identity.
+inside a validated module. Operations outside the linked module in every build
+include ECDSA and Ed25519 signing; RSA (PSS and PKCS#1 v1.5) and Ed25519
+verification; ECDSA verification only for non-TLS hash pairings and compressed
+P-256/P-384 points; the TLS key schedule (`crypto.hmac`, `hkdf.zig`); ticket
+sealing (`std.crypto` AES-256-GCM); ephemeral key generation and nonce entropy
+from the crypto package's `entropy.zig`; and on OpenSSL the transcript hash and
+EC key construction. RSA-PSS signing uses the provider RNG for its salt, and
+ML-DSA runs inside the provider on libcrypto builds. P-521 signing uses the
+vendored fastp engine on every backend. BoringSSL does not support this policy
+identity.
 
 ### 6. Memory ownership and backend allocations
 
@@ -260,6 +276,15 @@ does not support this policy identity.
 - **Allocation-free per-op** on AWS-LC/BoringSSL: `EVP_AEAD_CTX_seal/open` after
   init, `X25519`, `HKDF_extract/expand`. This is the no-alloc win that makes
   AWS-LC the clean second backend.
+- **Native fastp work pool and vendored engines.** crypto v0.1.0 compiles
+  vendored `fastp`/`fastpq` C and assembly on supported targets (fastp also on
+  libcrypto builds for P-521 signing). `fastp` keeps a process-global pool of
+  eight work slots and falls back to `std.heap.page_allocator` for about 70 KiB
+  when all slots are busy, so native primitive operations are not all
+  caller-buffered. Reserve 192 KiB of stack for ML-DSA signing (fastp up to
+  56 KiB); lazy curve initialisation is a spin wait that is not fork-safe; on
+  affected Intel cores callers must disable speculative store bypass
+  process-wide.
 
 ### 7. Error mapping
 

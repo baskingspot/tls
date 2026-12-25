@@ -82,19 +82,36 @@ One reader task and one writer task can use a connected `Stream` concurrently.
 This includes green-thread runtimes such as [zio](https://github.com/lalinsky/zio).
 Multiple readers or multiple writers remain unsupported.
 
-RX uses only the receive record layer and its own staging buffers. TX operations
-share one `std.Io.Mutex`, one application-data record buffer, a 27-byte
-control-record buffer, and one pending-write latch. The TX lease covers
-encryption, the full transport write, and `completeWrite()`. Therefore, wire
-order always matches the sequence-number order.
+RX commits only RX-owned state: the receive record layer, the peer-server
+traffic secret, the two flood counters, the peer alert, and a newly owed
+KeyUpdate response. TX commits only TX-owned state: the send record layer, the
+client traffic secret, and the pending-write latch, so a post-handshake control
+record cannot rewind `tx.seq`. TX operations share one `std.Io.Mutex`, one
+application-data record buffer, a 27-byte control-record buffer, and one
+pending-write latch. The TX lease covers encryption, the full transport write,
+and `completeWrite()`. Therefore, wire order always matches the
+sequence-number order.
 
 A received `KeyUpdate(update_requested)` publishes an atomic pending request.
 The reader or the next writer sends `KeyUpdate(update_not_requested)` under the
-old TX key. Application data and `close_notify` wait behind that response.
+old TX key; a writer that observes an obligation recorded before RX publishes
+the flag answers it under the same TX lease and retries instead of poisoning TX.
+Application data and `close_notify` wait behind that response. When the TX key
+is one application record from its AEAD usage limit, the writer likewise sends
+`KeyUpdate(update_not_requested)` before the next application-data record
+(`txKeyUpdateDue()` exposes the check).
 
-A failed transport write permanently poisons TX. The first operation reports the
-transport cause. Later operations report `TxPoisoned`, because the connection
-cannot determine how many encrypted bytes reached the peer.
+A fatal TLS record error on the read path latches the connection: the mapped
+alert is sent under the TX lease where possible, later reads keep reporting the
+latched cause, and later writes fail with `TlsProtocolError`. A failed transport
+write permanently poisons TX. The first operation reports the transport cause.
+Later operations report `TxPoisoned`, because the connection cannot determine
+how many encrypted bytes reached the peer.
+
+The client does not reassemble post-handshake handshake messages split across
+records: a fragmented `NewSessionTicket` or `KeyUpdate` fails the read with
+`TlsProtocolError` (underlying `UnexpectedEof`). Client second-flight
+fragmentation under RFC 8449 is implemented.
 
 Call `abort()` to wake blocked halves without clearing their state. Do not race
 `abort()` with `close()` or `deinit()`. Join both tasks first. The join and
@@ -112,6 +129,8 @@ pub const Verify = union(enum) {
     /// client opening many connections should build one bundle and pass
     /// `.bundle` instead of rescanning the trust store per connection. A store
     /// entry whose DER is malformed fails the load; it does not crash (#177).
+    /// Well-formed certificates tls does not support are skipped, and FIFO or
+    /// device entries are skipped without blocking.
     system_bundle: std.mem.Allocator,
     /// Verify against a caller-owned bundle (pin a root / custom store).
     bundle: *const std.crypto.Certificate.Bundle,
@@ -126,6 +145,13 @@ signature, because that is the only mode that needs one. `connect` is therefore
 `connect(io, sock, options, scratch)` with no phantom allocator parameter and
 no "ignored otherwise" caveat.
 
+On the default native backend, reserve 192 KiB of stack per thread that may sign
+ML-DSA (`fastp` uses up to 56 KiB), account for the non-fork-safe lazy curve
+initialisation and the affected-Intel-core speculative-store-bypass caller
+requirement, and note that crypto v0.1.0's fastp work pool falls back to
+`page_allocator` when all eight slots are busy, so not every primitive buffer is
+caller-owned.
+
 ### Trust anchors
 
 `tls_std.trust_store` is the loader `.system_bundle` uses, and it is public for a
@@ -139,9 +165,23 @@ caller that has its anchors somewhere else:
 
 Malformed DER is rejected before the standard library parses it. A truncated
 certificate in the store is a load error, not a crash: no part of the loader
-hands bytes to std's unchecked DER walk. The PEM framing, base64, and DER
-pre-check are `tls_nonblocking.anchors`, which a caller-driven transport needs
-from the same bytes; the loader here adds the filesystem walk on top.
+hands bytes to std's unchecked DER walk. A well-formed certificate tls does not
+support (unrecognized OID, unsupported version, or unsupported critical
+extension) is skipped and counted instead of aborting the store; one malformed
+DER file in a directory fails that load. FIFOs, devices, directories, and
+symlinks to them are skipped without blocking. The PEM framing, base64, DER
+pre-check, and anchor insertion are `tls_nonblocking.anchors`, which a
+caller-driven transport needs from the same bytes; the loader here adds the
+filesystem walk on top.
+
+`tls_std.trust_store.loadSystem` ignores `SSL_CERT_FILE` and `SSL_CERT_DIR`:
+on macOS it reads the system keychain through std's `rescan`, and on Linux it
+walks the fixed distro paths. Use `tls_nonblocking.anchors.loadSystem` with
+explicit `SystemOptions` if you need path overrides; it never reads the
+environment, `cert_dir` is one directory (colon-separated `SSL_CERT_DIR` lists
+are unsupported), and callers must use their own secure getenv for setuid
+programs. Duplicate-subject roots both remain in the bundle and both anchor
+chains; anchor `notBefore`/`notAfter` is checked against verification time.
 
 ### Buffer configuration
 
@@ -666,8 +706,8 @@ compact established session before it returns. `connect` does the same on the
 client side: the worker scratch holds `ClientHandshake`, reassembly, and the
 leaf public key storage, and the finished connection stores only
 `EstablishedClientSession`. On aarch64 with
-default buffers, a finished `tls.Server` is 66,768 bytes (OpenSSL) / 67,712
-(native) and a finished `tls.Client` is 66,800 / 67,744 — the engine and its
+default buffers, a finished `tls.Server` is 66,768 bytes (OpenSSL) / 67,776
+(native) and a finished `tls.Client` is 66,800 / 67,808 — the engine and its
 reassembly are one per worker, not one per connection, and the TX staging
 buffer is shared with the record buffer.
 

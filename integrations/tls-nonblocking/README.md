@@ -16,6 +16,15 @@ RX can end while TX stays open (RFC 8446 §6.1).
 
 Readiness status lives in [`PRODUCTION_READINESS.md`](../../PRODUCTION_READINESS.md).
 
+On the default native backend, crypto v0.1.0 compiles vendored `fastp` and
+`fastpq` C and assembly. ML-DSA signing can reach about 170 KiB of stack and
+`fastp` up to 56 KiB; reserve 192 KiB per thread that may sign, or keep ML-DSA
+off small-stack fibers. Lazy curve initialisation is a spin wait that is not
+fork-safe, and affected Intel cores require process-wide speculative store
+bypass disablement. The fastp work pool keeps eight process-global slots and
+falls back to `page_allocator` for about 70 KiB when all are busy, so not every
+primitive buffer is caller-owned.
+
 ## Blocking socket client
 
 `SocketClient` drives `Client` over a connected `std.Io.net.Stream`. It presents
@@ -92,6 +101,39 @@ Use `anchors.build(gpa, pem, now_sec)` when the caller wants a complete owned
 store. It returns `NoTrustAnchors` for an empty result and discards every anchor
 if a later PEM block fails. Call `deinit(gpa)` on the returned bundle.
 
+### Trust anchors from the OS store
+
+`anchors.loadSystem(allocator, now_sec, options)` and
+`anchors.addSystemCerts(bundle, gpa, now_sec, options)` load Linux and macOS
+stores without `std.Io` or environment reads. `options` is `SystemOptions`:
+`cert_file` uses one PEM bundle exclusively, `cert_dir` uses one directory, and
+both fall back to the standard distro paths when unset. The loader never calls
+`getenv`: callers that honor `SSL_CERT_FILE` or `SSL_CERT_DIR` read the
+variables themselves and pass the values, because `std.c` getenv is not a secure
+getenv for setuid programs. `cert_dir` is one directory; colon-separated
+`SSL_CERT_DIR` lists are unsupported and fail closed.
+
+Every PEM block passes the DER pre-check. Malformed DER is an error, while a
+well-formed certificate tls does not support (unrecognized OID, unsupported
+version, or unsupported critical extension) is skipped and counted in
+`LoadCounts`; expired certificates are skipped. Non-regular entries (FIFOs,
+devices, directories, including symlinks to them) are skipped without blocking.
+`loadSystem` returns `TrustStoreUnavailable` when nothing usable loads. The
+macOS store used here is `/etc/ssl/cert.pem`, not the keychain:
+`tls_std.trust_store.loadSystem` is a separate loader that ignores
+getenv overrides and reads the macOS keychain on macOS and fixed Linux paths.
+
+### Key log
+
+`Client.Options.key_log` takes an optional `tls.traffic_secrets.KeyLog`
+callback and emits NSS `SSLKEYLOGFILE` lines for early, handshake, and
+application traffic secrets as each level completes. The format helpers
+(`KeyLogLabel`, `max_keylog_line_len`, `formatKeyLogLine`) do no file I/O. The
+client retains the callback's scratch secrets only while the option is set and
+wipes them at `handshake_complete`, on failure (after flushing lines already
+derived), and in `deinit`; the callback owns any file handling and failure
+policy.
+
 ## Connection storage
 
 The caller supplies these disjoint buffers:
@@ -129,10 +171,14 @@ const options: transport.Server.Options = .{
 };
 ```
 
-The server copies the buffered prefix into a free slot once the header proves
-that the legal record cannot fit the ring. Contiguous one-shot AEAD on native
-and all libcrypto-family backends requires this one bounded copy. The slot
-stays pinned while plaintext is borrowed and returns to the pool after the
+The server acquires a slot only once the small ring is full and copies the
+buffered prefix into it. A peer-supplied 5-byte header alone does not hold a
+slot, but a peer that fills the ring with an oversized record's prefix can pin
+one until the record completes or the connection is torn down; enforce a
+per-connection read/handshake deadline and reserve or cap handshaking connections
+if unauthenticated peers must not exhaust the pool. Contiguous one-shot AEAD on
+native and all libcrypto-family backends requires this one bounded copy. The
+slot stays pinned while plaintext is borrowed and returns to the pool after the
 final `consumeApplication(n)`, or on teardown. If all slots are busy, `next()`
 returns `need_overflow_buffer` without consuming or dropping the prefix. Retry
 that connection after another connection releases a slot. Without a pool, a
@@ -197,7 +243,12 @@ Run `zig build footprint` from this directory to measure the server, client,
 established sessions, handshake scratches, and socket-client slots on your
 target. The report excludes shared credentials, trust anchors, optional
 client-certificate storage, and backend allocations. The engine owns no
-allocations. Libcrypto can allocate internally.
+allocations. Libcrypto can allocate internally, and native fastp can allocate
+through its work-pool fallback. On aarch64-linux native at the current HEAD,
+the report measures `Server` 1,312 bytes, `Client` 1,360,
+`EstablishedSession` 1,168, `EstablishedClientSession` 1,216, `ClientHandshake`
+3,456, `Server.HandshakeScratch` 40,832, `Client.HandshakeScratch` 71,904, and
+`SocketClient` 34,928.
 
 ## Readiness loop
 
@@ -231,6 +282,8 @@ through these four calls.
 | `need_output` | Drain `sendBuffer()`, then call `next()` without a readiness wait. |
 | `need_overflow_buffer` | Preserve the connection and retry after another connection releases an overflow slot. |
 | `progress` | Call `next()` again within the work budget. |
+| `issue_ticket` | Server only: seal into caller storage and call `sendSessionTicket()` or `skipSessionTicket()` before extraction; calling `next()` skips and wipes it. |
+| `new_session_ticket` | Client only: borrowed ticket; call `deriveSessionTicket()` while it is fresh. |
 | `handshake_complete` | Check `selectedAlpn()` before application use. |
 | `application_data` | Consume borrowed plaintext with `consumeApplication(n)`. |
 | `early_data` | Apply the replay policy before use, then call `consumeApplication(n)`. |
@@ -241,7 +294,9 @@ through these four calls.
 `next()` processes at most one input record. Decrypted plaintext remains pinned
 until the caller consumes every byte. Partial consumption exposes the remaining
 slice on a later application event. It also prevents input-buffer compaction.
-A required KeyUpdate response can precede that event without a plaintext release.
+A required KeyUpdate response, or an automatic `KeyUpdate(update_not_requested)`
+when the TX key reaches its AEAD usage-limit threshold (`txKeyUpdateDue()`),
+can precede that event without a plaintext release.
 
 A connected server can process input while an unrelated outbound record remains
 partly sent. `need_input` therefore does not imply an empty output buffer.
@@ -271,7 +326,11 @@ byte. This permits `Buffers.out = &.{}`. KeyUpdate responses, fatal alerts, and
 permanent or transient application-output storage.
 
 `WouldBlock` accepts zero bytes. Drain output and call `next()` before a retry.
-A required KeyUpdate response precedes later application output and `closeWrite()`.
+When the TX key is one record from its AEAD usage limit, `write()` and
+`writeWithScratch()` queue `KeyUpdate(update_not_requested)` and return
+`WouldBlock` without accepting plaintext; try again after the output drains.
+A required KeyUpdate response and the automatic rekey precede later application
+output and `closeWrite()`.
 
 `closeWrite()` queues `close_notify` after accepted output. It can return
 `WouldBlock`. Drain output and retry after `next()`. This closes TX only and never

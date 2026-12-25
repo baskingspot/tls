@@ -10,6 +10,14 @@ key-schedule owner for later KeyUpdate messages.
 The package allocates no memory and supports AES-128-GCM, AES-256-GCM, and
 ChaCha20-Poly1305.
 
+On the default native backend, crypto v0.1.0 compiles vendored `fastp` and
+`fastpq` C and assembly. ML-DSA signing can reach about 170 KiB of stack and
+`fastp` up to 56 KiB; reserve 192 KiB per thread that may sign. Lazy curve
+initialisation is a spin wait that is not fork-safe, and affected Intel cores
+require process-wide speculative store bypass disablement. The fastp work pool
+falls back to `page_allocator` when all eight slots are busy, so not every
+primitive buffer is caller-owned.
+
 ## Install
 
 Fetch the root `tls` package, then import its Linux-only `tls_ktls` module:

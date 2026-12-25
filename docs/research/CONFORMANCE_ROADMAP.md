@@ -25,9 +25,8 @@ implemented and remain as the historical record.
   against OpenSSL interop in both roles.
 - tlsfuzzer HRR conversations added to `conformance/` and gated in `just ci`.
 
-**Residual:** OpenSSL forced-HRR interop (a config knob that limits the client's
-offered `key_share` groups such that a real peer can be forced to retry) is not
-gated.
+**Residual:** none for the core HRR path. OpenSSL forced-HRR interop in both
+directions runs in CI (`src/test/interop.zig`).
 
 ---
 
@@ -94,11 +93,18 @@ behavior.
 
 **`record_size_limit` (RFC 8449): implemented for both roles (#238).** Client
 and server configuration negotiate the extension, connected record paths enforce
-inbound and outbound limits across KeyUpdate epochs, and fragmented server
-flights plus OpenSSL interop cover the boundary behavior. The nonblocking server
-also accepts sub-16 KiB caller buffers: compliant peers can be held to an 8 KiB
-ring, while a caller-owned overflow pool handles legal larger records from peers
-that do not implement RFC 8449.
+inbound and outbound limits across KeyUpdate epochs, fragmented server flights,
+and fragmented client second flights with client auth cover the boundary
+behavior. The client has no post-handshake reassembly: a `NewSessionTicket` or
+`KeyUpdate` split across records fails with `error.UnexpectedEof`. OpenSSL 3.5.x
+does not answer the extension; the OpenSSL interop test asserts the negotiated
+state rather than claiming the offer is honored, and no third-party RFC 8449
+peer interop is gated. The nonblocking server also accepts sub-16 KiB caller
+buffers: compliant peers can be held to an 8 KiB ring, while a caller-owned
+overflow pool handles legal larger records from peers that do not implement RFC
+8449. Overflow slots are acquired only once the small ring is full; callers
+must still enforce a per-connection deadline because a peer that fills the ring
+can hold a slot until the record completes or teardown.
 
 **Scope decision:** `max_fragment_length` (RFC 6066) remains outside the
 supported TLS 1.3 surface. Its TLS 1.2-era semantics do not justify

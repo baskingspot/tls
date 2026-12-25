@@ -5,6 +5,87 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+## 2026-12-25 crypto v0.1.0 pin, December audit, and fixes
+
+Scope: the `baskingspot/crypto` v0.1.0 pin (`39b8473`), the independent audit
+of `39b8473` against base `ac38440`, and the fixes that followed in `73a412d`,
+`76e0f81`, `b59ed08`, `d4b59b0`, and `68f926d`, plus the documentation and
+evidence update. Host Linux aarch64, Zig 0.17.1, OpenSSL 3.5.9. Full finding
+record: `docs/slop/reviews/2026-12-25-audit.md`.
+
+- **CI at the pinned commit.** CI run `51756919434` at `39b8473` was green
+  (12m22s), covering the crypto v0.1.0 pin and pointer-based `pkey` handles.
+  The run is the newest CI evidence; no CI run covers the fix commits
+  `73a412d..68f926d` or the documentation commit.
+- **Audit.** Opus 5.6 reviewed five surfaces (claims/evidence, handshake,
+  record/crypto, certificates/keys/trust, wrappers/C ABI) and Claude Mythos 5.2
+  ran two targeted passes (handshake and record/crypto/wrappers). All seven
+  reports returned FIX-FIRST; no critical defect was found. The claims pass
+  found no exploitable engine defect and blocked on documentation, fuzz-gate,
+  and evidence drift. Findings and resolution are itemized in the audit record;
+  every actionable finding is fixed in the commits above except the documented
+  limitations below. No second independent review pass was run against the
+  fixes.
+- **Fuzz gate history.** Scheduled `fuzz.yml` runs `47655253577` (12-06),
+  `49150861513` (12-13), and `50611469262` (12-20) failed in `fuzz: stateful
+  handshake model` with `expected 4, found 0`; the last green run was
+  `46849984363` (12-02) at `7cfcfa7`. The oracle did not reset `ticket_burst`
+  on non-empty server application data even though the engine resets both
+  budgets by design. `68f926d` fixes the oracle, adds the 12-20 reproducer to
+  the corpus, splits cache restore/save with `if: always()`, and adds the
+  `fuzz-native` job. No green scheduled fuzz run exists at the fixed HEAD; a
+  `workflow_dispatch` run must be recorded. The native fuzz root omits the
+  stateful handshake, differential X.509 chain, and name-constraints/SAN
+  targets; those run only in the libcrypto root.
+- **TLS-Anvil and tlsfuzzer.** Latest known scheduled TLS-Anvil runs are client
+  `51603330841` at `3757be8` and server `51348926437` at `f6e8307`, both green;
+  both predate the crypto v0.1.0 pin and the audit fixes. The `anvil-client-c` C
+  ABI job passed on all three backends in `50067049579` (at `47882c7`) and
+  `51603330841` (at `3757be8`; three C summaries: 437/437 finished, 92 passed, 6
+  expected failed, 0 unexpected skips). The native TLS-Anvil runs remain local
+  at `7bb2ed1` (2026-12-02) with no committed capture. The newest tlsfuzzer
+  evidence is CI run `51756919434` at `39b8473`. No TLS-Anvil or tlsfuzzer run
+  covers the fixed HEAD.
+- **Re-measured at fixed HEAD `68f926d` (aarch64-linux, native).** `zig build
+  footprint` in `integrations/tls-nonblocking`: `Server` 1,312, `EstablishedSession`
+  1,168, `Server.HandshakeScratch` 40,832, `Client` 1,360,
+  `EstablishedClientSession` 1,216, `ClientHandshake` 3,456,
+  `Client.HandshakeScratch` 71,904, `SocketClient` 34,928 bytes. A path-dependency
+  probe measured `tls_std.Client` 67,808, `tls_std.Server` 67,776, `Client.Scratch`
+  71,584, `Server.Scratch` 39,008 bytes. `ClientHandshake` 3,456 and
+  `ServerHandshake` 3,632 are the current handshake engines; `EstablishedSession`
+  1,168 and `EstablishedClientSession` 1,216.
+- **Test counts at fixed HEAD.** `zig build test -Dcrypto=native --summary all`
+  passed: main root 1,148 tests (1,140 passed, 8 skipped), core root 16 passed,
+  native socket-interop root 27 tests (26 passed, 1 skipped). `zig build test
+  -Dcrypto=openssl --summary all` passed: 1,267 tests (1,258 passed, 9 skipped),
+  with `errq-alloc-check` and `encrypted-pem-check` passing. `just lint` and
+  `just doc` passed at the documentation commit.
+- **Unresolved limitations documented in the same change.** Client
+  post-handshake reassembly of NewSessionTicket/KeyUpdate split across records is
+  not implemented (client second-flight fragmentation is fixed); native
+  TLS-Anvil matrix and aarch64-linux CI lanes are not added; the native fuzz
+  root omits the three targets above; P-521 tests are skipped under Linux arm64
+  Memcheck via `scripts/check-memory.sh --skip=P-521`; consumer qualification
+  has no committed record after `8814f1e` and the post-candidate features
+  (ML-DSA, standalone ML-KEM, P-521, v0.10.0 state rewrite, December fixes) are
+  listed beside the candidate claim; trust-store loaders have different policies
+  (`tls_std` keychain/fixed paths vs `tls_nonblocking.anchors` explicit
+  `SystemOptions`, no env read, colon `SSL_CERT_DIR` unsupported); AES-GCM TX
+  application data stops at `2^24` records with automatic KeyUpdate one record
+  before in the wrappers and RX enforces only the u64 wrap; crypto v0.1.0 fastp
+  (56 KiB stack) and fastpq (reserve 192 KiB) are vendored C/assembly compiled in,
+  with non-fork-safe lazy curve init, affected-Intel speculative-store-bypass
+  caller requirement, and an 8-slot work pool with `page_allocator` fallback so
+  not every primitive buffer is caller-owned. The crypto package records two
+  independent reviews at `3527720` and `0c7fc5a`; this audit covers the tls
+  integration at `39b8473` plus fixes and does not qualify the fixed HEAD.
+- **Evidence correction.** The 2026-12-10 entry below states "RX never owns TX
+  state" for split `tls_std` halves. At `39b8473` the client control-record path
+  copied the whole engine and wrote TX fields back, which `73a412d` fixed by
+  committing directional fields only; the statement is true only after that
+  fix.
+
 ## 2026-12-23 P-521/SHA-512 ECDSA routing (#237)
 
 Scope: `baskingspot/crypto` pin `b4745c8` to `607c447`, P-521/SHA-512

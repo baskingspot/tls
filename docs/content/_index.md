@@ -14,9 +14,22 @@ Production readiness is tracked per commit in
 Releases are tagged, so pin a version and read the docs at that tag.
 
 **Warning: the default `native` backend is for development and iteration, not
-production.** No independent security review exists for native, and its record
-AEAD is about 5x slower than libcrypto at 4 KiB in the committed comparison.
-Production builds must select `-Dcrypto=openssl` or `-Dcrypto=aws-lc`.
+production.** The `baskingspot/crypto` package records two independent reviews
+of its native primitives, and the `tls` integration has a December 2026 review
+at `39b8473` with fixes landed in subsequent commits. No TLS-Anvil, tlsfuzzer,
+fuzz, or performance run covers the fixed HEAD, there is no aarch64-linux CI
+lane, and native has not been re-qualified. Production builds must select
+`-Dcrypto=openssl` or `-Dcrypto=aws-lc`; selecting libcrypto does not move
+ECDSA P-256/P-384 or Ed25519 signing, RSA or Ed25519 verification, or P-521
+signing out of tree.
+
+Native compiles vendored `fastp` and `fastpq` C and assembly on supported
+targets. ML-DSA signing can reach about 170 KiB of stack and `fastp` up to
+56 KiB; reserve 192 KiB per signing thread. Lazy curve initialisation is a spin
+wait that is not fork-safe, and affected Intel cores require process-wide
+speculative store bypass disablement. The fastp work pool falls back to
+`page_allocator` when all eight slots are busy, so not every primitive buffer is
+caller-owned.
 
 Native does not support encrypted PEM. A native server needs an ECDSA
 P-256/P-384 (or P-521 where the compiled fastp engine backs it), Ed25519,
@@ -140,9 +153,15 @@ engine never calls an allocator.
 - You care where memory comes from. The engine holds no heap state. You give it
   buffers and it uses those, so memory behavior is something to reason about
   rather than profile after the fact.
-- You are on Zig and want TLS without a C crypto library in the default build.
+- You are on Zig and want TLS without a libcrypto dependency in the default build; the default native build still compiles the crypto package's vendored fastp/fastpq C and assembly.
 - You want TLS 1.3 and nothing else. No 1.2 downgrade path, no DTLS, no Windows
   portability layer.
+
+On the default native backend, reserve at least 192 KiB of stack for a thread
+that may sign ML-DSA (fastp uses up to 56 KiB), account for the non-fork-safe
+lazy curve initialisation and speculative-store-bypass caller requirement, and
+do not assume every primitive buffer is caller-owned because the fastp work pool
+falls back to `page_allocator`.
 
 ## Why trust it
 
@@ -150,31 +169,44 @@ The evidence sits in
 [`PRODUCTION_READINESS.md`](https://github.com/baskingspot/tls/blob/main/PRODUCTION_READINESS.md)
 and is recorded per commit. The protocol is checked against RFC 8448 vectors,
 Wycheproof boundary vectors, OpenSSL interop in both directions, and the
-TLS-Anvil and tlsfuzzer conformance suites. The parser and record-decrypt
-surfaces are fuzzed with `just fuzz`. A merge runs three crypto
+TLS-Anvil and tlsfuzzer conformance suites. The parser, record-decrypt, stateful
+handshake, and differential X.509 surfaces are fuzzed; the scheduled native lane
+is a subset and omits the stateful handshake, differential chain, and
+name-constraints/SAN targets, and the scheduled fuzz workflow was red from
+2026-12-06 through 2026-12-20 on an oracle budget bug fixed in `68f926d` (a
+green dispatched run is still pending). A merge runs three crypto
 backends (OpenSSL, AWS-LC, BoringSSL), four transport examples, the C ABI
 example, a distribution smoke test, and valgrind.
 
-Third-party audit status is stated in
-[`SECURITY.md`](https://github.com/baskingspot/tls/blob/main/SECURITY.md).
+Third-party audit status, and the December 2026 independent review record, are
+stated in [`SECURITY.md`](https://github.com/baskingspot/tls/blob/main/SECURITY.md)
+and [`PRODUCTION_READINESS.md`](https://github.com/baskingspot/tls/blob/main/PRODUCTION_READINESS.md).
 
 ## Where the work happens
 
 The engine never calls an allocator. You hand it buffers, it uses those buffers,
-and that is all the memory it touches. The default native backend keeps the
-primitive buffers caller-owned. Explicit libcrypto backends allocate during
-setup and inside their own routines. The engine's own code, the parsing,
-framing, transcript, and record sequencing, allocates nothing on every backend.
+and that is all the memory its own code touches. Explicit libcrypto backends
+allocate during setup and inside their own routines. The default native backend
+also leaves not every primitive buffer caller-owned: crypto v0.1.0's fastp
+engine keeps a process-global pool of eight work slots and falls back to
+`page_allocator` for about 70 KiB when all slots are busy. The engine's own code,
+the parsing, framing, transcript, and record sequencing, allocates nothing on
+every backend.
 
-The protocol path is Zig. AEAD, ECDHE, and the SHA-2 under the key schedule use
-`std.crypto` and in-tree code on the default native backend, or libcrypto when
-an explicit libcrypto backend is selected. ECDSA P-256/SHA-256, P-384/SHA-384,
-and (where the compiled fastp engine backs it) P-521/SHA-512 verification for
-CertificateVerify and certificate chains routes through the selected backend
-(`p256_nistz`/`fastp` on native, `EVP_DigestVerify` on libcrypto). ECDSA
-signing, RSA signature verification, and Ed25519 verification run in-tree;
+The protocol path is Zig. AEAD, ECDHE, SHA-2, in-tree key exchange, and ML-KEM use
+`std.crypto`, in-tree code, and the crypto package's fastp/fastpq engines, or
+libcrypto when an explicit libcrypto backend is selected. ECDSA P-256/SHA-256,
+P-384/SHA-384, and (where the compiled fastp engine backs it) P-521/SHA-512
+verification for CertificateVerify and certificate chains routes through the
+selected backend (`p256_nistz`/`fastp` on native, `EVP_DigestVerify` on
+libcrypto). RSA PSS/PKCS#1 v1.5 verification and Ed25519 verification run
+in-tree on every backend. ECDSA P-256/P-384 signing runs in-tree (std.crypto on
+libcrypto builds; std.crypto/p256_nistz for P-256 and fastp for P-384 on
+native); P-521 signing uses fastp on every backend; Ed25519 signs in-tree.
 ML-DSA verification and signing use the selected backend's implementation. The
-only library C source is at the edge: the partial C ABI and its example.
+library also compiles vendored C and assembly from `baskingspot/crypto` v0.1.0
+(`fastp` for P-384/P-521 and `fastpq` for ML-KEM/ML-DSA on supported targets);
+the partial C ABI and its example are not the only C source in a build.
 
 # Supported surface
 
@@ -196,12 +228,13 @@ is not coming.
 | Key exchange: P-384                      | Supported    | Opt-in; bidirectional OpenSSL 3.6 interop on every non-FIPS backend                                                 |
 | Post-quantum: RFC 10024 hybrid groups    | Supported    | X25519MLKEM768 by default on both roles, plus SecP256r1MLKEM768 and SecP384r1MLKEM1024; OpenSSL-interoperable, upstream tlsfuzzer matrix |
 | Server certificate auth                  | Supported    | Hostname verification, chain validation, leaf policy                                                                |
-| Certificate signatures                   | Supported    | ECDSA P-256/P-384 (P-521 where the compiled fastp engine backs it), RSA PKCS#1 v1.5, RSA-PSS, Ed25519, and ML-DSA-44/65/87; ML-DSA verification and signing use the selected backend   |
+| Certificate signatures                   | Supported    | ECDSA P-256/P-384 (P-521 where the compiled fastp engine backs it), RSA PKCS#1 v1.5, RSA-PSS, Ed25519, and ML-DSA-44/65/87; ML-DSA verification and signing use the selected backend; trust-store loaders install ML-DSA and RSASSA-PSS-signed roots   |
 | Client certificate auth                  | Supported    | Both roles, EKU and KU enforcement, OpenSSL interop                                                                 |
+| Record size limit (RFC 8449)             | Partial      | ClientHello/EncryptedExtensions negotiation, inbound/outbound limits, server-flight and client second-flight fragmentation; the client does not reassemble post-handshake messages split across records, and no third-party RFC 8449 peer interop is gated |
 | External PSK                             | Supported    | `startWithExternalPsk`, `psk_dhe_ke`, no certificates or early data; provisioning is a caller obligation           |
-| Session resumption (PSK)                 | Partial      | Ticket persistence, expiry, rotation, replay rejection, and SNI partitioning are caller obligations                 |
+| Session resumption (PSK)                 | Partial      | Ticket persistence, expiry, rotation, replay rejection, and SNI partitioning are caller obligations; a ticket binds to the full configured reference identity including address literals, and a ticket split across records cannot be consumed by the client |
 | 0-RTT early data                         | Partial      | Offer, accept, reject are proven; accept is gated on the ticket's exact cipher suite, ALPN, and first identity; anti-replay is the caller's, and the engine default is disabled |
-| HelloRetryRequest                        | Supported    | Both roles; forced-HRR OpenSSL interop is not gated                                                                 |
+| HelloRetryRequest                        | Supported    | Both roles; forced-HRR OpenSSL interop in both directions runs in CI                                          |
 | KeyUpdate                                | Supported    | Both directions, both roles                                                                                         |
 | Application data, alerts, `close_notify` | Supported    |                                                                                                                     |
 | kTLS offload                             | Supported    | Linux only; key export and kernel data plane                                                                        |
@@ -211,7 +244,7 @@ Select crypto primitives at build time:
 
 | Backend   | Selection and support                                      |
 | --------- | ---------------------------------------------------------- |
-| Native    | Default. `std.crypto` and in-tree code for development, with no libcrypto |
+| Native    | Default. `std.crypto`, in-tree code, and vendored fastp/fastpq for development, with no libcrypto |
 | OpenSSL   | `-Dcrypto=openssl`. Explicit production libcrypto          |
 | AWS-LC    | `-Dcrypto=aws-lc`. Explicit production libcrypto           |
 | BoringSSL | `-Dcrypto=boringssl`. Explicit libcrypto                   |
@@ -224,8 +257,10 @@ verification with SHA-256/384/512, ML-DSA-44/65/87 chain signatures and
 CertificateVerify, all three RFC 10024 hybrid groups, and both standalone
 ML-KEM groups. It loads unencrypted P-256/P-384 PKCS#8 and SEC1 keys, RSA
 private keys, Ed25519 seeds from PKCS#8, and ML-DSA seeds from a seed-only
-PKCS#8. Encrypted PEM remains unsupported. Production builds must select
-`-Dcrypto=openssl` or `-Dcrypto=aws-lc`.
+PKCS#8; encrypted PEM remains unsupported. P-521 tests are skipped under Linux
+arm64 Memcheck (`scripts/check-memory.sh --skip=P-521`), and no OpenSSL interop,
+TLS-Anvil, tlsfuzzer, or crypto-package constant-time run exercises P-521.
+Production builds must select `-Dcrypto=openssl` or `-Dcrypto=aws-lc`.
 
 The symbol prefix is a packaging choice, not an aws-lc default: nixpkgs
 enables it (`symbolPrefix = "AWS_LC"`, nixpkgs 5.14 and later), while
@@ -243,8 +278,10 @@ this library's own construction. `-Dcrypto-approved-only=true` narrows
 negotiation to approved algorithms for OpenSSL or AWS-LC builds, selected
 explicitly or through `auto`.
 Native rejects that combination. The flag is not a validation: several
-operations run outside the linked module, and `PRODUCTION_READINESS.md` lists
-them. A BoGo conformance runner is deferred.
+operations run outside the linked module, including ECDSA and Ed25519 signing,
+RSA and Ed25519 verification, non-TLS ECDSA verification, the key schedule,
+ticket sealing, and P-521 signing; `PRODUCTION_READINESS.md` lists the complete
+set. A BoGo conformance runner is deferred.
 
 # The buffer model
 
@@ -613,6 +650,18 @@ the connection lifetime. The insecure fixture mode still verifies
 CertificateVerify key possession, but it does not authenticate the chain to any
 trust root.
 
+The two integration trust-store loaders have different OS policies.
+`tls_nonblocking.anchors.loadSystem`/`addSystemCerts` take explicit
+`SystemOptions` (`cert_file`, `cert_dir`) and never read the environment, so a
+setuid caller must apply its own secure getenv; `cert_dir` is one directory and
+colon-separated `SSL_CERT_DIR` lists are unsupported. `tls_std.trust_store.loadSystem`
+ignores `SSL_CERT_FILE`/`SSL_CERT_DIR` and reads the macOS keychain on macOS and
+fixed Linux paths. Both share the PEM decoder: malformed DER fails the load,
+well-formed unsupported certificates are skipped and counted, expired anchors are
+skipped, non-regular files such as FIFOs are skipped without blocking,
+duplicate-subject roots both anchor chains, and anchor validity is checked
+against the verification time.
+
 ## Server session tickets
 
 After verifying client Finished, a server can issue one or more resumable TLS
@@ -802,7 +851,10 @@ one fragment or returns `WouldBlock` without acceptance. `sendBuffer()` and
 storage. `endInput()` reports EOF without a false `close_notify`.
 
 The [integration contract](https://github.com/baskingspot/tls/blob/main/integrations/tls-nonblocking/README.md)
-defines buffer lifetimes and readiness interests. It also covers ALPN and shutdown.
+defines buffer lifetimes and readiness interests. It also covers ALPN and shutdown,
+the `issue_ticket` and `new_session_ticket` events, the `Client.Options.key_log`
+NSS key-log callback, the byte and system trust-anchor loaders, and the
+per-connection deadline callers need when sharing overflow slots.
 
 ## kTLS
 
@@ -823,6 +875,16 @@ The C surface is partial and client only: `include/baskingspot_tls.h`,
 `examples/c_client.c`. The C ABI requires a libcrypto backend and rejects
 `-Dcapi -Dcrypto=native`. It is wired into `just ci` as `capi-ci`.
 
+**Warning:** the only published initializer,
+`baskingspot_tls_client_init_insecure`, does not authenticate the server
+(`insecure_no_chain_anchor`); it is for tests and demonstrations, not
+production. Every emitted-record `out` buffer must be at least
+`BASKINGSPOT_TLS_MAX_RECORD_LEN` bytes. A smaller buffer returns
+`BASKINGSPOT_TLS_ERR_BUFFER_TOO_SHORT`; for `handle_record` this happens after
+the input record was decrypted in place, so that error is not retryable and the
+connection must be closed. `baskingspot_tls_version()` returns the package
+version.
+
 The C names are not the package name. A C symbol namespace has to survive being
 linked into programs that already carry LibreSSL, mbedTLS, or wolfSSL, so it
 names the project rather than the protocol: `baskingspot_tls_*` symbols,
@@ -832,19 +894,22 @@ linker error.
 
 # Performance
 
-Native and libcrypto are measured against each other on one primitive: record
-AEAD. Same host, same harness, a keyed context, direct seal and open calls at
-4 KiB and 16 KiB. libcrypto is 5.1x faster at 4 KiB (665 ns against 3375 ns)
-and 5.5x at 16 KiB (2328 ns against 12898 ns). The gap is the composition:
-libcrypto interleaves the AES rounds with GHASH, and the native path runs CTR
-and GHASH as two passes. Native remains the development backend; libcrypto is
-both the production and the throughput choice.
+The only committed native-vs-libcrypto comparison measures AES-256-GCM seal/open
+over a keyed context on `launchpad` (Neoverse-V3) at revision `94957db`. It
+predates crypto v0.1.0 and is historical, not a current claim. A local
+re-measurement at `39b8473` on the same host (OpenSSL 3.5.9, load average about
+5) measured native at about 0.70-0.77x the OpenSSL time at 4 KiB and 16 KiB; that
+is a measurement under load, not a publishable capture. No current committed
+native capture exists. Native remains the development backend; libcrypto is both
+the production and the throughput choice.
 
 The captures below measure libcrypto builds against libssl and rustls.
 
 It is faster than OpenSSL's libssl on every comparable application-data row
-measured, on x86_64, aarch64, and macOS Apple Silicon. Against rustls it wins on
-AES-GCM on all three, and loses on small ChaCha20 records.
+measured, on x86_64, aarch64, and macOS Apple Silicon. Against rustls it wins
+every AES-GCM row on x86_64 and macOS and 26 of 30 AES-GCM rows on the
+aarch64 `c7g.2xlarge` capture (trailing by 0.7-5.6% on 16B and 128B
+server-to-client rows), and loses on small ChaCha20 records.
 
 Headline row: AES-128-GCM ping-pong at 1350-byte records, near the common MTU
 boundary, from the x86_64 capture
@@ -866,13 +931,18 @@ The evidence is three n=10 captures: a `c7i.2xlarge` (Intel Xeon, x86_64), a
 `c7g.2xlarge` (Graviton3, aarch64), and an M1 Max (macOS). OpenSSL 3.6.3,
 rustls 0.23.4x, Zig 0.15.2 fast mode, captured before the library required Zig
 0.16; the relative deltas stand and the absolute numbers are historical. The
-smallest win over rustls on a comparable AES-GCM row is +69.86% on x86_64,
-+39.30% on aarch64, and +59.51% on macOS. The smallest win over libssl is
-+65.25% on x86_64, +24.16% on aarch64, and +29.87% on macOS. Every comparable
-row carries a confidence interval and p=0.000.
+smallest win over rustls on a comparable AES-GCM row is +69.86% on x86_64 and
++59.51% on macOS; on the canonical aarch64 capture tls wins 26 of 30 AES-GCM
+rows and trails by 0.69-5.60% on the four 16-byte and 128-byte server-to-client
+rows. The smallest win over libssl is +65.25% on x86_64, +24.16% on aarch64, and
++29.87% on macOS. Every comparable row carries a confidence interval and
+p=0.000.
 
 Where it loses:
 
+- **Four AES-GCM rows on aarch64.** On the canonical `c7g.2xlarge` capture,
+  rustls leads by 0.69-5.60% on the 16-byte and 128-byte server-to-client rows;
+  tls wins the other 26 of 30 AES-GCM rows.
 - **Small ChaCha20 records.** On x86_64, rustls is 50% to 56% faster at 16 and
   128 bytes. The samples sit in OpenSSL's ChaCha symbols, not in the framing, so
   this is a backend-primitive gap, not a record-path one. On aarch64 the two tie
@@ -900,3 +970,5 @@ regression gate compares a fresh n=10 capture against the committed baseline
 - **TLS 1.2, DTLS, and Windows.** Out of scope. There is no downgrade target, and the library runs on Linux and macOS only.
 - **Exporters.** Not implemented, and not planned until someone asks for one.
 - **A general io_uring or arbitrary-runtime wrapper.** The in-tree integration packages cover `std.Io` and Linux kTLS without moving transport I/O into the core engine.
+- **Automatic rekey in the bare engine.** The AES-GCM TX limit stops application data at `2^24` records per key with `error.KeyUpdateRequired`; `KeyUpdate` and alerts remain sendable, RX enforces only the `u64` sequence wrap, `tls_std` and `tls_nonblocking` send `KeyUpdate(update_not_requested)` one record before the limit, and direct engine callers use `txKeyUpdateDue()`/`sendKeyUpdate()`.
+- **Post-handshake reassembly on the client.** A `NewSessionTicket` or `KeyUpdate` split across records fails with `error.UnexpectedEof`; the client second flight does fragment under RFC 8449, and the server role reassembles `KeyUpdate`.

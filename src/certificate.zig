@@ -682,7 +682,8 @@ fn verifySignedContent(
 
 /// draft-ietf-tls-mldsa-06 §3.2 — the scheme fixes the parameter set, and the
 /// key and signature lengths must be one FIPS 204 encoding. Verification runs
-/// in the linked provider on libcrypto backends and in `std.crypto` on native.
+/// in the linked provider on libcrypto backends and in the crypto package's
+/// fastpq or in-tree implementation on native.
 fn verifyMlDsa(
     comptime parameter_set: mldsa.ParameterSet,
     pub_key: []const u8,

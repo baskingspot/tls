@@ -349,20 +349,33 @@ harnesses; AWS-LC must remain a first-class design target, with BoringSSL
 possible later behind its own backend if the API surface is worth it.
 
 The default `native` backend is the explicit exception to the libcrypto-only
-backend rule (#199). It is for development and iteration, not production. No
-performance measurement against libcrypto or independent security review exists
-for native. Production builds must select `-Dcrypto=openssl` or
+backend rule (#199). It is for development and iteration, not production, and
+has not been re-qualified. The `baskingspot/crypto` package records two
+independent reviews of its native primitives at refs `3527720` and `0c7fc5a`;
+the `tls` integration has a December 2026 audit record at `39b8473` (reports
+under `docs/slop/reviews/2026-12-25-audit.md`) with fixes in `73a412d`,
+`76e0f81`, `b59ed08`, `d4b59b0`, and `68f926d`. The only committed
+native-vs-libcrypto AEAD capture predates crypto v0.1.0 and is historical; a
+local re-measure at `39b8473` showed native faster under load, not a publishable
+capture. There is no aarch64-linux CI lane and no TLS-Anvil or scheduled-green
+fuzz run at the fixed HEAD. Production builds must select `-Dcrypto=openssl` or
 `-Dcrypto=aws-lc`. `-Dcrypto=auto` remains selectable for libcrypto header
 detection.
 
-Native uses `std.crypto` and in-tree code, with support limited to its
-capability table. It verifies RSA PKCS#1 v1.5 certificate-chain signatures and
-RSA-PSS CertificateVerify with SHA-256/384/512. It loads unencrypted
-P-256/P-384 PKCS#8 and SEC1 keys from PEM and DER, plus Ed25519 seeds from
-PKCS#8 (#215, #216). Native does not support RSA signing, encrypted PEM, or
-ML-KEM-1024. A native server needs an ECDSA P-256/P-384 or Ed25519 credential.
-Native loads Ed25519 keys, verifies Ed25519 chain signatures, and signs and
-verifies Ed25519 CertificateVerify (#237).
+Native uses `std.crypto`, in-tree code, and crypto v0.1.0's vendored `fastp`
+and `fastpq` C/assembly engines on supported targets, with support limited to
+its capability table. It verifies RSA PKCS#1 v1.5 and RSA-PSS chain signatures,
+RSA-PSS CertificateVerify, Ed25519, ECDSA P-256/P-384/P-521 (where fastp
+compiles), and ML-DSA-44/65/87; it signs Ed25519, RSA-PSS, and ML-DSA
+CertificateVerify and loads unencrypted P-256/P-384/P-521 PKCS#8 and SEC1 keys,
+RSA private keys, Ed25519 seeds, and seed-only ML-DSA PKCS#8 keys. ML-KEM-768
+and ML-KEM-1024 and all three RFC 10024 hybrid groups are supported. Encrypted
+PEM remains unsupported (#114). Native callers must account for the fastp/fastpq
+limits: reserve 192 KiB of stack for ML-DSA signing (fastp uses up to 56 KiB),
+lazy curve initialisation is a spin wait that is not fork-safe, affected Intel
+cores require process-wide speculative store bypass disablement, and the fastp
+work pool falls back to `page_allocator` when all eight slots are busy, so not
+all primitive buffers are caller-owned.
 
 The strict no-allocation invariant applies to tls-owned framing, state machine,
 record buffers, and caller-visible TLS I/O. A libcrypto-family production build
