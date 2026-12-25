@@ -26,6 +26,18 @@ pub fn testSigner() !tls.signature.PrivateKey {
     return .fromP256Scalar(scalar[0..32]);
 }
 
+pub fn testP521CertChain() []const []const u8 {
+    return &.{
+        &fixtures.p521_chain_leaf_der,
+        &fixtures.p521_chain_intermediate_der,
+        &fixtures.p521_chain_root_der,
+    };
+}
+
+pub fn testP521Signer() !tls.signature.PrivateKey {
+    return .fromPemAuto(fixtures.ec_p521_key_pem);
+}
+
 pub fn testMldsaCertDer() []const u8 {
     return &fixtures.mldsa65_leaf_mldsa_der;
 }

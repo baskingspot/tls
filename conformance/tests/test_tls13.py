@@ -192,6 +192,26 @@ def test_tls13_rsa_pss_handshake_and_application_echo(rsa_server):
 
 
 @pytest.fixture
+def p521_server(start_tls_server):
+    return start_tls_server(credential="p521")
+
+
+@pytest.mark.requires_capability(
+    "private_key.p521",
+    "certificate_signature.ecdsa_secp521r1_sha512",
+    "certificate_verify.ecdsa_secp521r1_sha512",
+)
+def test_tls13_p521_handshake_and_application_echo(p521_server):
+    run_echo_conversation(
+        p521_server,
+        CIPHERS,
+        signature_schemes=[SignatureScheme.ecdsa_secp521r1_sha512],
+        signature_schemes_cert=[SignatureScheme.ecdsa_secp521r1_sha512],
+        cv_sig_alg=SignatureScheme.ecdsa_secp521r1_sha512,
+    )
+
+
+@pytest.fixture
 def mldsa_server(start_tls_server):
     return start_tls_server(credential="mldsa")
 

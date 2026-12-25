@@ -21,7 +21,7 @@ const hybrid_groups = blk: {
     break :blk groups[0..count].*;
 };
 
-const Credential = enum { ecdsa, rsa, mldsa };
+const Credential = enum { ecdsa, rsa, mldsa, p521 };
 const EarlyDataMode = enum { off, decline, accept };
 const ConnectionAction = enum { open, closed };
 
@@ -156,6 +156,12 @@ fn printCapabilities() void {
         key.deinit();
         break :blk true;
     });
+    // P-521 signing is fastp-backed on native and provider-backed on libcrypto.
+    printCapability("private_key", "p521", blk: {
+        var key = harness.testP521Signer() catch break :blk false;
+        key.deinit();
+        break :blk true;
+    });
     const classical_groups = [_]tls.kex.NamedGroup{ .x25519, .secp256r1, .secp384r1 };
     for (classical_groups) |group| {
         printGroupCapability("client", group, tls.capabilities.supportsGroup(.client, group));
@@ -184,6 +190,7 @@ fn readCredential(env: *std.process.Environ.Map) !Credential {
     if (mem.eql(u8, value, "ecdsa")) return .ecdsa;
     if (mem.eql(u8, value, "rsa")) return .rsa;
     if (mem.eql(u8, value, "mldsa")) return .mldsa;
+    if (mem.eql(u8, value, "p521")) return .p521;
     return error.UnknownCredential;
 }
 
@@ -218,15 +225,17 @@ fn handleConnection(
         .ecdsa => try harness.testSigner(),
         .rsa => try harness.testRsaSigner(),
         .mldsa => try harness.testMldsaSigner(),
+        .p521 => try harness.testP521Signer(),
     };
     defer signer.deinit();
 
     // RFC 8446 §5.1 — provide storage for fragmented ClientHello reassembly.
     var reassembly_buf: [tls.ServerHandshake.ch_reassembly_buffer_size]u8 = undefined;
-    const cert_der = switch (credential) {
-        .ecdsa => harness.testCertDer(),
-        .rsa => harness.testRsaCertDer(),
-        .mldsa => harness.testMldsaCertDer(),
+    const cert_chain: []const []const u8 = switch (credential) {
+        .ecdsa => &.{harness.testCertDer()},
+        .rsa => &.{harness.testRsaCertDer()},
+        .mldsa => &.{harness.testMldsaCertDer()},
+        .p521 => harness.testP521CertChain(),
     };
     var hs: tls.ServerHandshake = .init(
         .{
@@ -237,7 +246,7 @@ fn handleConnection(
                 .lookup = TicketState.lookup,
             },
             .early_data_skip_limit = ticket_state.skip_limit,
-            .credentials = .{ .single = try .init(.init(&.{cert_der}), signer.signer()) },
+            .credentials = .{ .single = try .init(.init(cert_chain), signer.signer()) },
         },
         .{
             .keypairs = .initWithP256P384(try .generate(), try .generate(), try .generate()),

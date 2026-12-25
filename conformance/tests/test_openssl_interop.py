@@ -37,34 +37,38 @@ def _read_until(proc: subprocess.Popen, expected: bytes) -> bytes:
     return bytes(output)
 
 
-def _generate_certificate(directory: Path, curve: str = "P-256", subject: str = "localhost"):
+def _generate_certificate(
+    directory: Path,
+    curve: str = "P-256",
+    subject: str = "localhost",
+    digest: str | None = None,
+):
     directory.mkdir(parents=True, exist_ok=True)
     cert = directory / "cert.pem"
     key = directory / "key.pem"
-    subprocess.run(
-        [
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            f"ec_paramgen_curve:{curve}",
-            "-keyout",
-            str(key),
-            "-out",
-            str(cert),
-            "-days",
-            "1",
-            "-nodes",
-            "-subj",
-            f"/CN={subject}",
-            "-addext",
-            "subjectAltName=DNS:localhost",
-        ],
-        capture_output=True,
-        check=True,
-    )
+    command = [
+        "openssl",
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        f"ec_paramgen_curve:{curve}",
+        "-keyout",
+        str(key),
+        "-out",
+        str(cert),
+        "-days",
+        "1",
+        "-nodes",
+        "-subj",
+        f"/CN={subject}",
+        "-addext",
+        "subjectAltName=DNS:localhost",
+    ]
+    if digest is not None:
+        command.append(f"-{digest}")
+    subprocess.run(command, capture_output=True, check=True)
     return cert, key
 
 
@@ -391,6 +395,40 @@ def test_tls_client_exchanges_application_data_with_openssl_server(tmp_path):
         _stop(server)
 
 
+@pytest.mark.requires_capability(
+    "private_key.p521",
+    "certificate_signature.ecdsa_secp521r1_sha512",
+    "certificate_verify.ecdsa_secp521r1_sha512",
+)
+def test_openssl_client_exchanges_application_data_with_p521_tls_server(start_tls_server):
+    tls_server = start_tls_server(credential="p521")
+    payload = b"tls-server-openssl-client\n"
+    client = subprocess.Popen(
+        [
+            "openssl",
+            "s_client",
+            "-connect",
+            f"127.0.0.1:{tls_server['port']}",
+            "-tls1_3",
+            "-alpn",
+            "http/1.1",
+            "-quiet",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=0,
+    )
+    try:
+        assert client.stdin is not None
+        os.write(client.stdin.fileno(), payload)
+        client.stdin.close()
+        output = _read_until(client, payload)
+        assert payload in output, output.decode(errors="replace")
+    finally:
+        _stop(client)
+
+
 @pytest.mark.requires_capability("client_group.x25519", "certificate_verify.ecdsa_secp256r1_sha256")
 def test_tls_client_verifies_openssl_chain_and_hostname(tmp_path):
     cert, key = _generate_certificate(tmp_path)
@@ -557,6 +595,22 @@ def test_tls_client_verifies_rsa_pss_sha512_certificate_verify_from_openssl(tmp_
 @pytest.mark.requires_capability("client_group.x25519", "certificate_verify.ecdsa_secp384r1_sha384")
 def test_tls_client_verifies_p384_certificate_verify_from_openssl(tmp_path):
     cert, key = _generate_certificate(tmp_path, curve="P-384")
+    server, port = _start_openssl_server(cert, key)
+    client = _start_tls_client(port, ca_file=cert, host_name="localhost")
+    try:
+        _assert_application_exchange(server, client)
+    finally:
+        _stop(client)
+        _stop(server)
+
+
+@pytest.mark.requires_capability(
+    "client_group.x25519",
+    "certificate_signature.ecdsa_secp521r1_sha512",
+    "certificate_verify.ecdsa_secp521r1_sha512",
+)
+def test_tls_client_verifies_p521_certificate_verify_from_openssl(tmp_path):
+    cert, key = _generate_certificate(tmp_path, curve="P-521", digest="sha512")
     server, port = _start_openssl_server(cert, key)
     client = _start_tls_client(port, ca_file=cert, host_name="localhost")
     try:
