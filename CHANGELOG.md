@@ -5,6 +5,14 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-25
+
+### Fixed
+
+- The approved-only test build uses the build's leading group in the
+  `encodeRetry` extra-extensions test, so `just check-approved-builds` passes
+  under OpenSSL and AWS-LC.
+
 ## [0.11.0] - 2026-12-25
 
 ### Added
