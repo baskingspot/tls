@@ -121,8 +121,8 @@ scratch: ?*HandshakeScratch,
 session: tls.EstablishedClientSession,
 /// Selected ALPN protocol, borrowed from the caller's offered list.
 alpn: ?[]const u8,
-/// SNI name (null for none or an address literal), captured for ticket
-/// derivation after extraction. Borrowed from `Options.host_name`.
+/// Full reference identity from `Options.host_name` (literals included),
+/// captured for ticket binding after extraction. Borrowed from the caller.
 server_name: ?[]const u8,
 records: RecordBuffer,
 out: []u8,
@@ -135,12 +135,6 @@ failure: ?Error,
 fatal_alert: ?alert.Description,
 /// ClientHello has been produced and handed to the driver.
 started: bool,
-
-fn sniName(host_name: ?[]const u8) ?[]const u8 {
-    const name = host_name orelse return null;
-    if (tls.Certificate.Parsed.isAddressLiteral(name)) return null;
-    return name;
-}
 
 /// Initialize in its final slot with one connection's fresh keys and storage.
 /// This performs no handshake or transport I/O: the ClientHello is produced by
@@ -182,7 +176,7 @@ pub fn init(
         .scratch = scratch,
         .session = undefined,
         .alpn = null,
-        .server_name = sniName(options.host_name),
+        .server_name = options.host_name,
         .records = .init(buffers.record),
         .out = buffers.out,
         .pending_send = &.{},

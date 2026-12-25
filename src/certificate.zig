@@ -152,7 +152,7 @@ pub fn parseClientCertificate(
         return error.UnexpectedCertificateRequestContext;
 
     const list_len = r.assumeRead(u24);
-    if (r.remaining().len < list_len) return error.UnexpectedEof;
+    if (r.remaining().len != list_len) return error.UnexpectedEof;
     if (list_len == 0) return .empty;
 
     const list_end = r.end + list_len;
@@ -196,7 +196,7 @@ pub fn parseClientChain(
 
     const list_len = r.assumeRead(u24);
     if (list_len == 0) return error.EmptyCertificateList;
-    if (r.remaining().len < list_len) return error.UnexpectedEof;
+    if (r.remaining().len != list_len) return error.UnexpectedEof;
 
     const list_end = r.end + list_len;
     var cert_index: usize = 0;
@@ -382,7 +382,7 @@ pub fn parse(msg: []const u8, policy: Policy) ParseError![]const u8 {
 
     const list_len = r.assumeRead(u24);
     if (list_len == 0) return error.EmptyCertificateList;
-    if (r.remaining().len < list_len) return error.UnexpectedEof;
+    if (r.remaining().len != list_len) return error.UnexpectedEof;
 
     const list_end = r.end + list_len;
     var cert_index: usize = 0;
@@ -871,7 +871,7 @@ fn verifySignature(
     const scheme = try certificateVerifyScheme(msg);
     r.assumeSkip(4 + 2);
     const sig_len = r.assumeRead(u16);
-    if (r.remaining().len < sig_len) return error.UnexpectedEof;
+    if (r.remaining().len != sig_len) return error.UnexpectedEof;
     const sig = r.assumeReadSlice(sig_len);
 
     // RFC 8446 §4.4.3 — the signed content is the context string followed by
@@ -3803,4 +3803,74 @@ test "fuzz: CertificateVerify verification only with well-formed messages" {
     try verifyFuzzSeed(corpus[8]);
 
     try fuzz_compat.fuzzBytes(fuzzVerifyCertificateVerify, {}, .{ .corpus = &corpus });
+}
+
+// RFC 8446 §4.4.2 — the certificate_list vector must consume the body to
+// exactly its end; trailing bytes inside the body are rejected by every
+// Certificate parser.
+test "parse: rejects trailing bytes after the certificate list" {
+    var buf: [2048]u8 = undefined;
+    const msg = buildCertMsg(&buf, fixtureCertDer());
+    var trailing: [2049]u8 = undefined;
+    @memcpy(trailing[0..msg.len], msg);
+    trailing[msg.len] = 0x00;
+    const total = msg.len + 1;
+    const body_len: u24 = @intCast(total - 4);
+    trailing[1] = @truncate(body_len >> 16);
+    trailing[2] = @truncate(body_len >> 8);
+    trailing[3] = @truncate(body_len);
+    var policy: Policy = .init;
+    policy.insecure_no_chain_anchor = true;
+
+    // The empty client list path returns early, so cover it separately below.
+    try testing.expectError(error.UnexpectedEof, parse(trailing[0..total], policy));
+    try testing.expectError(
+        error.UnexpectedEof,
+        parseClientChain(trailing[0..total], &.{}, policy),
+    );
+    try testing.expectError(
+        error.UnexpectedEof,
+        parseClientCertificate(trailing[0..total], &.{}),
+    );
+
+    var empty_out: [64]u8 = undefined;
+    const empty_msg = try encode(&empty_out, &.{}, &.{});
+    var empty_trailing: [65]u8 = undefined;
+    @memcpy(empty_trailing[0..empty_msg.len], empty_msg);
+    empty_trailing[empty_msg.len] = 0x00;
+    const empty_total = empty_msg.len + 1;
+    const empty_body_len: u24 = @intCast(empty_total - 4);
+    empty_trailing[1] = @truncate(empty_body_len >> 16);
+    empty_trailing[2] = @truncate(empty_body_len >> 8);
+    empty_trailing[3] = @truncate(empty_body_len);
+    try testing.expectError(
+        error.UnexpectedEof,
+        parseClientCertificate(empty_trailing[0..empty_total], &.{}),
+    );
+}
+
+// RFC 8446 §4.4.3 — CertificateVerify's signature vector must consume the
+// message exactly; trailing bytes are rejected.
+test "verifyCertificateVerify: rejects trailing bytes after the signature" {
+    var cert_buf: [1024]u8 = undefined;
+    const pub_key = try parse(buildCertMsg(&cert_buf, ed25519CertDer()), testPolicy(.{
+        .insecure_no_chain_anchor = true,
+        .now_sec = 1_796_300_000,
+    }));
+    var cv_buf: [128]u8 = undefined;
+    const cv = buildEd25519CvMsg(&cv_buf, .server, &test_transcript_hash);
+    var with_trailing: [130]u8 = undefined;
+    @memcpy(with_trailing[0..cv.len], cv);
+    with_trailing[cv.len] = 0xde;
+    with_trailing[cv.len + 1] = 0xad;
+    try testing.expectError(
+        error.UnexpectedEof,
+        verifyCertificateVerify(
+            .server,
+            with_trailing[0 .. cv.len + 2],
+            pub_key,
+            &test_transcript_hash,
+            null,
+        ),
+    );
 }

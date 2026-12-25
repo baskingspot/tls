@@ -920,7 +920,7 @@ test "acceptClientHello: emits ServerHello and installs handshake keys" {
     if (offers_x25519) {
         try testing.expectEqualSlices(
             u8,
-            &hs.core.keypairs.?.x25519.public_key.data,
+            &server_keypair.public_key.data,
             parsedShareBytes(sh),
         );
     } else {
@@ -1057,7 +1057,9 @@ test "acceptClientHello: X25519 selection derives only the deferred X25519 key" 
     const sh = try deferredServerHello(&hs, .init(test_p256_seed_b), .x25519, &out);
     defer hs.deinit();
     try testing.expectEqual(NamedGroup.x25519, hs.core.negotiatedGroup().?);
-    try testing.expect(hs.core.keypairs.?.derived.eql(.init(.{ .x25519 = true })));
+    // ServerHello commit wipes the ephemeral keypairs; the wire share proves
+    // the selected X25519 key was derived.
+    try testing.expect(hs.core.keypairs == null);
     try testing.expectEqualSlices(u8, &test_x25519_public, sh.key_share.x25519);
 }
 
@@ -1071,8 +1073,7 @@ test "acceptClientHello: P-256 selection never derives the deferred X25519 key" 
     const sh = try deferredServerHello(&hs, .init(test_p256_seed_b), .secp256r1, &out);
     defer hs.deinit();
     try testing.expectEqual(NamedGroup.secp256r1, hs.core.negotiatedGroup().?);
-    try testing.expect(hs.core.keypairs.?.derived.eql(.init(.{ .p256 = true })));
-    try testing.expect(mem.allEqual(u8, &hs.core.keypairs.?.x25519.public_key.data, 0));
+    try testing.expect(hs.core.keypairs == null);
     try testing.expectEqualSlices(u8, &expected.public_key.data, sh.key_share.secp256r1);
     try testing.expectEqual(.wait_client_finished, hs.state());
 }
@@ -1085,8 +1086,9 @@ test "acceptClientHello: an invalid deferred P-256 scalar is redrawn" {
     const sh = try deferredServerHello(&hs, .init(@splat(0)), .secp256r1, &out);
     defer hs.deinit();
     try testing.expectEqual(NamedGroup.secp256r1, hs.core.negotiatedGroup().?);
-    const check = try p256.KeyPair.fromSecret(hs.core.keypairs.?.p256.secret_key);
-    try testing.expectEqualSlices(u8, &check.public_key.data, sh.key_share.secp256r1);
+    try testing.expect(hs.core.keypairs == null);
+    try testing.expectEqual(p256.public_length, sh.key_share.secp256r1.len);
+    try testing.expectEqual(@as(u8, 0x04), sh.key_share.secp256r1[0]);
 }
 
 // RFC 8446 §4.2.8.2, §7.1 — client and server derive matching handshake keys
@@ -11475,29 +11477,20 @@ test "in-memory classical handshake on deferred keypairs reaches app data" {
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
     const first_group = firstFlightGroupForTest();
     try testing.expectEqual(first_group, server.core.negotiatedGroup().?);
-    const expected_derived: std.EnumSet(KeyPairs.Public) = if (first_group == .x25519)
-        .init(.{ .x25519 = true })
-    else
-        .init(.{ .p256 = true });
-    try testing.expect(server.core.keypairs.?.derived.eql(expected_derived));
-
-    try finishInMemoryHandshake(&client, &server, server_out[0..sh_record.len]);
-    // Derivation happened once, and the selected public key survives the
-    // handshake.
+    try testing.expect(server.core.keypairs == null);
+    const sh_header = try frame.parseHeader(server_out[0..sh_record.len]);
+    const sh = try server_hello.parse(
+        server_out[frame.header_len..][0..sh_header.length()],
+    );
     if (first_group == .x25519) {
-        try testing.expectEqualSlices(
-            u8,
-            &test_x25519_public,
-            &server.core.keypairs.?.x25519.public_key.data,
-        );
+        try testing.expectEqualSlices(u8, &test_x25519_public, sh.key_share.x25519);
     } else {
         const expected = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_b));
-        try testing.expectEqualSlices(
-            u8,
-            &expected.public_key.data,
-            &server.core.keypairs.?.p256.public_key.data,
-        );
+        try testing.expectEqualSlices(u8, &expected.public_key.data, sh.key_share.secp256r1);
     }
+
+    try finishInMemoryHandshake(&client, &server, server_out[0..sh_record.len]);
+    try testing.expect(server.core.keypairs == null);
 }
 
 // draft-ietf-tls-mlkem §4.1 — server standalone KEM policy accepts only
@@ -11727,7 +11720,7 @@ test "in-memory RFC 10024 hybrid group matrix reaches app data" {
         var server_out: [4096]u8 = undefined;
         const sh_record = try server.acceptClientHello(ch_record, &server_out);
         try testing.expectEqual(group, server.core.negotiatedGroup().?);
-        try testing.expect(server.core.keypairs.?.derived.eql(case.derived));
+        try testing.expect(server.core.keypairs == null);
 
         try finishInMemoryHandshake(&client, &server, server_out[0..sh_record.len]);
     }
@@ -11881,7 +11874,7 @@ test "RFC 10024 hybrid group matrix negotiates through HRR" {
 
         const sh_record = try server.acceptClientHello(ch2_record, &server_out);
         try testing.expectEqual(group, server.core.negotiatedGroup().?);
-        try testing.expect(server.core.keypairs.?.derived.eql(case.derived));
+        try testing.expect(server.core.keypairs == null);
         _ = try client.handleRecord(server_out[0..sh_record.len], &client_out);
         try testing.expectEqual(group, client.core.retryGroup().?);
     }
@@ -12042,11 +12035,7 @@ test "in-memory HRR round trip reaches app data" {
     // Server accepts ClientHello2 and emits ServerHello.
     const sh_record = try server.acceptClientHello(ch2_record[0..ch2_msg.len], &server_out);
     try testing.expectEqual(.wait_client_finished, server.state());
-    const expected_derived: std.EnumSet(KeyPairs.Public) = if (first_group == .x25519)
-        .init(.{ .x25519 = true })
-    else
-        .init(.{ .p256 = true });
-    try testing.expect(server.core.keypairs.?.derived.eql(expected_derived));
+    try testing.expect(server.core.keypairs == null);
     // Client processes the real ServerHello (post-HRR).
     try client.processServerHello(sh_record[frame.header_len..]);
 
@@ -13700,4 +13689,127 @@ test "external PSK: both roles report isResumed() == false" {
     try testing.expect(server.core.selectedPsk() != null);
     try testing.expect(!client.isResumed());
     try testing.expect(!server.isResumed());
+}
+
+// Native ML-KEM key handles carry the FIPS 203 private seed inline. The
+// ServerHello commit moves the handle into retired state and overwrites the
+// phase union with a smaller variant; the source bytes must be wiped so the
+// seed does not survive in the union tail or past deinit. M-1.
+test "native: standalone ML-KEM seed is wiped when ServerHello commits" {
+    if (comptime backend.active != .native) return error.SkipZigTest;
+    if (!capabilities.supportsKemGroup(.client, .mlkem768) or
+        !capabilities.supportsKemGroup(.server, .mlkem768)) return error.SkipZigTest;
+
+    const enabled = [_]NamedGroup{.mlkem768};
+    var keypairs: KeyPairs = try .init(.generate());
+    defer keypairs.secureZero();
+    var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
+        .keypairs = keypairs,
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .hybrid = .empty,
+        .kem_groups = &enabled,
+        .key_share_groups = &enabled,
+    });
+    client.core.policy.insecure_no_chain_anchor = true;
+    defer client.deinit();
+    var client_out: [4096]u8 = undefined;
+    const ch_record = try client.start(&client_out);
+    client.completeWrite();
+
+    const key = client.core.phase.wait_server_hello.standalone_kem_keys[0].?;
+    const seed = key.mlkem_key.key.seed;
+
+    var server: ServerHandshake = .init(
+        .{ .kem_groups = &enabled },
+        try testConfig(.generate()),
+    );
+    defer server.deinit();
+    var server_out: [4096]u8 = undefined;
+    const sh_record = try server.acceptClientHello(ch_record, &server_out);
+    try client.processServerHello(sh_record[frame.header_len..]);
+    try testing.expectEqual(ClientHandshake.State.wait_ee, client.state());
+    try testing.expectEqual(@as(?usize, null), mem.find(u8, mem.asBytes(&client), seed[0..]));
+    try testing.expect(client.core.keypairs == null);
+}
+
+// RFC 8449 §4, RFC 8446 §4.4.2-§4.4.4 — with a small negotiated
+// record_size_limit and client authentication, the client's second flight
+// (Certificate + CertificateVerify + Finished) must be split across records
+// instead of failing with PlaintextTooLarge, and the server reassembles it.
+test "record_size_limit: fragmented client second flight completes with client auth" {
+    const client_keypair: x25519.KeyPair = .generate();
+    const server_keypair: x25519.KeyPair = .generate();
+
+    var client_reassembly: [ClientHandshake.recommended_handshake_storage]u8 = undefined;
+    var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
+        .keypairs = try .init(client_keypair),
+        .host_name = "ztls.server.test",
+        .now_sec = 0,
+        .random = .zero,
+        .insecure_no_chain_anchor = true,
+        .record_size_limit = 256,
+        .reassembly = &client_reassembly,
+    });
+    defer client.deinit();
+    var client_signer: signature.PrivateKey = try .fromP256Scalar(clientEcdsaScalar()[0..32]);
+    defer client_signer.deinit();
+    client.core.credentials = try .init(.init(&.{clientEcdsaCertDer()}), client_signer.signer());
+
+    var client_out: [4096]u8 = undefined;
+    const ch_record = try client.start(&client_out);
+    client.completeWrite();
+
+    var server_cert_storage: [1024]u8 = undefined;
+    var server_reassembly: [ch_reassembly_buffer_size]u8 = undefined;
+    var server: ServerHandshake = .init(
+        .{
+            .client_auth = .required,
+            .insecure_no_client_chain_anchor = true,
+            .record_size_limit = 256,
+        },
+        .{
+            .keypairs = try .init(server_keypair),
+            .random = .zero,
+            .leaf_key_storage = &test_server_leaf_key_storage,
+            .client_cert_buffer = &server_cert_storage,
+        },
+    );
+    defer server.deinit();
+    server.bindStorage(.{ .reassembly = &server_reassembly });
+    var server_out: [4096]u8 = undefined;
+    const sh_record = try server.acceptClientHello(ch_record, &server_out);
+    try client.processServerHello(sh_record[frame.header_len..]);
+
+    var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
+    defer signer.deinit();
+    var plaintext: [4096]u8 = undefined;
+    const flight_record = try sendAuthenticatedScenario(
+        &server,
+        &.{serverEcdsaCertDer()},
+        signer.signer(),
+        &plaintext,
+        &server_out,
+    );
+    try testing.expect(try expectProtectedRecordLimit(flight_record, 256) > 1);
+    const client_finished = try clientAcceptServerFlight(&client, flight_record, &client_out, 256);
+    try testing.expect(try expectProtectedRecordLimit(client_finished, 256) > 1);
+    client.completeWrite();
+
+    var rest = client_finished;
+    while (rest.len != 0) {
+        const header = try frame.parseHeader(rest);
+        const record_len = frame.header_len + @as(usize, header.length());
+        var record_buf: [512]u8 = undefined;
+        @memcpy(record_buf[0..record_len], rest[0..record_len]);
+        const event = try server.handleRecord(record_buf[0..record_len], &server_out);
+        try testing.expect(event == .none);
+        rest = rest[record_len..];
+    }
+    try testing.expectEqual(.connected, server.state());
+    try testing.expect(client.isConnected());
+    try testing.expectEqualSlices(u8, clientEcdsaCertDer(), server.clientCertificateDer().?);
 }

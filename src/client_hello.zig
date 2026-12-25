@@ -834,6 +834,8 @@ pub const RetryEncodeError = error{
     IdentityTooLong,
     InvalidBinderLength,
     ExtensionTooLong,
+    ReservedExtension,
+    DuplicateExtension,
     /// `selected_group` is one the caller gave no key for, or the hybrid
     /// policy does not carry a share for it.
     UnsupportedGroup,
@@ -922,6 +924,9 @@ pub const RetryParams = struct {
     advertised_groups: ?[]const NamedGroup = null,
     /// RFC 8446 §4.1.2 requires the RFC 8449 offer to survive a retry.
     record_size_limit: ?u16 = null,
+    /// Extensions carried verbatim in ClientHello1 must stay in ClientHello2
+    /// (RFC 8446 §4.1.2); `pre_shared_key` stays reserved for the PSK tail.
+    extra_extensions: []const extension_type.ExtraExtension = &.{},
     /// A compatible PSK stays in ClientHello2 with a recomputed binder.
     /// RFC 8446 §4.2.11.2.
     psk: ?RetryPsk = null,
@@ -963,6 +968,7 @@ fn retryExtensionsLen(params: RetryParams) RetryEncodeError!u16 {
         ext_header_len + 2 + ks +
         ext_psk_kem_len +
         (if (params.record_size_limit != null) record_size_limit_ext_len else 0) +
+        try extension_type.extraExtensionsLen(params.extra_extensions) +
         cookie_len +
         psk_len;
     if (total > std.math.maxInt(u16)) return error.ExtensionTooLong;
@@ -999,6 +1005,7 @@ fn validateRetryParams(params: RetryParams) RetryEncodeError!void {
     if (params.record_size_limit) |limit| {
         if (limit < min_record_size_limit) return error.RecordSizeLimitTooSmall;
     }
+    try extension_type.validateExtraExtensions(params.extra_extensions);
     if (params.cookie) |c| {
         // A zero-length cookie carries no data, so it is a caller bug rather
         // than something the peer asked for.
@@ -1150,6 +1157,7 @@ pub fn encodeRetry(out: []u8, params: RetryParams) RetryEncodeError!PskEncodeRes
     try writeSelectedKeyShare(&w, params);
     writePskKeyExchangeModes(&w, if (params.psk) |offer| offer.mode else .psk_dhe_ke);
     writeRecordSizeLimit(&w, params.record_size_limit);
+    writeExtras(&w, params.extra_extensions);
     writeCookie(&w, params.cookie);
     return writeRetryPsk(&w, params.psk);
 }
@@ -1745,7 +1753,7 @@ fn parseClientHelloHeader(msg: []const u8) ParseError!ClientHelloHeader {
         return error.InvalidCompressionMethod;
 
     const extensions_len = r.assumeRead(u16);
-    if (extensions_len > msg.len - r.end) return error.InvalidExtensionLength;
+    if (extensions_len != msg.len - r.end) return error.InvalidExtensionLength;
     const extensions_end = r.end + extensions_len;
     try extension_type.rejectDuplicateExtensions(msg[r.end..extensions_end]);
     return .{
@@ -3936,5 +3944,78 @@ test "encode: reserved and duplicate extras are refused" {
         .public_key = keypair.public_key,
         .public_key_p256 = p256_keypair.public_key,
         .extra_extensions = &duplicated,
+    }));
+}
+
+// RFC 8446 §4.1.2, §6.2 — the extensions block must consume the message to
+// exactly its end; trailing bytes are a decode_error, not ignored slack.
+test "parse: rejects trailing bytes after the extensions block" {
+    var buf: [1024]u8 = undefined;
+    const keypair: x25519.KeyPair = try .generateDeterministic(.init(@splat(0x41)));
+    const p256_keypair: p256.KeyPair = try .generateDeterministic(.init(@splat(0x42)));
+    const msg = try encode(&buf, .{
+        .random = .zero,
+        .public_key = keypair.public_key,
+        .public_key_p256 = p256_keypair.public_key,
+    });
+    var with_trailing: [1024]u8 = undefined;
+    @memcpy(with_trailing[0..msg.len], msg);
+    @memcpy(with_trailing[msg.len..][0..3], "XYZ");
+    const total = msg.len + 3;
+    const body_len: u24 = @intCast(total - 4);
+    with_trailing[1] = @truncate(body_len >> 16);
+    with_trailing[2] = @truncate(body_len >> 8);
+    with_trailing[3] = @truncate(body_len);
+    try testing.expectError(
+        error.InvalidExtensionLength,
+        parse(with_trailing[0..total], .{}),
+    );
+}
+
+// RFC 8446 §4.1.2 — extra_extensions configured for the first flight must
+// survive into ClientHello2 verbatim, and reserved/duplicate extras remain
+// rejected by the retry encoder.
+test "encodeRetry: frames extra_extensions and rejects reserved or duplicate ones" {
+    const x_key: x25519.PublicKey = .init(@splat(0x11));
+    var p_key: p256.PublicKey = .init(@splat(0x22));
+    p_key.data[0] = 0x04;
+    const extras = [_]extension_type.ExtraExtension{
+        .{ .extension_type = 0x0039, .data = &.{ 0xde, 0xad, 0xbe, 0xef } },
+    };
+    var buf: [512]u8 = undefined;
+    const encoded = try encodeRetry(&buf, .{
+        .random = .zero,
+        .x25519_public_key = x_key,
+        .p256_public_key = p_key,
+        .selected_group = .x25519,
+        .extra_extensions = &extras,
+    });
+    try testing.expectEqualSlices(
+        u8,
+        &.{ 0xde, 0xad, 0xbe, 0xef },
+        extension(encoded.msg, 0x0039).?,
+    );
+    _ = try parse(encoded.msg, .{});
+
+    const reserved = [_]extension_type.ExtraExtension{
+        .{ .extension_type = 0x0029, .data = "" },
+    };
+    try testing.expectError(error.ReservedExtension, encodeRetry(&buf, .{
+        .random = .zero,
+        .x25519_public_key = x_key,
+        .p256_public_key = p_key,
+        .selected_group = .x25519,
+        .extra_extensions = &reserved,
+    }));
+    const duplicate = [_]extension_type.ExtraExtension{
+        .{ .extension_type = 0x0039, .data = "a" },
+        .{ .extension_type = 0x0039, .data = "b" },
+    };
+    try testing.expectError(error.DuplicateExtension, encodeRetry(&buf, .{
+        .random = .zero,
+        .x25519_public_key = x_key,
+        .p256_public_key = p_key,
+        .selected_group = .x25519,
+        .extra_extensions = &duplicate,
     }));
 }

@@ -1632,6 +1632,24 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             return s.flushRequestedKeyUpdateLocked();
         }
 
+        /// Send the update_not_requested response to a peer KeyUpdate under
+        /// the active TX lease. The engine's obligation is cleared by the
+        /// KeyUpdate ratchet, so a raced writer can answer without waiting for
+        /// RX to publish the atomic flag first.
+        fn answerOwedKeyUpdateLocked(s: *Self) ControlWriteError!void {
+            if (s.hasFlag(.aborted)) return error.TlsAborted;
+            if (s.hasFlag(.tx_poisoned)) return error.TxPoisoned;
+            const record = s.hs.sendKeyUpdate(
+                &s.control_out,
+                .update_not_requested,
+            ) catch |err| {
+                s.setFlag(.tx_poisoned);
+                return mapWriteError(err);
+            };
+            try s.writePreparedRecord(record);
+            s.clearFlag(.tx_update_pending);
+        }
+
         fn flushRequestedKeyUpdateLocked(s: *Self) ControlWriteError!void {
             if (!s.hasFlag(.tx_update_pending)) return;
             if (s.hasFlag(.aborted)) return error.TlsAborted;
@@ -1642,16 +1660,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                 s.clearFlag(.tx_update_pending);
                 return;
             }
-
-            const record = s.hs.sendKeyUpdate(
-                &s.control_out,
-                .update_not_requested,
-            ) catch |err| {
-                s.setFlag(.tx_poisoned);
-                return mapWriteError(err);
-            };
-            try s.writePreparedRecord(record);
-            s.clearFlag(.tx_update_pending);
+            return s.answerOwedKeyUpdateLocked();
         }
 
         /// RFC 8446 §6.2 — best effort. A failed alert write cannot change the
@@ -1870,14 +1879,35 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             // from the Writer first so `buffered()` can never expose
             // ciphertext after a write or encrypt failure.
             _ = s.writer_impl.interface.consumeAll();
-            const record = s.hs.sendPreparedApplicationData(
-                plaintext_len,
-                &s.out.data,
-            ) catch |err| {
-                // Encryption may have partially overwritten `out` before
-                // failing; poison TX so close/closeWrite cannot re-encrypt it.
-                s.setFlag(.tx_poisoned);
-                return s.failWrite(mapWriteError(err));
+            var retries: u8 = 0;
+            const record = while (true) {
+                break s.hs.sendPreparedApplicationData(
+                    plaintext_len,
+                    &s.out.data,
+                ) catch |err| switch (err) {
+                    // W2: RX may have recorded the peer's update_requested
+                    // KeyUpdate in the engine between the flag check above and
+                    // this call. Answer it under the same TX lease and retry
+                    // with the still-intact staged plaintext instead of
+                    // poisoning TX.
+                    error.PendingKeyUpdateResponse => {
+                        if (retries == 16) {
+                            s.setFlag(.tx_poisoned);
+                            return s.failWrite(mapWriteError(err));
+                        }
+                        retries += 1;
+                        s.answerOwedKeyUpdateLocked() catch |flush_err|
+                            return s.failWrite(flush_err);
+                        continue;
+                    },
+                    else => {
+                        // Encryption may have partially overwritten `out`
+                        // before failing; poison TX so close/closeWrite cannot
+                        // re-encrypt it.
+                        s.setFlag(.tx_poisoned);
+                        return s.failWrite(mapWriteError(err));
+                    },
+                };
             };
             s.writePreparedRecord(record) catch |err| return s.failWrite(err);
         }
@@ -1886,10 +1916,22 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         fn sendPlaintext(s: *Self, plaintext: []const u8) WriterError!void {
             assert(plaintext.len <= s.hs.maxOutboundPlaintext());
             s.flushRequestedKeyUpdateLocked() catch |err| return s.failWrite(err);
-            const record = s.hs.sendApplicationData(
-                plaintext,
-                &s.out.data,
-            ) catch |err| return s.failWrite(mapWriteError(err));
+            var retries: u8 = 0;
+            const record = while (true) {
+                break s.hs.sendApplicationData(
+                    plaintext,
+                    &s.out.data,
+                ) catch |err| switch (err) {
+                    error.PendingKeyUpdateResponse => {
+                        if (retries == 16) return s.failWrite(mapWriteError(err));
+                        retries += 1;
+                        s.answerOwedKeyUpdateLocked() catch |flush_err|
+                            return s.failWrite(flush_err);
+                        continue;
+                    },
+                    else => return s.failWrite(mapWriteError(err)),
+                };
+            };
             s.writePreparedRecord(record) catch |err| return s.failWrite(err);
         }
 

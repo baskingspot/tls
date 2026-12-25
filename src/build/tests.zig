@@ -39,7 +39,10 @@ pub fn addNativeSteps(b: *Build, opts: struct {
         run_core_tests.has_side_effects = true;
         const filter =
             "--filter=CertificateRequest offer,ClientHello parse failures," ++
-            "signature_algorithms_cert";
+            "signature_algorithms_cert,core client: CertificateRequest and Certificate," ++
+            "core client: ServerHello group without a matching client key share," ++
+            "core client: extra_extensions survive,HandshakeSecrets.secureZero," ++
+            "early data: the server derives,malformed or duplicate key_share";
         run_core_tests.addArg(filter);
         test_step.dependOn(&run_core_tests.step);
 

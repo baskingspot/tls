@@ -1940,3 +1940,38 @@ test "client core and record engine stay within their measured sizes" {
         assert(@sizeOf(ClientHandshake) <= ceiling.client_handshake);
     }
 }
+
+// RFC 8446 §4.6.1 — ticket binding uses the full reference identity, so a
+// ticket issued for an address literal is not accepted for another literal
+// address even though neither sends SNI.
+test "startWithPsk: address-literal ticket is bound to the full reference identity" {
+    const psk: [32]u8 = @splat(0x42);
+    var ticket: SessionTicket = .init(1, 3600, .aes_128_gcm_sha256, null);
+    ticket.identity.appendSliceAssumeCapacity("literal-bound");
+    ticket.psk.appendSliceAssumeCapacity(&psk);
+    ticket.server_name.appendSliceAssumeCapacity("127.0.0.1");
+
+    var same: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
+        .keypairs = try .init(x25519.KeyPair.generate()),
+        .host_name = "127.0.0.1",
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer same.deinit();
+    var out: [2048]u8 = undefined;
+    _ = try same.startWithPsk(&out, .{ .resumption = .{ .ticket = &ticket, .age_ms = 1 } });
+
+    var other: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_leaf_key_storage,
+        .keypairs = try .init(x25519.KeyPair.generate()),
+        .host_name = "127.0.0.2",
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer other.deinit();
+    try testing.expectError(
+        error.TicketServerNameMismatch,
+        other.startWithPsk(&out, .{ .resumption = .{ .ticket = &ticket, .age_ms = 1 } }),
+    );
+}

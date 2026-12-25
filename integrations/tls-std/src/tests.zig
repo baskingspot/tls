@@ -1165,6 +1165,47 @@ test "split halves: KeyUpdate response precedes concurrent application data" {
     conn.close();
 }
 
+// RFC 8446 §4.6.3, W2 — the engine can record a peer KeyUpdate obligation
+// before RX publishes `tx_update_pending`. A writer that reaches the engine in
+// that window must answer the KeyUpdate and retry, not poison TX. Model the
+// exact race state by setting the engine obligation with the atomic flag clear.
+test "split halves: engine obligation before the RX flag answers and does not poison TX" {
+    const io = testIo();
+    const fds = try socketPair();
+    defer _ = std.c.close(fds[0]);
+
+    var sctx: ServerCtx = .{
+        .fd = fds[1],
+        .steps = &.{ .{ .expect_bytes = 7 }, .{ .send = "go" }, .close },
+    };
+    const server = try spawnServer(&sctx);
+    defer server.join();
+
+    var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{
+        .host = test_host,
+        .verify = .insecure,
+    }, &scratch);
+    defer conn.deinit();
+
+    switch (conn.hs) {
+        .established => |*c| c.session.key_update_obligation = .response_owed,
+        .handshaking => return error.NotEstablished,
+    }
+    try testing.expectEqual(@as(u8, 0), conn.state.load(.acquire) & state_tx_update_pending);
+
+    const w = conn.writer();
+    try w.writeAll("payload");
+    try w.flush();
+    try testing.expectEqual(@as(?tls.WriteError, null), conn.writeError());
+
+    try sctx.done.wait();
+    if (sctx.err) |err| return err;
+    try testing.expectEqual(@as(usize, 7), sctx.read_total);
+    conn.close();
+}
+
 // RFC 8446 §4.6.3, §5.2 — a reader-side KeyUpdate response uses control_out,
 // so it cannot clobber plaintext the Writer has staged in out[header_len..].
 test "split halves: KeyUpdate response leaves buffered writer plaintext intact" {

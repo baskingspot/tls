@@ -880,9 +880,10 @@ pub fn negotiatedGroup(self: *const ClientHandshake) ?NamedGroup {
 
 /// Move the connected state into the compact `EstablishedClientSession`.
 /// Consumes the handshake engine: the moved-from record layers are wiped
-/// (not freed), every handshake secret is erased, and `deinit` afterwards
-/// releases nothing the session owns. Requires a connected session with no
-/// record awaiting a write and no owed KeyUpdate response.
+/// (not freed), the ephemeral keypairs, early and handshake secrets, and
+/// resumption master are erased, and `deinit` afterwards releases nothing
+/// the session owns. Requires a connected session with no record awaiting a
+/// write and no owed KeyUpdate response.
 pub fn extractEstablished(self: *ClientHandshake) EstablishedClientSession {
     assert(self.isConnected());
     assert(!self.hasPendingWrite());
@@ -902,11 +903,17 @@ pub fn extractEstablished(self: *ClientHandshake) EstablishedClientSession {
         connected.new_session_ticket_count,
     );
     established.last_peer_alert = self.core.lastAlert();
-    // The compact session owns copies of the application secrets; the
-    // handshake transcript, handshake secrets, and resumption master stay
-    // wiped here so the consumed engine retains no live key material. The
-    // husk also drops the caller's trust-bundle borrow.
+    // The compact session owns copies of the application secrets. Everything
+    // else secret is wiped here: the ephemeral keypairs (already consumed at
+    // ServerHello but possibly still retained by a direct core caller), the
+    // early traffic secret, the handshake transcript and handshake secrets,
+    // and the resumption master. The husk also drops the caller's
+    // trust-bundle borrow, so the consumed engine retains no live key
+    // material and `deinit` releases nothing the session owns.
     self.core.policy.bundle = null;
+    self.core.wipeEphemeralKeypairs();
+    self.core.wipeEarlySecret();
+    self.core.early_offered = false;
     self.core.suite.secureZero();
     self.rx.secureZeroMovedFrom();
     self.tx.secureZeroMovedFrom();
@@ -944,6 +951,7 @@ pub fn start(self: *ClientHandshake, out: []u8) StartError![]const u8 {
     if (out.len < frame.header_len) return error.BufferTooShort;
     try validateHybridPolicy(self.core.hybrid, &self.core.keypairs.?);
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     var slots: [8]level.Output = undefined;
     staged.core.queue = .init(&slots);
     errdefer {
@@ -972,6 +980,7 @@ pub fn startWithPsk(
     assert(self.early_tx == null);
     if (out.len < frame.header_len) return error.BufferTooShort;
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     var slots: [8]level.Output = undefined;
     staged.core.queue = .init(&slots);
     errdefer {
@@ -1015,7 +1024,10 @@ fn startResumption(
     age_ms: u32,
     early_data_offer: client_hello.EarlyDataOffer,
 ) StartError![]const u8 {
-    if (!ticket.matchesServerName(self.sniName())) return error.TicketServerNameMismatch;
+    // RFC 8446 §4.6.1 binds a ticket to the server identity, not only to the
+    // SNI value: address-literals carry no SNI but still identify a server.
+    if (!ticket.matchesServerName(self.core.policy.host_name))
+        return error.TicketServerNameMismatch;
     const early_data: client_hello.EarlyDataOffer = if (ticket.max_early_data_size == null)
         .none
     else
@@ -1126,7 +1138,7 @@ fn makeRxRecordLayerLimited(
 
 fn makeRecordLayers(
     suite: CipherSuite,
-    secrets: handshake_core.HandshakeSecrets,
+    secrets: *const handshake_core.HandshakeSecrets,
     rx_limit: u16,
     tx_limit: u16,
 ) aead.Error!RecordLayers {
@@ -1139,6 +1151,7 @@ fn makeRecordLayers(
 pub fn processServerHello(self: *ClientHandshake, msg: []const u8) ServerHelloError!void {
     assert(self.state() == .wait_sh);
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     var retired: RetiredLayers = .{};
     errdefer retired.secureZeroMovedFrom();
     try staged.processServerHelloInPlace(msg, &retired);
@@ -1158,10 +1171,11 @@ fn processServerHelloInPlace(
     var slots: [8]level.Output = undefined;
     self.core.queue = .init(&slots);
     try self.core.provideRetiringKemKeys(.plaintext, msg, &retired.kem);
-    const secrets = self.core.handshakeSecrets().?;
+    var secrets = self.core.handshakeSecrets().?;
+    defer secrets.secureZero();
     const layers = try makeRecordLayers(
         self.core.selectedSuite().?,
-        secrets,
+        &secrets,
         default_inner_limit,
         default_inner_limit,
     );
@@ -1219,6 +1233,7 @@ pub fn processHelloRetryRequest(
     out: []u8,
 ) HelloRetryRequestError!?[]const u8 {
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     var retired: RetiredLayers = .{};
     errdefer retired.secureZeroMovedFrom();
     const result = try staged.processHelloRetryRequestInPlace(msg, out, &retired);
@@ -1276,6 +1291,7 @@ noinline fn handleHandshakeRecord(
 ) HandleError!Event {
     @branchHint(.cold);
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     var retired: RetiredLayers = .{};
     const ev = staged.handleHandshakeTransactional(record, out, &retired) catch |err| {
         retired.secureZeroMovedFrom();
@@ -1400,7 +1416,7 @@ pub fn deriveSessionTicket(
         suite,
         nst,
         psk[0..len],
-        self.sniName(),
+        self.core.policy.host_name,
         self.selectedAlpnProtocol(),
     );
 }
@@ -1512,6 +1528,7 @@ pub fn processFlight(
 ) FlightError!void {
     assert(self.lifecycle == .active);
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     var retired: RetiredLayers = .{};
     errdefer retired.secureZeroMovedFrom();
     staged.processFlightInPlace(payload, policy, &retired) catch |err| {
@@ -1664,9 +1681,11 @@ fn clientFinishedInPlace(
         else => err,
     };
     const flight_len = self.drainCoreMessageBytes();
+    var app_secrets = self.core.applicationSecrets().?;
+    defer app_secrets.secureZero();
     const layers = try makeRecordLayers(
         self.core.selectedSuite().?,
-        self.core.applicationSecrets().?,
+        &app_secrets,
         self.rx.inner_limit,
         self.tx.inner_limit,
     );
@@ -1675,8 +1694,8 @@ fn clientFinishedInPlace(
         owned.rx.deinit();
         owned.tx.deinit();
     }
-    const record = try self.tx.encrypt(
-        .handshake,
+    const record = try encryptClientFlight(
+        &self.tx,
         plaintext[0..flight_len],
         out[out_pos..],
     );
@@ -1689,8 +1708,41 @@ fn clientFinishedInPlace(
     return out[0 .. out_pos + record.len];
 }
 
+/// Encrypt the client's second flight into one or more handshake records so a
+/// negotiated RFC 8449 record_size_limit cannot make a client-authenticated
+/// handshake fail with PlaintextTooLarge. Each record's TLSInnerPlaintext is
+/// bounded by the current TX epoch's limit. RFC 8449 §4.
+fn encryptClientFlight(
+    tx: *RecordLayer.Tx,
+    plaintext: []const u8,
+    out: []u8,
+) RecordLayer.EncryptError![]const u8 {
+    assert(plaintext.len != 0);
+    const content_limit: usize = @as(usize, tx.inner_limit) - 1;
+    if (plaintext.len <= content_limit)
+        return tx.encrypt(.handshake, plaintext, out);
+    const record_count = @divFloor(plaintext.len - 1, content_limit) + 1;
+    const total_len = plaintext.len + record_count * RecordLayer.overhead;
+    if (out.len < total_len) return error.BufferTooShort;
+    var offset: usize = 0;
+    var out_offset: usize = 0;
+    while (offset < plaintext.len) {
+        const chunk_len = @min(content_limit, plaintext.len - offset);
+        const record = try tx.encrypt(
+            .handshake,
+            plaintext[offset..][0..chunk_len],
+            out[out_offset..],
+        );
+        assert(record.len == chunk_len + RecordLayer.overhead);
+        offset += chunk_len;
+        out_offset += record.len;
+    }
+    return out[0..out_offset];
+}
+
 pub fn clientFinished(self: *ClientHandshake, out: []u8) ClientFinishedError![]const u8 {
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     var retired: RetiredLayers = .{};
     errdefer retired.secureZeroMovedFrom();
     const record = try staged.clientFinishedInPlace(out, &retired);
@@ -1731,6 +1783,7 @@ pub fn clientFinishedMessage(
     assert(self.state() == .send_finished);
     if (self.core.earlyDataAccepted()) return error.EarlyDataUnsupported;
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     staged.secureZeroEarlyTxMovedFrom();
     var slots: [8]level.Output = undefined;
     staged.core.queue = .init(&slots);
@@ -1739,9 +1792,11 @@ pub fn clientFinishedMessage(
         else => err,
     };
     const flight_len = staged.drainCoreMessageBytes();
+    var app_secrets = staged.core.applicationSecrets().?;
+    defer app_secrets.secureZero();
     const layers = try makeRecordLayers(
         staged.core.selectedSuite().?,
-        staged.core.applicationSecrets().?,
+        &app_secrets,
         staged.rx.inner_limit,
         staged.tx.inner_limit,
     );
@@ -1826,10 +1881,11 @@ fn testMirrorLayer(
 /// current RX epoch, for tests that craft or inspect peer records.
 fn testPeerLayerFromRx(self: *const ClientHandshake) aead.Error!RecordLayer {
     const suite = self.core.selectedSuite().?;
-    const secrets = if (self.isConnected())
+    var secrets = if (self.isConnected())
         self.core.applicationSecrets().?
     else
         self.core.handshakeSecrets().?;
+    defer secrets.secureZero();
     return testMirrorLayer(
         suite,
         secrets.server[0..secrets.len],
@@ -1843,10 +1899,11 @@ fn testPeerLayerFromRx(self: *const ClientHandshake) aead.Error!RecordLayer {
 /// current TX epoch.
 fn testPeerLayerFromTx(self: *const ClientHandshake) aead.Error!RecordLayer {
     const suite = self.core.selectedSuite().?;
-    const secrets = if (self.isConnected())
+    var secrets = if (self.isConnected())
         self.core.applicationSecrets().?
     else
         self.core.handshakeSecrets().?;
+    defer secrets.secureZero();
     return testMirrorLayer(
         suite,
         secrets.client[0..secrets.len],
@@ -6264,4 +6321,162 @@ test "extractEstablished: resumed state follows psk_kind" {
     defer external.deinit();
     source_external.deinit();
     try testing.expect(!external.isResumed());
+}
+
+// RFC 8446 §4.6.1 — deriveSessionTicket stores the configured reference
+// identity, not the SNI value, so address-literal tickets remain bound.
+test "deriveSessionTicket: stores the full reference identity for literal hosts" {
+    var hs = try connectedTestClient();
+    defer hs.deinit();
+    hs.core.policy.host_name = "127.0.0.1";
+    const nst: NewSessionTicket = .{
+        .ticket_lifetime = 60,
+        .ticket_age_add = 7,
+        .ticket_nonce = &.{0x00},
+        .ticket = "ticket-literal",
+    };
+    const ticket = try hs.deriveSessionTicket(nst);
+    try testing.expectEqualStrings("127.0.0.1", ticket.server_name.constSlice());
+}
+
+// W1 regression — a connected client's reader task and writer task run
+// concurrently. Post-handshake control processing must never copy a stale TX
+// sequence or pending_write/latch back into the engine. Ticket records keep
+// arriving while the writer sends constant plaintext; every writer iteration
+// asserts tx.seq advances by exactly one and never rewinds (no nonce reuse).
+const SplitRaceState = struct {
+    started: std.atomic.Value(bool) = .init(false),
+    done: std.atomic.Value(bool) = .init(false),
+    failed: std.atomic.Value(bool) = .init(false),
+};
+
+fn splitRaceReceive(session: anytype, record: []u8) !void {
+    if (comptime @hasDecl(@TypeOf(session.*), "receiveRecord")) {
+        _ = try session.receiveRecord(record);
+    } else {
+        _ = try session.receive(record);
+    }
+}
+
+fn splitRaceReader(
+    comptime Session: type,
+    session: *Session,
+    peer_tx: *RecordLayer,
+    race_state: *SplitRaceState,
+) void {
+    var ticket_buf: [64]u8 = undefined;
+    const ticket_msg = NewSessionTicket.encode(&ticket_buf, .{
+        .ticket_lifetime = 60,
+        .ticket_age_add = 1,
+        .ticket_nonce = &.{0},
+        .ticket = "race-ticket",
+    }) catch {
+        race_state.failed.store(true, .release);
+        race_state.started.store(true, .release);
+        return;
+    };
+    race_state.started.store(true, .release);
+    var wire_buf: [128]u8 = undefined;
+    var record_buf: [128]u8 = undefined;
+    var iteration: usize = 0;
+    while (!race_state.done.load(.acquire)) : (iteration += 1) {
+        // Interleave application data so neither post-handshake flood cap trips.
+        if (iteration % 8 == 0) {
+            const record = peer_tx.encrypt(.application_data, "r", &wire_buf) catch {
+                race_state.failed.store(true, .release);
+                return;
+            };
+            @memcpy(record_buf[0..record.len], record);
+            splitRaceReceive(session, record_buf[0..record.len]) catch {
+                race_state.failed.store(true, .release);
+                return;
+            };
+        } else {
+            const record = peer_tx.encrypt(.handshake, ticket_msg, &wire_buf) catch {
+                race_state.failed.store(true, .release);
+                return;
+            };
+            @memcpy(record_buf[0..record.len], record);
+            splitRaceReceive(session, record_buf[0..record.len]) catch {
+                race_state.failed.store(true, .release);
+                return;
+            };
+        }
+    }
+}
+
+fn splitRaceHandshakeReader(
+    hs: *ClientHandshake,
+    peer_tx: *RecordLayer,
+    race_state: *SplitRaceState,
+) void {
+    splitRaceReader(ClientHandshake, hs, peer_tx, race_state);
+}
+
+fn splitRaceSessionReader(
+    s: *EstablishedClientSession,
+    peer_tx: *RecordLayer,
+    race_state: *SplitRaceState,
+) void {
+    splitRaceReader(EstablishedClientSession, s, peer_tx, race_state);
+}
+
+fn splitRaceWrites(
+    comptime Session: type,
+    session: *Session,
+    peer_tx: *RecordLayer,
+    race_state: *SplitRaceState,
+) !void {
+    const reader_thread: std.Thread = try std.Thread.spawn(.{}, if (Session == ClientHandshake)
+        splitRaceHandshakeReader
+    else
+        splitRaceSessionReader, .{ session, peer_tx, race_state });
+    while (!race_state.started.load(.acquire)) {
+        std.Thread.yield() catch return error.TestGateTimedOut;
+    }
+    var out: [128]u8 = undefined;
+    var expected_seq = session.tx.seq;
+    const writes: usize = 20_000;
+    var actual_writes: usize = 0;
+    while (actual_writes < writes) : (actual_writes += 1) {
+        if (session.tx.seq != expected_seq) {
+            race_state.failed.store(true, .release);
+            break;
+        }
+        _ = session.sendApplicationData("constant-payload", &out) catch {
+            race_state.failed.store(true, .release);
+            break;
+        };
+        session.completeWrite();
+        expected_seq += 1;
+        if (session.tx.seq != expected_seq) {
+            race_state.failed.store(true, .release);
+            break;
+        }
+    }
+    race_state.done.store(true, .release);
+    reader_thread.join();
+    if (race_state.failed.load(.acquire)) return error.TestRaceDetected;
+    try testing.expectEqual(writes, actual_writes);
+    try testing.expectEqual(@as(u64, writes), session.tx.seq);
+}
+
+test "threaded: ClientHandshake reader cannot rewind writer tx.seq" {
+    var hs = try connectedTestClient();
+    defer hs.deinit();
+    var peer_tx = try hs.testPeerLayerFromRx();
+    defer peer_tx.deinit();
+    var race_state: SplitRaceState = .{};
+    try splitRaceWrites(ClientHandshake, &hs, &peer_tx, &race_state);
+}
+
+test "threaded: EstablishedClientSession reader cannot rewind writer tx.seq" {
+    var source = try connectedTestClient();
+    var session = source.extractEstablished();
+    defer session.deinit();
+    source.deinit();
+    var peer_tx = try testPeerLayerFromSessionRx(&session);
+    defer peer_tx.deinit();
+    var race_state: SplitRaceState = .{};
+    try splitRaceWrites(EstablishedClientSession, &session, &peer_tx, &race_state);
 }

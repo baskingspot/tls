@@ -499,7 +499,10 @@ pub fn extractEstablished(self: *ServerHandshake) EstablishedSession {
         group,
     );
     // EstablishedSession cannot issue NewSessionTickets and does not keep the
-    // handshake transcript or resumption master secret.
+    // handshake transcript, resumption master secret, ephemeral keypairs, or
+    // early traffic secret. Wipe every one of them from the consumed core.
+    self.core.wipeEphemeralKeypairs();
+    self.core.wipeEarlySecret();
     self.core.suite.secureZero();
     established.ku_frag = self.ku_frag;
     established.post_handshake_count = self.post_handshake_count;
@@ -686,7 +689,7 @@ const RecordLayers = struct { rx: RecordLayer.Rx, tx: RecordLayer.Tx };
 
 fn makeHandshakeLayersForSuite(
     suite: CipherSuite,
-    secrets: handshake_core.HandshakeSecrets,
+    secrets: *const handshake_core.HandshakeSecrets,
     rx_limit: u16,
     tx_limit: u16,
 ) aead.Error!RecordLayers {
@@ -782,6 +785,7 @@ fn processClientHelloMessage(
         self.chooseSuite(parsed) orelse return error.UnsupportedCipherSuite;
 
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     var slots: [16]level.Output = undefined;
     var shares: [handshake_core.peer_share_storage_len]u8 = undefined;
     staged.core.queue = .init(&slots);
@@ -810,6 +814,20 @@ fn encodeServerHello(
     was_retry: bool,
     out: []u8,
 ) AcceptError![]const u8 {
+    // Build the early receive layer before ServerHello commits: handshake
+    // commit wipes the early traffic secret from the core, leaving no copy
+    // behind for the connection lifetime.
+    if (self.early_rx == null) {
+        if (self.core.earlySecret()) |secret| {
+            self.early_rx = try makeRxRecordLayerLimited(
+                self.core.selectedSuite().?,
+                secret,
+                // RFC 8449 §4 keeps early data in the resumption handshake's
+                // epoch; this handshake's EE advertisement cannot shrink it.
+                frame.max_plaintext_len + 1,
+            );
+        }
+    }
     const msg = try self.core.sendServerHello(
         self.random,
         parsed.legacy_session_id,
@@ -827,20 +845,11 @@ fn encodeServerHello(
     else
         default_limit;
     const tx_limit = @min(client_limit orelse default_limit, default_limit);
-    if (self.early_rx == null) {
-        if (self.core.earlySecret()) |secret| {
-            self.early_rx = try makeRxRecordLayerLimited(
-                self.core.selectedSuite().?,
-                secret,
-                // RFC 8449 §4 keeps early data in the resumption handshake's
-                // epoch; this handshake's EE advertisement cannot shrink it.
-                frame.max_plaintext_len + 1,
-            );
-        }
-    }
+    var secrets = self.core.handshakeSecrets().?;
+    defer secrets.secureZero();
     const layers = try makeHandshakeLayersForSuite(
         self.core.selectedSuite().?,
-        self.core.handshakeSecrets().?,
+        &secrets,
         rx_limit,
         tx_limit,
     );
@@ -938,12 +947,14 @@ pub fn sendServerFlight(self: *ServerHandshake, out: []u8) FlightError!?[]const 
     if (out.len < frame.header_len) return error.BufferTooShort;
 
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     var slots: [16]level.Output = undefined;
     staged.core.queue = .init(&slots);
     const credentials = try staged.configuredCredentials();
     try staged.core.sendFlight(credentials, null, out[frame.header_len..]);
     const flight_len = staged.drainCoreMessageBytes();
-    const secrets = staged.core.applicationSecrets().?;
+    var secrets = staged.core.applicationSecrets().?;
+    defer secrets.secureZero();
     var next_tx = try makeTxRecordLayerLimited(
         staged.core.selectedSuite().?,
         secrets.server[0..secrets.len],
@@ -1052,6 +1063,7 @@ pub fn handleRecord(self: *ServerHandshake, record: []u8, out: []u8) HandleError
     }
 
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     var retired: RetiredLayers = .{};
     const event = staged.handleHandshakeRecord(record, out, &retired) catch |err| {
         retired.secureZeroMovedFrom();
@@ -1380,7 +1392,8 @@ fn provideClientFlight(
 }
 
 fn installApplicationReadLayer(self: *ServerHandshake, retired: *RetiredLayers) !void {
-    const secrets = self.core.applicationSecrets().?;
+    var secrets = self.core.applicationSecrets().?;
+    defer secrets.secureZero();
     const next_rx = try makeRxRecordLayerLimited(
         self.core.selectedSuite().?,
         secrets.client[0..secrets.len],
@@ -1396,6 +1409,7 @@ pub fn processClientFinished(self: *ServerHandshake, record: []u8) ClientFinishe
     if (self.early_rx != null and !self.core.endOfEarlyDataReceived())
         return error.UnexpectedMessage;
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     var retired: RetiredLayers = .{};
     errdefer if (retired.rx != null) staged.rx.deinit();
     const decrypted = try handshake.decryptProtected(&staged.rx, record);
@@ -1412,6 +1426,7 @@ pub fn processClientFinishedMessage(
     assert(self.state() == .wait_client_finished);
     assert(!self.clientFlightPending());
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     var retired: RetiredLayers = .{};
     errdefer if (retired.rx != null) staged.rx.deinit();
     try staged.processClientFinishedMessageTransactional(plaintext, &retired);

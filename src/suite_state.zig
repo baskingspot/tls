@@ -520,6 +520,30 @@ pub const ClientAppSecrets = union(CipherSuite) {
         };
     }
 
+    /// Copy one direction's traffic secret without touching the other, so a
+    /// split reader/writer pair can commit only the epoch it owns.
+    pub fn copyServerSecretFrom(self: *ClientAppSecrets, other: *const ClientAppSecrets) void {
+        const dst: []u8 = switch (self.*) {
+            inline else => |*arm| &arm.server_app_secret.data,
+        };
+        const src: []const u8 = switch (other.*) {
+            inline else => |*arm| &arm.server_app_secret.data,
+        };
+        assert(dst.len == src.len);
+        @memcpy(dst, src);
+    }
+
+    pub fn copyClientSecretFrom(self: *ClientAppSecrets, other: *const ClientAppSecrets) void {
+        const dst: []u8 = switch (self.*) {
+            inline else => |*arm| &arm.client_app_secret.data,
+        };
+        const src: []const u8 = switch (other.*) {
+            inline else => |*arm| &arm.client_app_secret.data,
+        };
+        assert(dst.len == src.len);
+        @memcpy(dst, src);
+    }
+
     pub fn resumptionPsk(
         self: *const ClientAppSecrets,
         nonce: []const u8,
@@ -627,6 +651,48 @@ pub const Suite = union(enum) {
             .buffering => unreachable,
             inline .sha256, .sha384 => |*s| s.ratchetServerRx(),
         };
+    }
+
+    inline fn applicationSecretBytes(
+        arm: anytype,
+        comptime field: []const u8,
+    ) []const u8 {
+        return @field(arm.applicationEpoch(), field).data[0..@TypeOf(arm.*).Hkdf.prk_len];
+    }
+
+    /// Copy one direction's application traffic secret without touching the
+    /// other direction or any handshake-epoch material. Split client halves
+    /// use this to commit only RX- or TX-owned state.
+    pub fn copyServerAppSecretFrom(self: *Suite, other: *const Suite) void {
+        const dst: []u8 = switch (self.*) {
+            .buffering => unreachable,
+            inline .sha256, .sha384 => |*arm| switch (arm.epoch) {
+                .application => |*app| app.server_app_secret.data[0..@TypeOf(arm.*).Hkdf.prk_len],
+                .handshake => unreachable,
+            },
+        };
+        const src: []const u8 = switch (other.*) {
+            .buffering => unreachable,
+            inline .sha256, .sha384 => |*arm| applicationSecretBytes(arm, "server_app_secret"),
+        };
+        assert(dst.len == src.len);
+        @memcpy(dst, src);
+    }
+
+    pub fn copyClientAppSecretFrom(self: *Suite, other: *const Suite) void {
+        const dst: []u8 = switch (self.*) {
+            .buffering => unreachable,
+            inline .sha256, .sha384 => |*arm| switch (arm.epoch) {
+                .application => |*app| app.client_app_secret.data[0..@TypeOf(arm.*).Hkdf.prk_len],
+                .handshake => unreachable,
+            },
+        };
+        const src: []const u8 = switch (other.*) {
+            .buffering => unreachable,
+            inline .sha256, .sha384 => |*arm| applicationSecretBytes(arm, "client_app_secret"),
+        };
+        assert(dst.len == src.len);
+        @memcpy(dst, src);
     }
 
     pub fn clientAppKey(self: *const Suite) aead.Aead {

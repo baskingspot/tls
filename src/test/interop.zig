@@ -160,9 +160,12 @@ test "OpenSSL s_server negotiates the default hybrid policy" {
     try clientInteropConfigured(stream, null, null, .{}, .shipped_default);
 }
 
-// RFC 8449 §4 — OpenSSL honors the tls client's 512-byte offer by fragmenting
-// every protected flight record to a TLSInnerPlaintext of at most 512 bytes.
-test "OpenSSL s_server honors tls client record_size_limit" {
+// RFC 8449 §4 — offer a 512-byte record_size_limit to OpenSSL s_server and
+// assert the state actually negotiated. OpenSSL 3.5.x does not answer the
+// extension, so no limit is agreed and the client keeps its default; if a
+// future OpenSSL answers it, the negotiated limits and protected record sizes
+// must reflect the offer. This test does not claim OpenSSL honors the offer.
+test "OpenSSL s_server record_size_limit: assert actual negotiated state" {
     var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
     defer arena_allocator.deinit();
     const arena = arena_allocator.allocator();
@@ -1207,15 +1210,19 @@ fn clientDriveHandshake(
     record_limit: ?u16,
 ) !void {
     var protected_records: u32 = 0;
+    var max_protected_inner: usize = 0;
     while (!hs.isConnected()) {
         const n = try tls.io.fill(testing.io, stream, rb);
         if (n == 0) return error.ServerClosed;
         while (try rb.next()) |record| {
-            if (record_limit) |limit| {
+            if (record_limit != null) {
                 const header = try tls.frame.parseHeader(record);
                 if (header.content_type == .application_data) {
                     try testing.expect(header.length() > tls.aead.tag_len);
-                    try testing.expect(header.length() - tls.aead.tag_len <= limit);
+                    max_protected_inner = @max(
+                        max_protected_inner,
+                        @as(usize, header.length() - tls.aead.tag_len),
+                    );
                     protected_records += 1;
                 }
             }
@@ -1238,7 +1245,22 @@ fn clientDriveHandshake(
             }
         }
     }
-    if (record_limit != null) try testing.expect(protected_records > 1);
+    if (record_limit) |offered| {
+        // Assert the negotiated state, not just the offer. A peer that answers
+        // record_size_limit sets the client's RX limit to the offer; a peer
+        // that ignores it (OpenSSL 3.5.x) leaves both directions at the
+        // default TLSInnerPlaintext limit. Only the first case permits a
+        // record-size assertion.
+        const negotiated_inner = hs.maxInboundPlaintext() + 1;
+        if (negotiated_inner < tls.frame.max_plaintext_len + 1) {
+            try testing.expectEqual(@as(usize, offered), negotiated_inner);
+            try testing.expect(max_protected_inner <= negotiated_inner);
+        } else {
+            try testing.expectEqual(tls.frame.max_plaintext_len, hs.maxInboundPlaintext());
+            try testing.expectEqual(tls.frame.max_plaintext_len, hs.maxOutboundPlaintext());
+        }
+        try testing.expect(protected_records > 1);
+    }
 }
 
 fn clientAwaitResponse(

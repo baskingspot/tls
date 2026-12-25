@@ -509,7 +509,7 @@ pub fn parseWithSessionIdEcho(
 
     // Extensions
     const extensions_len = r.assumeRead(u16);
-    if (extensions_len > msg.len - r.end) return error.InvalidExtensionLength;
+    if (extensions_len != msg.len - r.end) return error.InvalidExtensionLength;
     const extensions_end = r.end + extensions_len;
     try extension_type.rejectDuplicateExtensions(msg[r.end..extensions_end]);
 
@@ -1340,4 +1340,31 @@ fn fuzzParseHrr(_: void, input: []const u8) anyerror!void {
 
 test "fuzz: parseHelloRetryRequest handles arbitrary input" {
     try fuzz_compat.fuzzBytes(fuzzParseHrr, {}, .{ .corpus = &.{hrr_rfc8448} });
+}
+
+// RFC 8446 §4.1.3, §6.2 — trailing bytes after the ServerHello extensions
+// block are a decode_error, matching the HelloRetryRequest parser.
+test "parse: rejects trailing bytes after the extensions block" {
+    const key: [32]u8 = @splat(0x09);
+    const share: KeyShare = .{ .x25519 = &key };
+    var buf: [256]u8 = undefined;
+    const msg = try encodeWithKeyShare(
+        &buf,
+        @splat(0x11),
+        &.{},
+        .aes_128_gcm_sha256,
+        &share,
+    );
+    var with_trailing: [256]u8 = undefined;
+    @memcpy(with_trailing[0..msg.len], msg);
+    @memcpy(with_trailing[msg.len..][0..3], "XYZ");
+    const total = msg.len + 3;
+    const body_len: u24 = @intCast(total - 4);
+    with_trailing[1] = @truncate(body_len >> 16);
+    with_trailing[2] = @truncate(body_len >> 8);
+    with_trailing[3] = @truncate(body_len);
+    try testing.expectError(
+        error.InvalidExtensionLength,
+        parse(with_trailing[0..total]),
+    );
 }

@@ -2654,9 +2654,9 @@ test "client scratch: released at handshake_complete, poisonable, and reusable" 
 }
 
 // RFC 9525 §6.2.1, RFC 6066 §3, RFC 8446 §4.6.1 — an address-literal host
-// verifies against an iPAddress SAN, sends no SNI, and its derived ticket
-// carries no server_name.
-test "client ticket: address-literal host omits SNI and ticket server_name" {
+// verifies against an iPAddress SAN and sends no SNI, but its derived ticket
+// still binds the full reference identity so another literal cannot reuse it.
+test "client ticket: address-literal host omits SNI and binds the reference identity" {
     var ring: tls.ticket.KeyRing = .init(.{ .id = .{ 4, 3, 2, 1 }, .secret = @splat(0xbb) });
     defer ring.secureZero();
 
@@ -2691,7 +2691,7 @@ test "client ticket: address-literal host omits SNI and ticket server_name" {
         true,
     )).?;
     defer ticket.secureZero();
-    try testing.expectEqual(@as(usize, 0), ticket.server_name.constSlice().len);
+    try testing.expectEqualStrings("127.0.0.1", ticket.server_name.constSlice());
     try testing.expectEqualStrings("h2", ticket.alpn_protocol.constSlice());
     try testing.expectEqual(@as(usize, 32), ticket.psk.constSlice().len);
     try testing.expectEqualStrings("h2", w.client.selectedAlpn().?);

@@ -209,8 +209,10 @@ pub const SessionTicket = struct {
     /// means the issuing session negotiated no ALPN (ALPN protocols are never
     /// empty, so empty is unambiguous).
     alpn_protocol: buffer.Array(u8, max_alpn_len),
-    /// SNI host name authenticated on the issuing connection (RFC 8446 §4.6.1).
-    /// Empty when the issuing connection sent no SNI.
+    /// Reference identity authenticated on the issuing connection
+    /// (RFC 8446 §4.6.1): the full configured host name, including an
+    /// address literal that sent no SNI. Empty when the issuing connection
+    /// had no reference identity.
     server_name: buffer.Array(u8, max_server_name_len),
 
     /// A ticket with empty identity, PSK, ALPN, and server_name storage and
@@ -574,10 +576,11 @@ pub fn ratchetTx(self: *EstablishedClientSession, request: KeyUpdateRequest) Sen
 }
 
 /// Derive a storable resumption ticket from a post-handshake NewSessionTicket
-/// (RFC 8446 §4.6.1). `server_name` is the SNI name authenticated on this
-/// connection (null for none or an address literal); `alpn` is the selected
-/// protocol (null when none). Both are written into the ticket so a later
-/// handshake can bind the offer to the same server identity and ALPN.
+/// (RFC 8446 §4.6.1). `server_name` is the full reference identity
+/// authenticated on this connection, address literals included (null for
+/// none); `alpn` is the selected protocol (null when none). Both are written
+/// into the ticket so a later handshake can bind the offer to the same server
+/// identity and ALPN.
 pub fn deriveSessionTicket(
     self: *const EstablishedClientSession,
     nst: NewSessionTicket,

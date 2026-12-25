@@ -7,7 +7,9 @@
 //! shapes. RFC 8446 §4, §4.6.3, §5.1, §6.
 
 const std = @import("std");
+const crypto = std.crypto;
 const assert = std.debug.assert;
+const mem = std.mem;
 const testing = std.testing;
 
 const alert = @import("alert.zig");
@@ -440,6 +442,31 @@ inline fn clientRatchetClientTx(self: anytype) !RecordLayer.Tx {
     return self.suite.ratchetClientTx();
 }
 
+/// Copy only the peer-server application traffic secret from a staged RX
+/// commit. Never touches the client TX secret or any transcript material.
+inline fn clientCopyServerSecret(dst: anytype, src: anytype) void {
+    if (@hasField(@TypeOf(dst.*), "core")) {
+        dst.core.suite.copyServerAppSecretFrom(&src.core.suite);
+    } else {
+        dst.suite.copyServerSecretFrom(&src.suite);
+    }
+}
+
+/// Copy only this client's own application traffic secret from a staged TX
+/// commit.
+inline fn clientCopyClientSecret(dst: anytype, src: anytype) void {
+    if (@hasField(@TypeOf(dst.*), "core")) {
+        dst.core.suite.copyClientAppSecretFrom(&src.core.suite);
+    } else {
+        dst.suite.copyClientSecretFrom(&src.suite);
+    }
+}
+
+inline fn clientCommitRxCounters(dst: anytype, src: anytype) void {
+    clientKeyUpdateCount(dst).* = clientKeyUpdateCount(src).*;
+    clientNewSessionTicketCount(dst).* = clientNewSessionTicketCount(src).*;
+}
+
 /// RFC 8446 §4.6.1, §4.6.3 — non-empty application data resets both
 /// post-handshake burst budgets; empty records carry no data and do not.
 inline fn clientProvideApplicationData(self: anytype, plaintext: []const u8) void {
@@ -502,11 +529,18 @@ pub fn clientSendKeyUpdate(
     assertConnected(self);
     if (self.pending_write.isPending()) return error.PendingWrite;
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     var retired_tx: ?RecordLayer.Tx = null;
     errdefer if (retired_tx != null) staged.tx.deinit();
     const record = try clientSendKeyUpdateInPlace(&staged, out, request, &retired_tx);
     if (retired_tx) |*old| old.deinit();
-    self.* = staged;
+    // TX owns only the send layer, its traffic secret, the write latch, and
+    // clearing an answered KeyUpdate obligation. RX state is left untouched
+    // so a concurrent reader cannot lose an RX ratchet or counter update.
+    self.tx = staged.tx;
+    clientCopyClientSecret(self, &staged);
+    self.pending_write = staged.pending_write;
+    if (request == .update_not_requested) self.key_update_obligation = .none;
     return record;
 }
 
@@ -599,6 +633,10 @@ noinline fn clientReceiveControl(
     @branchHint(.cold);
     comptime requireClientShape(@TypeOf(self));
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
+    // Capture only a newly owed response from this control operation, never
+    // a stale snapshot that could resurrect an obligation TX already cleared.
+    staged.key_update_obligation = .none;
     var retired_rx: ?RecordLayer.Rx = null;
     errdefer if (retired_rx != null) staged.rx.deinit();
     const event = clientReceiveControlInPlace(
@@ -611,8 +649,18 @@ noinline fn clientReceiveControl(
             clientLastAlertPtr(self).* = clientLastAlertPtr(&staged).*;
         return err;
     };
-    if (retired_rx) |*old| old.deinit();
-    self.* = staged;
+    // RX owns only the receive layer, the peer-server traffic secret, the
+    // flood counters, the peer alert, and the KeyUpdate obligation. TX state
+    // (tx, tx.seq, pending_write, client traffic secret) is never written
+    // back, so an unrelated writer cannot have its nonce sequence rewound.
+    if (retired_rx) |*old| {
+        old.deinit();
+        self.rx = staged.rx;
+    }
+    clientCopyServerSecret(self, &staged);
+    clientCommitRxCounters(self, &staged);
+    if (staged.key_update_obligation == .response_owed)
+        self.key_update_obligation = .response_owed;
     return event;
 }
 
@@ -693,6 +741,7 @@ noinline fn clientHandleConnectedControl(
     @branchHint(.cold);
     comptime requireClientShape(@TypeOf(self));
     var staged = self.*;
+    defer crypto.secureZero(u8, mem.asBytes(&staged));
     var retired: ClientConnectedRetired = .{};
     const event = clientHandleConnectedPlaintext(
         &staged,
