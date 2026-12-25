@@ -664,7 +664,7 @@ fn verifyEcdsa(
                 error.LibcryptoFailed => return error.LibcryptoFailed,
             };
             defer backend.p256.freeKey(&key);
-            return verifyEcdsaBackend(key, .ecdsa_p256_sha256, signed_content, sig);
+            return verifyEcdsaBackend(&key, .ecdsa_p256_sha256, signed_content, sig);
         }
         return ecdsa.Ecdsa(std.crypto.ecc.P256, Sha256).verify(pub_key, signed_content, sig);
     }
@@ -676,7 +676,7 @@ fn verifyEcdsa(
                 error.LibcryptoFailed => return error.LibcryptoFailed,
             };
             defer backend.p384.freeKey(&key);
-            return verifyEcdsaBackend(key, .ecdsa_p384_sha384, signed_content, sig);
+            return verifyEcdsaBackend(&key, .ecdsa_p384_sha384, signed_content, sig);
         }
         return ecdsa.Ecdsa(std.crypto.ecc.P384, Sha384).verify(pub_key, signed_content, sig);
     }
@@ -691,7 +691,7 @@ fn verifyEcdsa(
                 error.LibcryptoFailed => return error.LibcryptoFailed,
             };
             defer backend.p521.freeKey(&key);
-            return verifyEcdsaBackend(key, .ecdsa_p521_sha512, signed_content, sig);
+            return verifyEcdsaBackend(&key, .ecdsa_p521_sha512, signed_content, sig);
         }
         return error.UnsupportedSignatureScheme;
     }
@@ -699,7 +699,7 @@ fn verifyEcdsa(
 }
 
 fn verifyEcdsaBackend(
-    key: backend.sign.pkey,
+    key: *const backend.sign.pkey,
     comptime scheme: backend.SignatureAlgorithm,
     signed_content: []const u8,
     sig: []const u8,

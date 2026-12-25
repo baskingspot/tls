@@ -128,7 +128,7 @@ const differential_transcript_max = 64;
 /// Deterministic ECDSA makes a crash input reproduce on every backend. RSA-PSS
 /// uses its random nonce construction.
 fn signDeterministically(
-    key: backend.sign.pkey,
+    key: *const backend.sign.pkey,
     scheme: SignatureAlgorithm,
     content: []const u8,
     out: []u8,
@@ -141,7 +141,7 @@ fn signDeterministically(
 }
 
 fn expectSignerVerifierAgreement(
-    key: backend.sign.pkey,
+    key: *const backend.sign.pkey,
     scheme: SignatureAlgorithm,
     pub_key: []const u8,
     content: []const u8,
@@ -183,9 +183,9 @@ fn fuzzSignVerifyDifferential(_: void, input: []const u8) anyerror!void {
             // instead of reporting an expected key-construction error.
             var key = backend.sign.privateKeyFromP256Scalar(input[1..33]) catch return;
             defer backend.sign.freeKey(&key);
-            const pub_key = try backend.p256.rawPublicKeyFromPrivate(key);
+            const pub_key = try backend.p256.rawPublicKeyFromPrivate(&key);
             try expectSignerVerifierAgreement(
-                key,
+                &key,
                 scheme,
                 &pub_key,
                 content,
@@ -196,9 +196,9 @@ fn fuzzSignVerifyDifferential(_: void, input: []const u8) anyerror!void {
         .ecdsa_p384_sha384 => {
             var key = backend.p384.privateKeyFromSecret(input[1..49]) catch return;
             defer backend.sign.freeKey(&key);
-            const pub_key = try backend.p384.rawPublicKeyFromPrivate(key);
+            const pub_key = try backend.p384.rawPublicKeyFromPrivate(&key);
             try expectSignerVerifierAgreement(
-                key,
+                &key,
                 scheme,
                 &pub_key,
                 content,
@@ -211,7 +211,7 @@ fn fuzzSignVerifyDifferential(_: void, input: []const u8) anyerror!void {
             defer backend.sign.freeKey(&key);
             const pub_key = try rsaPssPublicKeyBits();
             try expectSignerVerifierAgreement(
-                key,
+                &key,
                 scheme,
                 pub_key,
                 content,

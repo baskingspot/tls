@@ -3556,7 +3556,7 @@ fn verify_ecdsa(
                             error.LibcryptoFailed => return error.LibcryptoFailed,
                         };
                         defer backend.p521.freeKey(&key);
-                        backend.sign.verify(key, .ecdsa_p521_sha512, message, encoded_sig) catch |err| switch (err) {
+                        backend.sign.verify(&key, .ecdsa_p521_sha512, message, encoded_sig) catch |err| switch (err) {
                             error.InvalidEncoding,
                             error.SignatureVerificationFailed,
                             => return error.CertificateSignatureInvalid,
@@ -3582,7 +3582,7 @@ fn verify_ecdsa(
                         error.LibcryptoFailed => return error.LibcryptoFailed,
                     };
                     defer backend.p256.freeKey(&key);
-                    backend.sign.verify(key, .ecdsa_p256_sha256, message, encoded_sig) catch |err| switch (err) {
+                    backend.sign.verify(&key, .ecdsa_p256_sha256, message, encoded_sig) catch |err| switch (err) {
                         error.InvalidEncoding,
                         error.SignatureVerificationFailed,
                         => return error.CertificateSignatureInvalid,
@@ -3603,7 +3603,7 @@ fn verify_ecdsa(
                         error.LibcryptoFailed => return error.LibcryptoFailed,
                     };
                     defer backend.p384.freeKey(&key);
-                    backend.sign.verify(key, .ecdsa_p384_sha384, message, encoded_sig) catch |err| switch (err) {
+                    backend.sign.verify(&key, .ecdsa_p384_sha384, message, encoded_sig) catch |err| switch (err) {
                         error.InvalidEncoding,
                         error.SignatureVerificationFailed,
                         => return error.CertificateSignatureInvalid,

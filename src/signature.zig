@@ -448,7 +448,7 @@ pub const PrivateKey = struct {
         // Two fallible steps: a scheme-rejected key must not leak the
         // loaded EVP_PKEY.
         errdefer backend.sign.freeKey(&key);
-        const scheme = fromProvider(try backend.sign.keyScheme(key));
+        const scheme = fromProvider(try backend.sign.keyScheme(&key));
         if (!capabilities.supportsCertificateVerifyScheme(scheme))
             return error.UnsupportedKeyScheme;
         return .{ .scheme = scheme, .key = .{ .provider = key }, .nonce_mode = .random };
@@ -476,7 +476,7 @@ pub const PrivateKey = struct {
             return @errorCast(err);
         };
         errdefer backend.sign.freeKey(&key);
-        const scheme = fromProvider(try backend.sign.keyScheme(key));
+        const scheme = fromProvider(try backend.sign.keyScheme(&key));
         if (!capabilities.supportsCertificateVerifyScheme(scheme))
             return error.UnsupportedKeyScheme;
         return .{ .scheme = scheme, .key = .{ .provider = key }, .nonce_mode = .random };
@@ -557,7 +557,7 @@ pub const PrivateKey = struct {
         }
         const scheme = try toProvider(self.scheme);
         return backend.sign.sign(
-            self.key.provider,
+            &self.key.provider,
             scheme,
             msg,
             out,
@@ -615,7 +615,7 @@ pub const PrivateKey = struct {
             return;
         }
         const paired = backend.sign.privateKeyPairsWithCertificate(
-            self.key.provider,
+            &self.key.provider,
             leaf_cert_der,
         ) catch |err| return switch (err) {
             error.InvalidEncoding => error.InvalidCertificate,

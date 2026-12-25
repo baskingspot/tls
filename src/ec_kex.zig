@@ -119,7 +119,7 @@ pub fn EcCurve(comptime spec: Spec) type {
             var peer = try Curve.publicKeyFromRaw(&peer_public_key.data);
             defer Curve.freeKey(&peer);
 
-            try Curve.sharedSecretDerive(ours, peer, out);
+            try Curve.sharedSecretDerive(&ours, &peer, out);
         }
 
         /// The draw `generate` actually makes: a CSPRNG scalar, then a
@@ -166,7 +166,7 @@ pub fn EcCurve(comptime spec: Spec) type {
                 .via_key => via_key: {
                     var key = try Curve.privateKeyFromSecret(&secret_key.data);
                     defer Curve.freeKey(&key);
-                    break :via_key .init(try Curve.rawPublicKeyFromPrivate(key));
+                    break :via_key .init(try Curve.rawPublicKeyFromPrivate(&key));
                 },
             };
         }
