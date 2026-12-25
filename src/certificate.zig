@@ -301,7 +301,8 @@ pub fn parseClientChain(
 /// a trust anchor, while a lower certificate's issuer is. Walking the chain
 /// from the top down and accepting the first bundle hit matches OpenSSL's
 /// default trusted-first behavior. A bundle hit whose signature or usage
-/// checks fail is a hard error, not a cue to keep walking.
+/// checks fail is a hard error, not a cue to keep walking; an expired or
+/// not-yet-valid anchor is skipped so a lower valid anchor can still match.
 const AnchoredChain = struct {
     anchor: Certificate.Parsed,
     /// Index of the highest in-path certificate — the one the anchor issues,
@@ -317,6 +318,7 @@ fn anchorChain(
     now_sec: i64,
     leaf_usage: LeafUsage,
 ) certificate_policy.VerifyAgainstBundleError!AnchoredChain {
+    var first_error: ?certificate_policy.VerifyAgainstBundleError = null;
     var i = chain.len;
     while (i > 0) {
         i -= 1;
@@ -327,10 +329,15 @@ fn anchorChain(
             leaf_usage,
         ) catch |err| switch (err) {
             error.CertificateIssuerNotFound => continue,
+            error.CertificateExpired, error.CertificateNotYetValid => {
+                if (first_error == null) first_error = err;
+                continue;
+            },
             else => return err,
         };
         return .{ .anchor = anchor, .top = i };
     }
+    if (first_error) |err| return err;
     return error.CertificateIssuerNotFound;
 }
 
@@ -564,6 +571,8 @@ fn verifyChainCertificateSignatureAlgorithms(
         if (index > top) continue;
         if (anchor) |selected| {
             if (isSameAnchor(cert, selected)) continue;
+        } else if (index == top and isSelfSigned(cert)) {
+            continue;
         }
         try certificate_policy.verifyCertificateSignatureAlgorithm(
             cert.signature_algorithm,

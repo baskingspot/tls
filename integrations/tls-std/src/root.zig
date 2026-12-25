@@ -1655,7 +1655,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         /// explained itself) or after TX is poisoned/closed.
         fn sendReadFailureAlert(s: *Self, err: HandshakeError) void {
             const description = alert.alertForHandshakeError(err) orelse return;
-            s.tx_mutex.lock(s.io) catch return;
+            if (!s.tx_mutex.tryLock()) return;
             defer s.tx_mutex.unlock(s.io);
             if (s.hasFlag(.aborted) or s.hasFlag(.tx_poisoned) or
                 s.hasFlag(.closed) or s.hasFlag(.tx_closed)) return;
@@ -2149,11 +2149,11 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
 
                     var client_keypair: tls.x25519.KeyPair =
                         tls.x25519.KeyPair.generate() catch |err| {
-                        s.abortBeforeInit(io, sock);
-                        return switch (err) {
-                            error.LibcryptoFailed, error.IdentityElement => error.InternalError,
+                            s.abortBeforeInit(io, sock);
+                            return switch (err) {
+                                error.LibcryptoFailed, error.IdentityElement => error.InternalError,
+                            };
                         };
-                    };
                     defer client_keypair.secureZero();
                     var random: tls.Random = .empty;
                     io.random(&random.data);
@@ -2281,11 +2281,11 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
 
                     var server_keypair: tls.x25519.KeyPair =
                         tls.x25519.KeyPair.generate() catch |err| {
-                        s.abortBeforeInit(io, sock);
-                        return switch (err) {
-                            error.LibcryptoFailed, error.IdentityElement => error.InternalError,
+                            s.abortBeforeInit(io, sock);
+                            return switch (err) {
+                                error.LibcryptoFailed, error.IdentityElement => error.InternalError,
+                            };
                         };
-                    };
                     defer server_keypair.secureZero();
                     var random: tls.Random = .empty;
                     io.random(&random.data);

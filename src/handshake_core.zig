@@ -731,6 +731,7 @@ pub const Client = struct {
             },
         }
         try self.queue.push(.{ .key_available = .early });
+        defer crypto.secureZero(u8, mem.asBytes(&early));
         self.early = early;
         self.early_offered = true;
         if (self.traffic_secret_storage) |keep|
@@ -964,8 +965,10 @@ pub const Client = struct {
         try self.queue.push(.{ .read_level = .handshake });
         try self.queue.push(.{ .write_level = .handshake });
         try self.queue.push(.{ .key_available = .handshake });
-        const kem_key = waiting.kem_key;
-        const standalone_kem_keys = waiting.standalone_kem_keys;
+        var kem_key = waiting.kem_key;
+        var standalone_kem_keys = waiting.standalone_kem_keys;
+        defer crypto.secureZero(u8, mem.asBytes(&kem_key));
+        defer crypto.secureZero(u8, mem.asBytes(&standalone_kem_keys));
         // Wipe the source fields before the union variant shrinks: the
         // moved-from private keys are now owned by `retired` but their bytes
         // would otherwise survive in the unused union tail and past deinit.
@@ -1488,8 +1491,10 @@ pub const Client = struct {
         // Copy out of `waiting` before writing `self.phase`: result location
         // semantics may construct the new variant in place over `waiting`.
         const offer = waiting.offer;
-        const kem_key = waiting.kem_key;
-        const standalone_kem_keys = waiting.standalone_kem_keys;
+        var kem_key = waiting.kem_key;
+        var standalone_kem_keys = waiting.standalone_kem_keys;
+        defer crypto.secureZero(u8, mem.asBytes(&kem_key));
+        defer crypto.secureZero(u8, mem.asBytes(&standalone_kem_keys));
         crypto.secureZero(u8, mem.asBytes(&waiting.kem_key));
         crypto.secureZero(u8, mem.asBytes(&waiting.standalone_kem_keys));
         self.phase = .{ .wait_client_hello2 = .{

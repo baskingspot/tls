@@ -814,9 +814,9 @@ fn encodeServerHello(
     was_retry: bool,
     out: []u8,
 ) AcceptError![]const u8 {
-    // Build the early receive layer before ServerHello commits: handshake
-    // commit wipes the early traffic secret from the core, leaving no copy
-    // behind for the connection lifetime.
+    // Build the early receive layer before ServerHello commits. The core keeps
+    // the early secret until EndOfEarlyData, but the layer must exist now so
+    // accepted early records have a receive key.
     if (self.early_rx == null) {
         if (self.core.earlySecret()) |secret| {
             self.early_rx = try makeRxRecordLayerLimited(

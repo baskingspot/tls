@@ -545,8 +545,15 @@ pub fn next(self: *Server) Error!Event {
             // header alone must not pin a shared slot before any body arrives.
             // A peer that does fill the ring can still hold a slot until the
             // record completes or the caller's connection deadline expires.
-            if (self.overflow == null and self.records.writable().len != 0)
+            if (self.overflow == null and self.records.writable().len != 0) {
+                if (self.flags.contains(.input_ended)) {
+                    self.failure = error.UnexpectedEof;
+                    self.state = .failed;
+                    self.releaseOverflow();
+                    return error.UnexpectedEof;
+                }
                 return .need_input;
+            }
             return self.startOverflow();
         }
         return self.fail(err);

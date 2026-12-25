@@ -1001,6 +1001,10 @@ pub const Parsed = struct {
         const effective: []const u8 = switch (address.len) {
             16 => address,
             4 => blk: {
+                // An IPv4 SAN matches an IPv6 subtree only when that subtree
+                // is inside the IPv4-mapped prefix ::ffff:0:0/96.
+                if (!mem.eql(u8, subtree[0..12], &ipv4_mapped_prefix)) return false;
+                for (subtree[16..28]) |mask| if (mask != 0xff) return false;
                 @memcpy(mapped[0..12], &ipv4_mapped_prefix);
                 @memcpy(mapped[12..], address);
                 break :blk mapped[0..];
@@ -2729,6 +2733,55 @@ test "Parsed.verifyNameConstraints: IPv4-mapped IPv6 subtree binds IPv4 SAN" {
     const constraints = "\x30\x26\xA0\x24\x30\x22\x87\x20" ++
         "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xFF\xFF\x0A\x00\x00\x00" ++
         "\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x00\x00\x00";
+    const ca = parsedForNameConstraintsTest(
+        constraints,
+        .{ .start = 0, .end = constraints.len },
+        .empty,
+        .empty,
+        true,
+    );
+    const leaf = parsedForNameConstraintsTest(
+        ip_san_10_0_0_1,
+        .empty,
+        .{ .start = 0, .end = ip_san_10_0_0_1.len },
+        .empty,
+        false,
+    );
+    try ca.verifyNameConstraints(leaf);
+}
+
+// A plain IPv6 constraint (including ::/0) does not cover an IPv4 SAN.
+test "Parsed.verifyNameConstraints: IPv6 subtree does not bind IPv4 SAN" {
+    const constraints = "\x30\x26\xA0\x24\x30\x22\x87\x20" ++
+        "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" ++
+        "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+    const ca = parsedForNameConstraintsTest(
+        constraints,
+        .{ .start = 0, .end = constraints.len },
+        .empty,
+        .empty,
+        true,
+    );
+    const leaf = parsedForNameConstraintsTest(
+        ip_san_10_0_0_1,
+        .empty,
+        .{ .start = 0, .end = ip_san_10_0_0_1.len },
+        .empty,
+        false,
+    );
+    try testing.expectError(
+        error.CertificateNameConstraintViolation,
+        ca.verifyNameConstraints(leaf),
+    );
+}
+
+// An excluded ::/0 must not reject an IPv4 SAN permitted by an IPv4 subtree.
+test "Parsed.verifyNameConstraints: IPv6 exclusion leaves IPv4 permitted subtree intact" {
+    const constraints = "\x30\x34" ++
+        "\xA0\x0C\x30\x0A\x87\x08\x0A\x00\x00\x00\xFF\x00\x00\x00" ++
+        "\xA1\x24\x30\x22\x87\x20" ++
+        "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" ++
+        "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
     const ca = parsedForNameConstraintsTest(
         constraints,
         .{ .start = 0, .end = constraints.len },

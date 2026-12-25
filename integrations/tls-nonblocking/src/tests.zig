@@ -1004,6 +1004,32 @@ test "overflow pool: header-only peer does not acquire a slot until the ring is 
     try testing.expectEqual(.free, slots[0].state);
 }
 
+// RFC 8446 §5.1 — EOF while waiting for an oversized record body must latch
+// as UnexpectedEof, with or without an overflow pool, instead of need_input.
+test "overflow pool: EOF during oversized header wait returns UnexpectedEof" {
+    const header = [_]u8{ 0x16, 0x03, 0x03, 0x40, 0x00 };
+
+    var slots: [1]Server.OverflowSlot = undefined;
+    var pool: Server.OverflowPool = .init(&slots);
+    var with_pool: Pair = undefined;
+    try with_pool.initSmall(&pool, with_pool.out[0..8192]);
+    defer with_pool.deinit();
+    try with_pool.input(&header);
+    try testing.expectEqual(.need_input, try with_pool.server.next());
+    with_pool.server.endInput();
+    try testing.expectError(error.UnexpectedEof, with_pool.server.next());
+    try testing.expectError(error.UnexpectedEof, with_pool.server.next());
+
+    var no_pool: Pair = undefined;
+    try no_pool.initSmall(null, no_pool.out[0..8192]);
+    defer no_pool.deinit();
+    try no_pool.input(&header);
+    try testing.expectEqual(.need_input, try no_pool.server.next());
+    no_pool.server.endInput();
+    try testing.expectError(error.UnexpectedEof, no_pool.server.next());
+    try testing.expectError(error.UnexpectedEof, no_pool.server.next());
+}
+
 // RFC 8446 §4.1.2, §4.2.11, §5.1 — the overflow slow path also covers a large
 // initial ClientHello before handshake keys exist; an unknown PSK falls back.
 test "overflow pool: large ClientHello completes on an 8 KiB ring" {
