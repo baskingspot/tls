@@ -62,10 +62,9 @@ not provide that call. `fastp` keeps a process-global pool of eight work slots
 and falls back to `std.heap.page_allocator` for a work area of about 70 KiB when
 all slots are busy, so not every native primitive buffer is caller-owned. The
 crypto package's Valgrind constant-time suite (unreleased after v0.1.0) covers
-fastp P-384/P-521 generic
-NEON signing on aarch64 and only the portable C field on x86_64 (Valgrind's
-CPUID has no ADX, so MULX/AVX2/IFMA assembly variants are outside it); fastpq
-remains outside that suite. That package's
+fastp P-384/P-521 generic NEON signing on aarch64 and portable C plus forced
+MULX/AVX2 assembly fields on x86_64 (IFMA/AVX-512 variants are outside it);
+fastpq remains outside that suite. That package's
 readiness page lists the limits. Choosing a libcrypto backend does
 not move ECDSA P-256/P-384 or Ed25519 signing, RSA or Ed25519 verification, or
 P-521 signing (fastp) out of tree.
@@ -185,8 +184,8 @@ chains whenever the client offers `ECDSA_SHA512` (patched
 (DSA-root certificate combinations, now including P-521 leaves), 134
 expected_skipped, and 0 unexpected; every RSA-root and ECDSA-root P-521 case
 succeeded. The crypto package's Memcheck suite runs fastp P-384/P-521 deterministic
-signing on aarch64 generic NEON and on the x86_64 portable C field; MULX/AVX2/
-IFMA assembly variants are outside it. Under Linux arm64 Memcheck this repo's
+signing on aarch64 generic NEON and on x86_64 portable C plus forced MULX/AVX2
+fields; IFMA/AVX-512 assembly variants are outside it. Under Linux arm64 Memcheck this repo's
 `scripts/check-memory.sh` still passes `--skip=P-521` for the tls-level P-521
 handshake tests, while the x86_64 lane runs them.
 
@@ -398,8 +397,8 @@ The row is reported on its own.
   server coverage with the `p521` credential, and client TLS-Anvil coverage
   through the patched certificate derivation. The crypto package's Memcheck
   suite (unreleased after v0.1.0) runs fastp P-384/P-521 signing on aarch64
-  generic NEON and on x86_64 portable C; MULX/AVX2/IFMA assembly variants are
-  outside it. This tls commit pins crypto v0.1.0, so those crypto changes are
+  generic NEON and on x86_64 portable C plus forced MULX/AVX2 fields;
+  IFMA/AVX-512 assembly variants are outside it. This tls commit pins crypto v0.1.0, so those crypto changes are
   not inherited until the pin moves. P-521 tests run under x86_64 Memcheck and
   are skipped under Linux arm64 Memcheck (`--skip=P-521`) because Valgrind
   cannot translate fastp's NEON engine at the tls layer.

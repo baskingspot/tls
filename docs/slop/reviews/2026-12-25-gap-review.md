@@ -23,13 +23,13 @@ addressed below, and the crypto/tls fixes landed in `404ec40` and `2aa5984`.
 
 | Finding | Severity | Disposition |
 | --- | --- | --- |
-| The x86_64 memcheck test exercises only fastp's portable C field because Valgrind's synthetic CPUID has no ADX; MULX/AVX2/IFMA assembly variants were wrongly implied to be covered. | P1 | Docs, README, and CHANGELOG now state the x86_64 portable-C limit and name the uncovered assembly variants. |
+| The x86_64 memcheck test exercises only fastp's portable C field because Valgrind's synthetic CPUID has no ADX; MULX/AVX2/IFMA assembly variants were wrongly implied to be covered. | P1 | Fixed: the default test documents portable C, and a second test forces `fp_mulx` and `fp_mulx|fp_avx2` with reset curve states so MULX/AVX2 assembly runs under Valgrind (`f213f8e`, run `51866463389` passed on x86_64 and aarch64); IFMA/AVX-512 variants remain documented as outside. |
 | The aarch64 skip was based on a false premise; Valgrind runs the generic NEON field, and only DIT/SVE2 variants are unavailable. | P2 | Skip removed; aarch64 memcheck runs the P-384/P-521 test; docs state generic NEON coverage and the DIT/SVE2 limit. |
 | The cited memcheck evidence mixed run and job IDs. | P3 | Evidence references now use the actual run IDs; the test record is in `docs/slop/EVIDENCE.md`. |
 
 ## Residual limits
 
-The x86_64 Valgrind runner retains its synthetic-CPUID limit (portable C field
-only), and aarch64 Valgrind masks the DIT/SVE2 HWCAP bits. The tls-level arm64
+The x86_64 Valgrind runner covers portable C and forced MULX/AVX2 fields but
+not IFMA/AVX-512, and aarch64 Valgrind masks the DIT/SVE2 HWCAP bits. The tls-level arm64
 Memcheck script still skips P-521 handshake tests for the older reason recorded
 in `PRODUCTION_READINESS.md`.

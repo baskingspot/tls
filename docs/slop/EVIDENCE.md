@@ -38,11 +38,11 @@ Linux aarch64, Zig 0.17.1, OpenSSL 3.5.9.
   credential: 437/437, 105 passed, 0 failed, 175 expected_skipped, 157 not
   attempted, 0 unexpected skipped.
 - **Crypto fastp constant-time coverage.** Crypto commits `f841c32`, `5635110`,
-  `c64eb53`, and `2aa5984` add P-384/P-521 deterministic signing memcheck on
-  aarch64 generic NEON and x86_64 portable C, declassify the fastp status and
-  output, and document that Valgrind's CPUID has no ADX, so MULX/AVX2/IFMA
-  assembly variants are outside that lane. Crypto CI run `51862647454` at
-  `2aa5984` is the current code evidence (memcheck jobs pass). This repo's
+  `c64eb53`, `2aa5984`, and `f213f8e` add P-384/P-521 deterministic signing
+  memcheck on aarch64 generic NEON and x86_64 portable C plus forced
+  MULX/AVX2 fields, declassify the fastp status and output, and leave
+  IFMA/AVX-512 variants outside Valgrind. Crypto CI run `51866463389` at
+  `f213f8e` passed both memcheck jobs. This repo's
   crypto pin is v0.1.0, so those crypto changes are not inherited until the pin
   moves; the tls docs state that boundary.
 - **Current native AEAD capture.** `docs/research/perf/20261225-214140-launchpad-aead-backends/`

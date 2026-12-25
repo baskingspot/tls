@@ -264,7 +264,8 @@ the patched client certificate derivation selects P-521 leaf chains whenever
 the client offers `ECDSA_SHA512` (run `51863209990` at `404ec40`, 437/437 with
 92 passed, 6 expected DSA-root failures, 0 unexpected). The crypto package's
 Memcheck suite runs fastp P-384/P-521 deterministic signing on aarch64 generic
-NEON and x86_64 portable C; MULX/AVX2/IFMA assembly variants are outside it.
+NEON and x86_64 portable C plus forced MULX/AVX2 fields; IFMA/AVX-512 assembly
+variants are outside it.
 P-521 certificate signatures use SHA-512 only.
 
 The symbol prefix is a packaging choice, not an aws-lc default: nixpkgs
