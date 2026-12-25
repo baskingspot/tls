@@ -41,9 +41,10 @@ Zig 0.17.1, OpenSSL 3.5.9.
   check-approved-builds` passed; `just conformance/ci-native` passed.
 - **v0.11.1 consumer qualification.** `just qualify-candidate d996c36 ...`
   passed full against handoff `c37657b` and z53 `ae6310c`; the record is
-  `docs/research/CONSUMER_GATE/20261225-launchpad-d996c36/`. The release
-  workflow `51817304189` runs this commit's CI before it may create the
-  v0.11.1 tag and release.
+  `docs/research/CONSUMER_GATE/20261225-launchpad-d996c36/`. The release guard
+  was refined in gh-actions v0.16.1 (`c696197`): release-library requires an
+  existing completed green CI run for the exact release commit instead of
+  running a duplicate CI, avoiding a second macOS runner queue.
 
 ## 2026-12-25 crypto v0.1.0 pin, December audit, and fixes
 

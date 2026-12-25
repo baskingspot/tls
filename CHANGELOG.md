@@ -19,8 +19,8 @@ All notable changes to tls are recorded here. The format follows
 - The approved-only test build uses the build's leading group in the
   `encodeRetry` extra-extensions test, so `just check-approved-builds` passes
   under OpenSSL and AWS-LC.
-- `release.yml` now runs the repository CI before creating a tag or release, so
-  a red commit cannot be published.
+- `release.yml` now requires a completed green CI run for the release commit
+  before creating a tag or release, so a red commit cannot be published.
 
 ## [0.11.0] - 2026-12-25
 

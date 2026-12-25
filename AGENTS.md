@@ -528,7 +528,7 @@ release is the example: it passed `just ci`, then handoff hit the aws-lc 5.14
 symbol prefix and the mixed pkg-config path within hours, and 0.6.1 had to
 follow the next day.
 
-`release.yml` calls the shared `release-library.yml`, which runs the
-repository's own CI on the release commit before the tag and GitHub release
+`release.yml` calls the shared `release-library.yml`, which requires a
+completed green CI run for the release commit before the tag and GitHub release
 jobs can start. Never dispatch it from a red commit; a red or pending CI run
 holds the tag.
