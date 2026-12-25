@@ -226,19 +226,22 @@ behavior against a hostile server is covered by the unit and replay tests. CI
 run `51811778852` at `ccdabfd` is green and covers tlsfuzzer on the native and
 libcrypto lanes.
 
-**Fuzzing** runs through `just fuzz` (OpenSSL, every target) and
-`just fuzz-native` (native-reachable targets); both run under safe mode from
-`.github/workflows/fuzz.yml`. The scheduled gate was red for three consecutive
-weeks (runs `47655253577`, `49150861513`, and `50611469262` all failed in `fuzz:
-stateful handshake model` with `expected 4, found 0`). The engine resets both
-post-handshake budgets on non-empty server application data; the oracle reset
-only the KeyUpdate budget. `68f926d` resets the ticket budget, adds the 12-20
-reproducer to the corpus, splits the corpus restore/save steps with
-`if: always()`, and adds the native job. The native fuzz root now includes the
-stateful handshake and name-constraints/SAN targets; the differential X.509
-chain fuzz oracle stays in the libcrypto root because it compares against
-libcrypto. Fuzz run `51811806187` at `ccdabfd` passed both the libcrypto and
-native jobs with the workflow's 10,000-iteration setting.
+**Fuzzing** runs through `just fuzz` (OpenSSL, every target),
+`just fuzz-native` (native-reachable targets), and `just fuzz-native-oracle`
+(the differential X.509 chain target against a libcrypto oracle in a separate
+test binary); all run under safe mode from `.github/workflows/fuzz.yml`. The
+scheduled gate was red for three consecutive weeks (runs `47655253577`,
+`49150861513`, and `50611469262` all failed in `fuzz: stateful handshake model`
+with `expected 4, found 0`). The engine resets both post-handshake budgets on
+non-empty server application data; the oracle reset only the KeyUpdate budget.
+`68f926d` resets the ticket budget, adds the 12-20 reproducer to the corpus,
+splits the corpus restore/save steps with `if: always()`, and adds the native
+job. The native fuzz root includes the stateful handshake and name-constraints/
+SAN targets; the differential X.509 chain target runs in the separate
+`-Dnative-oracle` binary so the main native library and test binary stay
+libcrypto-free. Fuzz run `51811806187` at `ccdabfd` passed the libcrypto and
+native jobs at 10,000 iterations; `just fuzz-native-oracle 100` passed locally
+with the oracle target.
 
 **The consumer gate** replaces the dependency pins in two downstream consumers
 and runs their suites against one fixed tls commit. It proves the package works
@@ -371,8 +374,8 @@ The row is reported on its own.
   anchor's `notBefore`/`notAfter` is checked against verification time.
 - **The remaining native coverage limits.** Native has a Linux aarch64 CI lane
   and native TLS-Anvil client and server workflows; its fuzz root includes the
-  stateful handshake and name-constraints/SAN targets, while the differential
-  X.509 chain oracle remains in the libcrypto root by construction. P-521 has
+  stateful handshake and name-constraints/SAN targets, and the differential
+  X.509 chain target runs in the separate `-Dnative-oracle` binary. P-521 has
   OpenSSL interop in both roles, a tlsfuzzer server handshake, and native
   TLS-Anvil server coverage with the `p521` credential; client TLS-Anvil tests
   do not force P-521 and crypto-package constant-time runs do not exercise the

@@ -80,6 +80,13 @@ pub fn build(b: *Build) void {
     // (non-fuzz) test runs.
     const fuzz_mode =
         b.option(bool, "fuzz", "Enable fuzzing (uses the default test runner)") orelse false;
+    // Native differential oracle: link libcrypto only into a separate test
+    // target so the native library and main test binary stay libcrypto-free.
+    const native_oracle = b.option(
+        bool,
+        "native-oracle",
+        "Build the native differential X.509 test target with a libcrypto oracle",
+    ) orelse false;
 
     const build_options = b.addOptions();
     build_options.addOption(CryptoBackend, "crypto", crypto_backend);
@@ -319,6 +326,43 @@ pub fn build(b: *Build) void {
             .fuzz = fuzz_mode,
             .testingx = testingx_dep,
         });
+        if (native_oracle) {
+            const oracle_libs = crypto_libs.resolve(b);
+            const oracle_c = translate_c.addModules(b, .{
+                .target = target,
+                .optimize = optimize,
+                .libs = oracle_libs,
+            });
+            const oracle_test_mod = b.createModule(.{
+                .root_source_file = b.path("src/test_native_oracle.zig"),
+                .target = target,
+                .optimize = optimize,
+            });
+            oracle_test_mod.addOptions("build_options", build_options);
+            oracle_test_mod.link_libc = true;
+            oracle_test_mod.linkSystemLibrary(oracle_libs.crypto, .{});
+            oracle_test_mod.addImport("stdx", stdx_dep.module("stdx"));
+            oracle_test_mod.addImport("crypto", crypto_mod);
+            oracle_test_mod.addImport("openssl_c", oracle_c.openssl_c);
+            if (testingx_dep) |dep| {
+                oracle_test_mod.addImport("testingx", dep.module("testingx"));
+                oracle_test_mod.addImport("fixtures", fixtures_mod.?);
+            }
+            const oracle_tests = b.addTest(.{
+                .root_module = oracle_test_mod,
+                .test_runner = if (fuzz_mode) null else if (testingx_dep) |t|
+                    .{ .path = t.path("src/runner.zig"), .mode = .simple }
+                else
+                    null,
+            });
+            const run_oracle = b.addRunArtifact(oracle_tests);
+            run_oracle.has_side_effects = true;
+            const oracle_step = b.step(
+                "test-native-oracle",
+                "Run the native differential X.509 tests against libcrypto",
+            );
+            oracle_step.dependOn(&run_oracle.step);
+        }
         if (fixtures_mod) |fixtures| {
             examples_mod.addSteps(b, .{
                 .target = target,

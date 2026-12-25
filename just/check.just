@@ -44,6 +44,9 @@ check-native:
         exit 1
     fi
     zig build example-in_memory_handshake -Dcrypto=native --summary all
+    if [ "$(uname -s)" = Linux ]; then
+        zig build test-native-oracle -Dnative-oracle --summary all
+    fi
     zig build example-tcp_loopback -Dcrypto=native --summary all
     if [ "$(uname -s)" = Linux ]; then
         zig build example-epoll_pingpong -Dcrypto=native --summary all
@@ -63,6 +66,11 @@ fuzz $RUNS="1000":
 [group("dev")]
 fuzz-native $RUNS="1000":
     CRYPTO=native OPTIMIZE=safe scripts/run-fuzz.sh
+
+[doc("Fuzz the native differential X.509 tests against a libcrypto oracle under safe mode")]
+[group("dev")]
+fuzz-native-oracle $RUNS="1000":
+    CRYPTO=native OPTIMIZE=safe FUZZ_TARGET=test-native-oracle FUZZ_OUTPUT_DIR=zig-out/fuzz-native-oracle scripts/run-fuzz.sh
 
 [doc("Check unit and handshake-replay ownership with Linux Memcheck")]
 [group("check")]

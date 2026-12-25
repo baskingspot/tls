@@ -31,7 +31,10 @@ Zig 0.17.1, OpenSSL 3.5.9.
   new `fuzz-native` job passed with the workflow's 10,000-iteration setting.
   The native root now includes `test/handshake_stateful_fuzz.zig` and
   `test/certificate_name_constraints_differential_test.zig`; the differential
-  X.509 chain oracle remains in the libcrypto root by construction.
+  X.509 chain target is built separately with `-Dnative-oracle` so the native
+  library and main test binary stay libcrypto-free, and runs in
+  `just check-native` and `just fuzz-native-oracle` (local smoke passed at 100
+  iterations).
 - **P-521 Memcheck.** `scripts/check-memory.sh` skips P-521 only on arm64,
   where Valgrind's VEX cannot translate the fastp NEON engine. The x86_64
   `ci` job runs the P-521 tests under Valgrind.

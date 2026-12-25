@@ -4,6 +4,7 @@ set -euo pipefail
 : "${RUNS:?Set RUNS to the per-target fuzz iteration limit.}"
 crypto=${CRYPTO:-openssl}
 optimize=${OPTIMIZE:-safe}
+target=${FUZZ_TARGET:-test}
 output_dir=${FUZZ_OUTPUT_DIR:-zig-out/fuzz}
 cache_dir="$output_dir/cache"
 log="$output_dir/fuzz.log"
@@ -12,9 +13,14 @@ mkdir -p "$cache_dir/f"
 # reproducer remains available for CI upload when the gate fails.
 rm -f -- "$cache_dir/f/crash" "$log"
 
+if [[ "$target" == "test-native-oracle" ]]; then
+    build_args=(test-native-oracle -Dnative-oracle -Dcrypto=native)
+else
+    build_args=(test -Dcrypto="$crypto")
+fi
+
 set +e
-zig build test \
-    -Dcrypto="$crypto" \
+zig build "${build_args[@]}" \
     -Dfuzz=true \
     -Doptimize="$optimize" \
     --fuzz="$RUNS" \

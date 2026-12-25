@@ -280,7 +280,7 @@ Exporters and unscheduled extensions are not on the timeline.
 | BoGo is deferred; TLS-Anvil stays outside PR `just ci` but has dedicated server and client workflows | External conformance breadth | `BOGO_DEFERRED.md`, #50 |
 | The client has no post-handshake reassembly: a `NewSessionTicket` or `KeyUpdate` split across records returns `UnexpectedEof` | Post-handshake handshake messages | documented limitation; `PRODUCTION_READINESS.md`, `NEGATIVE_SPACE.md` |
 | P-521 has OpenSSL interop, tlsfuzzer, and native TLS-Anvil server coverage, but client TLS-Anvil tests do not force P-521 and crypto-package constant-time runs do not exercise fastp; Linux arm64 Memcheck skips P-521 because Valgrind cannot translate the fastp NEON engine | Remaining P-521 coverage and arm64 Memcheck | `PRODUCTION_READINESS.md`, evidence log |
-| Differential X.509 chain fuzz runs in the libcrypto root because its oracle is libcrypto; the native fuzz root includes the stateful handshake and name-constraints/SAN targets | Fuzz oracle breadth | `PRODUCTION_READINESS.md`, `NEGATIVE_SPACE.md` |
+| The native differential X.509 chain fuzz target links libcrypto only in a separate `-Dnative-oracle` test binary; the main native library and test binary stay libcrypto-free | Fuzz oracle boundary | `PRODUCTION_READINESS.md`, `NEGATIVE_SPACE.md` |
 | The provider matrix lacks runtime FIPS-provider verification and full facade-direct Wycheproof coverage | Backend diversity | backend tracking issues |
 
 ## Boundary diagram
