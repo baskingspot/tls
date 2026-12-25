@@ -161,13 +161,16 @@ the capability tables omit `ecdsa_secp521r1_sha512`, a P-521 key fails at load
 key loads), and `Parsed.verify` returns `CertificateSignatureNamedCurveUnsupported`.
 The in-memory P-521/SHA-512 chain, CertificateVerify, and server-handshake tests
 run on every lane with fastp compiled; the chain and server-handshake tests use
-the insecure no-chain-anchor mode. Conformance now covers P-521 in both OpenSSL
-interop directions and in a tlsfuzzer P-521 server handshake, on the native and
-auto-detected libcrypto lanes. TLS-Anvil does not exercise P-521, and no
-crypto-package constant-time run covers the fastp engine. Under Linux arm64
-Memcheck, `scripts/check-memory.sh` passes `--skip=P-521` because Valgrind
-cannot translate the fastp NEON engine; the x86_64 lane runs the P-521 tests
-under Memcheck.
+the insecure no-chain-anchor mode. Conformance covers P-521 in both OpenSSL
+interop directions and in a tlsfuzzer P-521 server handshake on the native and
+auto-detected libcrypto lanes. The native TLS-Anvil server workflow accepts a
+`p521` credential and passed with it in run `51847379849` at `d8e1266` (437/437
+finished, 105 passed, 175 expected skipped, 0 unexpected skipped); the client
+TLS-Anvil matrix does not force P-521 server credentials, and no crypto-package
+constant-time run covers the fastp engine. Under Linux arm64 Memcheck,
+`scripts/check-memory.sh` passes `--skip=P-521` because Valgrind cannot
+translate the fastp NEON engine; the x86_64 lane runs the P-521 tests under
+Memcheck.
 
 The libcrypto backend covers AEAD, SHA-2, key exchange, ML-KEM, RSA-PSS
 signing, ML-DSA, and ECDSA verification for the three TLS schemes (#183, #245).
@@ -369,11 +372,13 @@ The row is reported on its own.
 - **The remaining native coverage limits.** Native has a Linux aarch64 CI lane
   and native TLS-Anvil client and server workflows; its fuzz root includes the
   stateful handshake and name-constraints/SAN targets, while the differential
-  X.509 chain oracle remains in the libcrypto root by construction. P-521 tests
-  run under x86_64 Memcheck and are skipped under Linux arm64 Memcheck
-  (`--skip=P-521`) because Valgrind cannot translate the fastp NEON engine;
-  P-521 has no OpenSSL interop, TLS-Anvil, tlsfuzzer, or crypto-package
-  constant-time run.
+  X.509 chain oracle remains in the libcrypto root by construction. P-521 has
+  OpenSSL interop in both roles, a tlsfuzzer server handshake, and native
+  TLS-Anvil server coverage with the `p521` credential; client TLS-Anvil tests
+  do not force P-521 and crypto-package constant-time runs do not exercise the
+  fastp engine. P-521 tests run under x86_64 Memcheck and are skipped under
+  Linux arm64 Memcheck (`--skip=P-521`) because Valgrind cannot translate the
+  fastp NEON engine.
 - **The hardware matrix.** AMD, Graviton4, and Intel Macs are not measured. The
   claims cover the three n=10 TLS captures and the `launchpad` Neoverse-V3
   captures (TLS application data and historical native AEAD).

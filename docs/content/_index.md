@@ -258,11 +258,11 @@ CertificateVerify, all three RFC 10024 hybrid groups, and both standalone
 ML-KEM groups. It loads unencrypted P-256/P-384 PKCS#8 and SEC1 keys, RSA
 private keys, Ed25519 seeds from PKCS#8, and ML-DSA seeds from a seed-only
 PKCS#8; encrypted PEM remains unsupported. P-521/SHA-512 has OpenSSL interop
-coverage in both directions and a tlsfuzzer server handshake; TLS-Anvil does
-not exercise P-521, and no crypto-package constant-time run covers fastp.
-P-521 tests run under x86_64 Memcheck; the Linux arm64 lane skips them because
-Valgrind cannot translate the fastp NEON engine. P-521 certificate signatures
-use SHA-512 only.
+coverage in both directions, a tlsfuzzer server handshake, and native TLS-Anvil
+server coverage with the `p521` credential; client TLS-Anvil tests do not force
+P-521, and no crypto-package constant-time run covers fastp. P-521 tests run
+under x86_64 Memcheck; the Linux arm64 lane skips them because Valgrind cannot
+translate the fastp NEON engine. P-521 certificate signatures use SHA-512 only.
 
 The symbol prefix is a packaging choice, not an aws-lc default: nixpkgs
 enables it (`symbolPrefix = "AWS_LC"`, nixpkgs 5.14 and later), while

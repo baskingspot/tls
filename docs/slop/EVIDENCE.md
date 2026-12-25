@@ -44,6 +44,9 @@ Zig 0.17.1, OpenSSL 3.5.9.
   tls client verifying a P-521 certificate from OpenSSL, and an OpenSSL
   `s_client` exchange with the P-521 tls server. All pass on the native and
   auto-detected libcrypto builds; `just conformance/ci-native` passes.
+  Native TLS-Anvil server run `51847379849` at `d8e1266` used the new `p521`
+  credential input and finished 437/437 reports with 105 passed, 175 expected
+  skipped, and 0 unexpected skips.
 - **v0.11.1 release and consumer qualification.** `just qualify-candidate
   f8c0e05 ...` passed full against handoff `c37657b` and z53 `ae6310c`; the
   record is `docs/research/CONSUMER_GATE/20261225-launchpad-f8c0e05/`.
