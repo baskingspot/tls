@@ -65,6 +65,10 @@ record: `docs/slop/reviews/2026-12-25-audit.md`.
   `just test` and `just lint` passed in `integrations/tls-std` and
   `integrations/tls-nonblocking` on both backends; `just lint` passed at the
   root. `zig build footprint` and `just doc` were not rerun after `d4cd2f8`.
+- **Consumer qualification.** `just qualify-candidate` passed the v0.11.0
+  candidate `de4fb15` against handoff `86a9b0d` and z53 `decc2c6` with a full
+  green result and no gaps; the record is
+  `docs/research/CONSUMER_GATE/20261225-launchpad-de4fb15/`.
 - **Unresolved limitations documented in the same change.** Client
   post-handshake reassembly of NewSessionTicket/KeyUpdate split across records is
   not implemented (client second-flight fragmentation is fixed); native

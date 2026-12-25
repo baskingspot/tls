@@ -2,22 +2,24 @@
 
 This page answers one question: what does tls actually do, and what proves it?
 
-It is not a release note and not a roadmap. Tags through v0.10.0 exist, but the
+It is not a release note and not a roadmap. Tags through v0.11.0 exist, but the
 API is not frozen. The claims below bind to the commits that produced their
 evidence; a later commit inherits nothing automatically.
 
 ## The claim
 
-`tls` is in production use as a Sans-I/O TLS 1.3 engine. The last qualified
-candidate is `8814f1e55642a7ce73841779ca0b25e530d31ef8`. It passed the
-conformance, consumer, resource, and recovery gates, and two downstream
-consumers run it. No committed consumer qualification record exists for any
-later release or commit (v0.7.0 through v0.10.0); the newest committed record is
-`docs/research/CONSUMER_GATE/20260920-launchpad-8814f1e/`. Features added after
-that candidate are outside its qualification: the October 2026 audit fixes
-(#153-#163), ML-DSA (#245), standalone ML-KEM groups (#258), P-521/SHA-512
-(#237), the v0.10.0 state and record rewrite (#269-#275), and the December 2026
-audit fixes.
+`tls` is in production use as a Sans-I/O TLS 1.3 engine. The last full
+production qualification is `8814f1e55642a7ce73841779ca0b25e530d31ef8`. It
+passed the conformance, consumer, resource, and recovery gates, and two
+downstream consumers run it. The v0.11.0 release candidate `de4fb15` passed the
+consumer compatibility gate against handoff and z53; its record is
+`docs/research/CONSUMER_GATE/20261225-launchpad-de4fb15/`. That gate did not
+repeat the conformance, resource, or recovery gates, so `8814f1e` remains the
+last full qualification. No committed consumer record exists for v0.7.0
+through v0.10.0. Features added after `8814f1e` are outside its qualification:
+the October 2026 audit fixes (#153-#163), ML-DSA (#245), standalone ML-KEM
+groups (#258), P-521/SHA-512 (#237), the v0.10.0 state and record rewrite
+(#269-#275), and the December 2026 audit fixes.
 
 Qualification is per commit and per profile. It does not travel to a later
 commit because the branch moved.
