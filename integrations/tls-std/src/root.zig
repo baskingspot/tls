@@ -779,6 +779,15 @@ pub const ServerEngine = union(enum) {
         };
     }
 
+    /// RFC 8446 §5.5 — true when the TX key is one application record away
+    /// from its AEAD usage limit, so the writer rekeys before that record.
+    pub fn txKeyUpdateDue(self: *const ServerEngine) bool {
+        return switch (self.*) {
+            .handshaking => |hs| hs.isConnected() and hs.txKeyUpdateDue(),
+            .established => |c| c.session.txKeyUpdateDue(),
+        };
+    }
+
     pub fn sendApplicationData(
         self: *ServerEngine,
         plaintext: []const u8,
@@ -975,6 +984,15 @@ pub fn ClientEngine(comptime retain_peer_chain: bool) type {
             };
         }
 
+        /// RFC 8446 §5.5 — true when the TX key is one application record away
+        /// from its AEAD usage limit, so the writer rekeys before that record.
+        pub fn txKeyUpdateDue(self: *const Self) bool {
+            return switch (self.*) {
+                .handshaking => |hs| hs.isConnected() and hs.txKeyUpdateDue(),
+                .established => |c| c.session.txKeyUpdateDue(),
+            };
+        }
+
         pub fn sendApplicationData(
             self: *Self,
             plaintext: []const u8,
@@ -1064,6 +1082,10 @@ pub fn ClientEngine(comptime retain_peer_chain: bool) type {
                 .cipher_suite = hs.cipherSuite(),
                 .peer_chain = if (retain_peer_chain) .empty else {},
             };
+            // The union assignment copies this staging local into `self`;
+            // wipe the local copy so live traffic secrets and inline AEAD key
+            // material do not linger on the stack after extraction.
+            defer crypto.secureZero(u8, mem.asBytes(&connected));
             if (retain_peer_chain) {
                 for (hs.peerCertificateChain()) |der|
                     connected.peer_chain.appendAssumeCapacity(der);
@@ -1096,7 +1118,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         if (config.write_buffer == 0) @compileError("Config.write_buffer must be nonzero");
     }
 
-    const Flag = enum(u3) {
+    const Flag = enum(u4) {
         /// close_notify received, or the transport hit EOF: reads are done.
         rx_closed,
         /// close_notify sent: writes are done.
@@ -1113,6 +1135,11 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         rx_busy,
         /// A writer vtable call is active.
         tx_busy,
+        /// A fatal TLS record error was latched from the read path: the mapped
+        /// alert was sent and both directions refuse further work (RFC 8446
+        /// §6.2). Kept after `aborted`/`tx_poisoned` so existing bit positions
+        /// stay stable.
+        failed,
     };
 
     const RecordStorage = tls.Array(config.record_storage);
@@ -1193,7 +1220,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         pending: []const u8 = &.{},
         reader_impl: Reader,
         writer_impl: Writer,
-        state: std.atomic.Value(u8) = .init(0),
+        state: std.atomic.Value(u16) = .init(0),
         tx_mutex: Io.Mutex = .init,
         /// Set by `finishInit` to catch a moved or copied Stream. `rb` and both
         /// `Io` interfaces point into this struct, so relocating the value
@@ -1204,8 +1231,8 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             assert(s.pinned == s);
         }
 
-        fn flagMask(flag: Flag) u8 {
-            return @as(u8, 1) << @backingInt(flag);
+        fn flagMask(flag: Flag) u16 {
+            return @as(u16, 1) << @backingInt(flag);
         }
 
         fn hasFlag(s: *const Self, flag: Flag) bool {
@@ -1335,6 +1362,10 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             /// clean `close_notify` or a transport EOF without one.
             fn nextApplicationData(s: *Self) ReaderError![]const u8 {
                 assert(s.pending.len == 0);
+                // A fatal TLS record error is latched: later reads report the
+                // same cause instead of continuing with the next record.
+                if (s.hasFlag(.failed))
+                    return s.failRead(s.reader_impl.err orelse error.TlsProtocolError);
                 // RFC 8446 §6.1 — after close_notify or close(), reads end.
                 if (s.readClosed()) return error.EndOfStream;
 
@@ -1342,12 +1373,12 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                 while (true) {
                     while (true) {
                         const record = (nextRecord(&s.rb) catch |err|
-                            return s.failRead(mapReadError(err))) orelse break;
+                            return s.failTlsRead(err)) orelse break;
                         if (idle == max_idle_records_per_refill)
                             return s.failRead(error.IdleRecordFlood);
                         idle += 1;
                         const ev = s.hs.receiveRecord(record) catch |err| {
-                            return s.failRead(mapReadError(err));
+                            return s.failTlsRead(err);
                         };
                         switch (normalizeReaderEvent(ev)) {
                             .none => continue,
@@ -1527,6 +1558,11 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                 s.setFlag(.tx_closed);
                 return;
             };
+            if (s.hasFlag(.failed)) {
+                s.writer_impl.err = error.TlsProtocolError;
+                s.setFlag(.tx_closed);
+                return;
+            }
 
             s.setFlag(.tx_closed);
             const record = s.hs.sendAlert(.close_notify, &s.control_out) catch |err| {
@@ -1596,10 +1632,37 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
 
         /// Record why a read failed, then return the only error the `Io.Reader`
         /// vtable can carry. `std.Io.net.Stream.Reader` does the same thing with
-        /// its own `err` field.
+        /// its own `err` field. This does not latch: transport, cancellation,
+        /// and flood failures leave the record state intact. Fatal TLS record
+        /// errors use `failTlsRead`.
         fn failRead(s: *Self, cause: ReadError) error{ReadFailed} {
             s.reader_impl.err = cause;
             return error.ReadFailed;
+        }
+
+        /// RFC 8446 §6.2 — a fatal TLS record error terminates the connection:
+        /// latch it, refuse later reads and writes, and send the mapped alert
+        /// under the TX lease so it cannot race a writer or clobber its order.
+        fn failTlsRead(s: *Self, err: HandshakeError) error{ReadFailed} {
+            s.setFlag(.failed);
+            s.reader_impl.err = mapReadError(err);
+            s.sendReadFailureAlert(err);
+            return error.ReadFailed;
+        }
+
+        /// Best-effort mapped alert for a latched read failure. Runs under
+        /// `tx_mutex`; no alert is sent for a peer alert (the peer already
+        /// explained itself) or after TX is poisoned/closed.
+        fn sendReadFailureAlert(s: *Self, err: HandshakeError) void {
+            const description = alert.alertForHandshakeError(err) orelse return;
+            s.tx_mutex.lock(s.io) catch return;
+            defer s.tx_mutex.unlock(s.io);
+            if (s.hasFlag(.aborted) or s.hasFlag(.tx_poisoned) or
+                s.hasFlag(.closed) or s.hasFlag(.tx_closed)) return;
+            const record = s.hs.sendAlert(description, &s.control_out) catch return;
+            // ziglint-ignore: Z026 -- the connection already failed; a failed
+            // alert write cannot change the reported read error.
+            s.writePreparedRecord(record) catch {};
         }
 
         /// Write-side counterpart of `failRead`.
@@ -1638,6 +1701,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         /// RX to publish the atomic flag first.
         fn answerOwedKeyUpdateLocked(s: *Self) ControlWriteError!void {
             if (s.hasFlag(.aborted)) return error.TlsAborted;
+            if (s.hasFlag(.failed)) return error.TlsProtocolError;
             if (s.hasFlag(.tx_poisoned)) return error.TxPoisoned;
             const record = s.hs.sendKeyUpdate(
                 &s.control_out,
@@ -1651,8 +1715,9 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         }
 
         fn flushRequestedKeyUpdateLocked(s: *Self) ControlWriteError!void {
-            if (!s.hasFlag(.tx_update_pending)) return;
             if (s.hasFlag(.aborted)) return error.TlsAborted;
+            if (s.hasFlag(.failed)) return error.TlsProtocolError;
+            if (!s.hasFlag(.tx_update_pending)) return;
             if (s.hasFlag(.tx_poisoned)) return error.TxPoisoned;
             if (s.writeClosed()) {
                 // RFC 8446 §4.6.3 requires the response only before the next
@@ -1661,6 +1726,25 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                 return;
             }
             return s.answerOwedKeyUpdateLocked();
+        }
+
+        /// RFC 8446 §5.5 — send KeyUpdate(update_not_requested) before the next
+        /// application-data record once the TX key reaches its AEAD usage
+        /// limit threshold. Called under `tx_mutex`; the control record uses
+        /// `control_out` so staged writer plaintext is untouched.
+        fn rekeyIfDueLocked(s: *Self) ControlWriteError!void {
+            if (s.hasFlag(.aborted)) return error.TlsAborted;
+            if (s.hasFlag(.failed)) return error.TlsProtocolError;
+            if (!s.hs.txKeyUpdateDue()) return;
+            if (s.hasFlag(.tx_poisoned)) return error.TxPoisoned;
+            const record = s.hs.sendKeyUpdate(
+                &s.control_out,
+                .update_not_requested,
+            ) catch |err| {
+                s.setFlag(.tx_poisoned);
+                return mapWriteError(err);
+            };
+            try s.writePreparedRecord(record);
         }
 
         /// RFC 8446 §6.2 — best effort. A failed alert write cannot change the
@@ -1840,6 +1924,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             defer s.tx_mutex.unlock(s.io);
 
             if (s.hasFlag(.aborted)) return s.failWrite(error.TlsAborted);
+            if (s.hasFlag(.failed)) return s.failWrite(error.TlsProtocolError);
             if (s.hasFlag(.tx_poisoned)) return s.failWrite(error.TxPoisoned);
             if (s.writeClosed()) return s.failWrite(error.TlsClosed);
 
@@ -1872,9 +1957,11 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             assert(plaintext_len > 0);
             assert(plaintext_len <= s.writer_impl.interface.buffer.len);
             assert(plaintext_len <= s.hs.maxOutboundPlaintext());
-            // A peer KeyUpdate response precedes any application-data record
-            // and uses `control_out`, so it cannot touch the staged plaintext.
+            // A peer KeyUpdate response and an automatic usage-limit rekey
+            // precede any application-data record and use `control_out`, so
+            // they cannot touch the staged plaintext.
             s.flushRequestedKeyUpdateLocked() catch |err| return s.failWrite(err);
+            s.rekeyIfDueLocked() catch |err| return s.failWrite(err);
             // Encryption overwrites the staged plaintext in place; drop it
             // from the Writer first so `buffered()` can never expose
             // ciphertext after a write or encrypt failure.
@@ -1916,6 +2003,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         fn sendPlaintext(s: *Self, plaintext: []const u8) WriterError!void {
             assert(plaintext.len <= s.hs.maxOutboundPlaintext());
             s.flushRequestedKeyUpdateLocked() catch |err| return s.failWrite(err);
+            s.rekeyIfDueLocked() catch |err| return s.failWrite(err);
             var retries: u8 = 0;
             const record = while (true) {
                 break s.hs.sendApplicationData(
@@ -2059,7 +2147,13 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                         return error.InvalidOptions;
                     };
 
-                    var client_keypair: tls.x25519.KeyPair = .generate();
+                    var client_keypair: tls.x25519.KeyPair =
+                        tls.x25519.KeyPair.generate() catch |err| {
+                        s.abortBeforeInit(io, sock);
+                        return switch (err) {
+                            error.LibcryptoFailed, error.IdentityElement => error.InternalError,
+                        };
+                    };
                     defer client_keypair.secureZero();
                     var random: tls.Random = .empty;
                     io.random(&random.data);
@@ -2185,7 +2279,13 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                         };
                     };
 
-                    var server_keypair: tls.x25519.KeyPair = .generate();
+                    var server_keypair: tls.x25519.KeyPair =
+                        tls.x25519.KeyPair.generate() catch |err| {
+                        s.abortBeforeInit(io, sock);
+                        return switch (err) {
+                            error.LibcryptoFailed, error.IdentityElement => error.InternalError,
+                        };
+                    };
                     defer server_keypair.secureZero();
                     var random: tls.Random = .empty;
                     io.random(&random.data);

@@ -366,7 +366,7 @@ test "HybridPolicy.validate rejects an initial share outside its group list" {
 // RFC 8449 §4 — client policy accepts the complete TLS 1.3 range and rejects
 // values the record adapter cannot install safely.
 test "Config.validate checks record_size_limit bounds" {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     for ([_]u16{ 0, 63 }) |limit| {
         const config: Config = .{
@@ -401,7 +401,7 @@ test "Config.validate checks record_size_limit bounds" {
 }
 
 test "Config.validate reports unavailable groups and missing P-384 material" {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     const config: Config = .{
         .keypairs = keypairs,
@@ -426,7 +426,7 @@ test "Config.validate reports unavailable groups and missing P-384 material" {
 test "startWithPsk: binder matches an independent HMAC over the prefix" {
     var hs: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -478,7 +478,7 @@ test "startWithPsk: binder matches an independent HMAC over the prefix" {
 test "startWithExternalPsk: shares the resumption ClientHello path" {
     const identity = "nvme0n1";
     const psk: [32]u8 = @splat(0x42);
-    const keypairs: KeyPairs = .initWithP256(.generate(), try .generate());
+    const keypairs: KeyPairs = .initWithP256(try .generate(), try .generate());
     // Two clients must produce the same prefix, and a default hybrid policy
     // draws an ML-KEM keypair from the RNG per client. This test is about the
     // PSK encoding path, so it pins the classical flight.
@@ -559,7 +559,7 @@ test "startWithExternalPsk: accepts an identity longer than ticket storage" {
     const psk: [32]u8 = @splat(0x42);
     var hs: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -582,7 +582,7 @@ test "startWithExternalPsk: rejects an empty identity and a short key" {
     const psk: [32]u8 = @splat(0x42);
     var hs: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -610,7 +610,7 @@ test "startWithExternalPsk: rejects an empty identity and a short key" {
 fn startExternalForTest(identity: []const u8, psk: []const u8, out: []u8) StartError![]const u8 {
     var hs: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -638,7 +638,7 @@ test "startWithExternalPsk: bounds the encoded ClientHello" {
     try testing.expectEqual(frame.max_plaintext_len + frame.header_len, exact.len);
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -673,7 +673,7 @@ test "encodeWithPsk rejects an oversized extension vector" {
         error.ExtensionTooLong,
         client_hello.encodeWithPsk(&out, .{
             .random = .zero,
-            .public_key = x25519.KeyPair.generate().public_key,
+            .public_key = (try x25519.KeyPair.generate()).public_key,
             .public_key_p256 = (try p256.KeyPair.generate()).public_key,
         }, .{
             .mode = .psk_dhe_ke,
@@ -703,7 +703,7 @@ test "ClientHello2 encoder rejects oversized PSK extensions" {
         error.ExtensionTooLong,
         client_hello.encodeRetry(&out, .{
             .random = .zero,
-            .x25519_public_key = x25519.KeyPair.generate().public_key,
+            .x25519_public_key = (try x25519.KeyPair.generate()).public_key,
             .p256_public_key = (try p256.KeyPair.generate()).public_key,
             .selected_group = selected_group,
             .cookie = "cookie",
@@ -725,7 +725,7 @@ test "startWithPsk: advertises configured RFC 10024 key share" {
 
     var hs: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -762,7 +762,7 @@ test "startWithPsk: ticket without early-data permission omits early_data" {
 
     var hs: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(x25519.KeyPair.generate()),
+        .keypairs = try .init(try x25519.KeyPair.generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -809,7 +809,7 @@ fn hasServerNameExtension(record: []const u8) bool {
 test "start: uses Config host_name for SNI and policy" {
     var hs: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "example.com",
         .now_sec = 0,
         .random = .{ .data = @splat(0xaa) },
@@ -834,7 +834,7 @@ test "start: an address-literal host sends no SNI" {
     for (literals) |literal| {
         var hs: ClientHandshake = .init(.{
             .leaf_key_storage = &test_leaf_key_storage,
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .host_name = literal,
             .now_sec = 0,
             .random = .{ .data = @splat(0xaa) },
@@ -859,7 +859,7 @@ test "deinit leaves caller-owned buffers to the caller" {
 
     var hs: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -877,7 +877,7 @@ test "deinit leaves caller-owned buffers to the caller" {
 test "sendAlert: plaintext fatal alert before ServerHello" {
     var hs: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -894,7 +894,7 @@ test "sendAlert: plaintext fatal alert before ServerHello" {
 test "handleRecord: application_data before ServerHello is rejected" {
     var hs: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -953,7 +953,7 @@ test "fuzz: HandshakeReader handles arbitrary input" {
 test "handleRecord: ML-DSA-65 root authenticates an ECDSA server leaf" {
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "localhost",
         .now_sec = 1_800_000_000,
         .insecure_no_chain_anchor = true,
@@ -970,7 +970,7 @@ test "handleRecord: ML-DSA-65 root authenticates an ECDSA server leaf" {
             signer.signer(),
         ) },
     }, .{
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .random = .zero,
     });
     defer server.deinit();
@@ -996,7 +996,7 @@ test "handleRecord: ML-DSA-65 root authenticates an ECDSA server leaf" {
 test "handleRecord: ML-DSA-65 server credential completes the handshake" {
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "localhost",
         .now_sec = 1_800_000_000,
         .insecure_no_chain_anchor = true,
@@ -1015,7 +1015,7 @@ test "handleRecord: ML-DSA-65 server credential completes the handshake" {
             signer.signer(),
         ) },
     }, .{
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .random = .zero,
     });
     defer server.deinit();
@@ -1055,7 +1055,7 @@ test "handleRecord: P-521/SHA-512 server credential completes the handshake" {
         return error.SkipZigTest;
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "p521.test",
         .now_sec = 1_800_000_000,
         .insecure_no_chain_anchor = true,
@@ -1075,7 +1075,7 @@ test "handleRecord: P-521/SHA-512 server credential completes the handshake" {
             signer.signer(),
         ) },
     }, .{
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .random = .zero,
     });
     defer server.deinit();
@@ -1108,7 +1108,7 @@ test "handleRecord: P-521/SHA-512 server credential completes the handshake" {
 test "handleRecord: client Finished failure rolls back the whole server flight" {
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -1123,7 +1123,7 @@ test "handleRecord: client Finished failure rolls back the whole server flight" 
             signer.signer(),
         ) },
     }, .{
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .random = .zero,
     });
     defer server.deinit();
@@ -1281,7 +1281,7 @@ fn startClientToCertificateFlight(
     const parsed_hello = try client_hello.parse(hello_msg, .{});
     var signer: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer signer.deinit();
-    var peer_keypairs: KeyPairs = try .init(.generate());
+    var peer_keypairs: KeyPairs = try .init(try .generate());
     defer peer_keypairs.secureZero();
     var sh_buf: [256]u8 = undefined;
     const key_share: server_hello.KeyShare = if (comptime capabilities.supportsGroup(
@@ -1314,7 +1314,7 @@ fn startClientToCertificateFlight(
 fn expectMissingClientLeafStorage(storage: ?[]u8) !void {
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -1357,7 +1357,7 @@ test "handleRecord: rolled-back CertificateVerify keeps caller leaf storage" {
     var storage: [ClientHandshake.leaf_key_storage_len]u8 = @splat(0xa5);
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -1405,7 +1405,7 @@ test "deinit leaves the caller's leaf key storage to the caller" {
     var storage: [ClientHandshake.leaf_key_storage_len]u8 = @splat(0xa5);
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -1436,7 +1436,7 @@ test "handleRecord: ServerHello legacy_version 0x0301 still completes the handsh
     const suite: CipherSuite = .aes_128_gcm_sha256;
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -1445,7 +1445,7 @@ test "handleRecord: ServerHello legacy_version 0x0301 still completes the handsh
     defer client.deinit();
     var signer: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
     defer signer.deinit();
-    var peer_keypairs: KeyPairs = try .init(.generate());
+    var peer_keypairs: KeyPairs = try .init(try .generate());
     defer peer_keypairs.secureZero();
 
     var client_out: [4096]u8 = undefined;
@@ -1500,7 +1500,7 @@ test "handleRecord: unknown NewSessionTicket extension is ignored midstream" {
     defer retained.secureZero();
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -1516,7 +1516,7 @@ test "handleRecord: unknown NewSessionTicket extension is ignored midstream" {
             signer.signer(),
         ) },
     }, .{
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .random = .zero,
     });
     defer server.deinit();
@@ -1601,7 +1601,7 @@ test "startWithPsk: encodes wrapping obfuscated_ticket_age" {
 
     var hs: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(x25519.KeyPair.generate()),
+        .keypairs = try .init(try x25519.KeyPair.generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -1629,7 +1629,7 @@ test "startWithPsk: rejects ticket whose server_name disagrees with host_name" {
 
     var hs: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(x25519.KeyPair.generate()),
+        .keypairs = try .init(try x25519.KeyPair.generate()),
         .host_name = "b.example.test",
         .now_sec = 0,
         .random = .zero,
@@ -1953,7 +1953,7 @@ test "startWithPsk: address-literal ticket is bound to the full reference identi
 
     var same: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(x25519.KeyPair.generate()),
+        .keypairs = try .init(try x25519.KeyPair.generate()),
         .host_name = "127.0.0.1",
         .now_sec = 0,
         .random = .zero,
@@ -1964,7 +1964,7 @@ test "startWithPsk: address-literal ticket is bound to the full reference identi
 
     var other: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(x25519.KeyPair.generate()),
+        .keypairs = try .init(try x25519.KeyPair.generate()),
         .host_name = "127.0.0.2",
         .now_sec = 0,
         .random = .zero,

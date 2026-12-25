@@ -213,7 +213,7 @@ pub const KeyPairs = struct {
 test "deriveFor secp256r1 matches the eager keypair and is idempotent" {
     const seed: p256.SecretKey = .init(@splat(0x42));
     const eager = try p256.KeyPair.fromSecret(seed);
-    var kp: KeyPairs = .initDeferredP256(.generate(), seed);
+    var kp: KeyPairs = .initDeferredP256(try .generate(), seed);
     defer kp.secureZero();
     try testing.expect(!kp.derived.contains(.p256));
     try kp.deriveFor(.secp256r1);
@@ -227,7 +227,7 @@ test "deriveFor secp256r1 matches the eager keypair and is idempotent" {
 // SEC 1 §3.2.1 — the zero scalar is invalid. Deriving redraws instead of
 // failing, and the redraw is a consistent keypair.
 test "deriveFor secp256r1 replaces an invalid scalar with a fresh draw" {
-    var kp: KeyPairs = .initDeferredP256(.generate(), .init(@splat(0)));
+    var kp: KeyPairs = .initDeferredP256(try .generate(), .init(@splat(0)));
     defer kp.secureZero();
     try kp.deriveFor(.secp256r1);
     try testing.expect(!mem.allEqual(u8, &kp.p256.secret_key.data, 0));
@@ -306,7 +306,7 @@ test "deriveFor secp384r1 replaces an invalid scalar with a fresh draw" {
 // RFC 8446 §4.2.8 — a wiped keypair carries no secret, and it reads as
 // nothing derived, so its all-zero public keys can never pass as real.
 test "secureZero zeroes all secret material" {
-    var eager: KeyPairs = .initWithP256P384(.generate(), try .generate(), try .generate());
+    var eager: KeyPairs = .initWithP256P384(try .generate(), try .generate(), try .generate());
     var deferred: KeyPairs = .initDeferred(.init(@splat(0x11)), .init(@splat(0x42)));
     var deferred_p384: KeyPairs = .initDeferredWithP384(
         .init(@splat(0x11)),

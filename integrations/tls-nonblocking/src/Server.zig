@@ -22,6 +22,13 @@ pub const Options = struct {
     handshake: Handshake.ServerConfig = .{},
     /// Shared slow-path storage for legal records larger than a small RX ring.
     /// The pool and its slots remain caller-owned and must outlive every user.
+    /// A slot is acquired only once a connection's small ring is full, so a
+    /// 5-byte pre-auth header alone holds nothing; a peer that fills the ring
+    /// with an oversized record's prefix can still hold one slot until the
+    /// record completes, is consumed, or the connection is torn down. Callers
+    /// must enforce a per-connection read/handshake deadline (abort or tear
+    /// down stalled connections) so unauthenticated peers cannot pin slots
+    /// indefinitely.
     overflow_pool: ?*OverflowPool = null,
     /// Number of NewSessionTicket opportunities to yield via `Event.issue_ticket`
     /// after client Finished and before extraction releases `HandshakeScratch`.
@@ -270,6 +277,16 @@ fn hasPendingKeyUpdateResponse(self: *const Server) bool {
     return self.session.hasPendingKeyUpdateResponse();
 }
 
+/// RFC 8446 §5.5 — true when the TX key is one record away from its AEAD
+/// usage limit, so a KeyUpdate(update_not_requested) precedes the next
+/// application-data record.
+fn engineKeyUpdateDue(self: *const Server) bool {
+    if (self.scratch) |scratch| {
+        return scratch.hs.isConnected() and scratch.hs.txKeyUpdateDue();
+    }
+    return self.session.txKeyUpdateDue();
+}
+
 fn engineSendKeyUpdate(
     self: *Server,
     out: []u8,
@@ -510,7 +527,7 @@ pub fn next(self: *Server) Error!Event {
             return .need_output;
         }
     } else if (self.pending_send.len == 0 and !self.flags.contains(.tx_closed)) {
-        if (self.hasPendingKeyUpdateResponse()) {
+        if (self.hasPendingKeyUpdateResponse() or self.engineKeyUpdateDue()) {
             const response = self.engineSendKeyUpdate(
                 &self.control_out,
                 .update_not_requested,
@@ -522,7 +539,16 @@ pub fn next(self: *Server) Error!Event {
     if (self.pending_app_len != 0) return self.applicationEvent();
     if (self.flags.contains(.rx_closed)) return .closed;
     const record = (self.inputRecords().next() catch |err| {
-        if (err == error.RecordExceedsStorage) return self.startOverflow();
+        if (err == error.RecordExceedsStorage) {
+            // A legal record larger than the small ring. Acquire an overflow
+            // slot only once the small ring is full: a peer-supplied 5-byte
+            // header alone must not pin a shared slot before any body arrives.
+            // A peer that does fill the ring can still hold a slot until the
+            // record completes or the caller's connection deadline expires.
+            if (self.overflow == null and self.records.writable().len != 0)
+                return .need_input;
+            return self.startOverflow();
+        }
         return self.fail(err);
     }) orelse {
         if (self.flags.contains(.input_ended)) {
@@ -543,8 +569,10 @@ pub fn next(self: *Server) Error!Event {
 }
 
 /// Encrypt one fragment, up to the negotiated RFC 8449 outbound limit.
-/// WouldBlock accepts nothing: drain output and call next() for any owed KeyUpdate.
-/// Input is copied once into the record payload for encryption, never retained.
+/// WouldBlock accepts nothing: drain output and call next() for any owed
+/// KeyUpdate or an automatic KeyUpdate before the AEAD usage limit
+/// (RFC 8446 §5.5). Input is copied once into the record payload for
+/// encryption, never retained.
 pub fn write(self: *Server, plaintext: []const u8) Error!usize {
     return self.writeWithScratch(plaintext, self.out);
 }
@@ -555,6 +583,15 @@ pub fn writeWithScratch(self: *Server, plaintext: []const u8, scratch: []u8) Err
     try self.checkWrite();
     if (plaintext.len == 0) return 0;
     if (scratch.len < tls.RecordLayer.overhead + 1) return error.BufferTooShort;
+    if (self.engineKeyUpdateDue()) {
+        // Queue KeyUpdate(update_not_requested) under the old key; plaintext
+        // was not accepted. The caller drains sendBuffer() and retries.
+        self.pending_send = self.engineSendKeyUpdate(
+            &self.control_out,
+            .update_not_requested,
+        ) catch |err| return self.fail(err);
+        return error.WouldBlock;
+    }
     const capacity = scratch.len - tls.RecordLayer.overhead;
     const n = @min(plaintext.len, @min(self.maxOutboundPlaintext(), capacity));
     self.pending_send = self.engineSendApplicationData(plaintext[0..n], scratch) catch |err|
@@ -714,6 +751,10 @@ fn inputRecords(self: *Server) *RecordBuffer {
     return if (self.overflow) |slot| &slot.records else &self.records;
 }
 
+/// Move a full small-ring prefix into a pooled contiguous slot so an
+/// oversized legal record can be assembled and decrypted in place. Callers
+/// must bound connection lifetime with a deadline: a peer that fills the ring
+/// first can hold a slot until the record completes or teardown releases it.
 fn startOverflow(self: *Server) Error!Event {
     assert(self.overflow == null);
     const pool = self.overflow_pool orelse return self.fail(error.RecordExceedsStorage);

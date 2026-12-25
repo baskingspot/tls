@@ -43,7 +43,7 @@ const hrr_policy: capabilities.HybridPolicy = .{
 };
 
 fn startHrrClient(slots: []level.Output, ch_out: []u8, ch_len: *u32) !Client {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var client: Client = .init(slots, testPolicy());
     errdefer client.deinit();
@@ -56,7 +56,7 @@ fn startHrrClient(slots: []level.Output, ch_out: []u8, ch_len: *u32) !Client {
 }
 
 fn startClient(slots: []level.Output, ch_out: []u8, ch_len: *u32) !Client {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var client: Client = .init(slots, testPolicy());
     errdefer client.deinit();
@@ -78,7 +78,7 @@ fn clientAfterMessages(slots: []level.Output, wanted: u8) !Client {
     var ch_len: u32 = 0;
     var client = try startClient(slots, &ch_buf, &ch_len);
     errdefer client.deinit();
-    var server_keys: KeyPairs = try .init(.generate());
+    var server_keys: KeyPairs = try .init(try .generate());
     defer server_keys.secureZero();
     var server_slots: [16]level.Output = undefined;
     var server: Server = .init(&server_slots);
@@ -142,7 +142,7 @@ test "handshake core phases: rejected ServerHello is retry-safe" {
     var ch_len: u32 = 0;
     var client = try startClient(&slots, &ch_buf, &ch_len);
     defer client.deinit();
-    var server_keys: KeyPairs = try .init(.generate());
+    var server_keys: KeyPairs = try .init(try .generate());
     defer server_keys.secureZero();
     const share = serverShareForTest(&server_keys);
     var sh_buf: [256]u8 = undefined;
@@ -188,7 +188,7 @@ test "handshake core phases: rejected HelloRetryRequest is retry-safe" {
         );
         try testing.expectEqual(Client.State.wait_server_hello, client.state());
         var out: [2048]u8 = undefined;
-        var keys: KeyPairs = try .init(.generate());
+        var keys: KeyPairs = try .init(try .generate());
         defer keys.secureZero();
         try testing.expectError(
             error.UnexpectedMessage,
@@ -373,9 +373,9 @@ fn serverPair(
     server_slots: []level.Output,
     scenario: ServerScenario,
 ) !ServerPair {
-    var client_keys: KeyPairs = try .init(.generate());
+    var client_keys: KeyPairs = try .init(try .generate());
     defer client_keys.secureZero();
-    var server_keys: KeyPairs = try .init(.generate());
+    var server_keys: KeyPairs = try .init(try .generate());
     defer server_keys.secureZero();
     var client: Client = .init(client_slots, testPolicy());
     errdefer client.deinit();
@@ -507,7 +507,7 @@ test "handshake core phases: rejected server ClientHello is retry-safe" {
 // payload active and does not absorb a partial message into the HRR transcript.
 test "handshake core phases: rejected server ClientHello2 is retry-safe" {
     if (!hrrOfferable()) return error.SkipZigTest;
-    var keys: KeyPairs = try .init(.generate());
+    var keys: KeyPairs = try .init(try .generate());
     defer keys.secureZero();
     var client_slots: [16]level.Output = undefined;
     var client: Client = .init(&client_slots, testPolicy());

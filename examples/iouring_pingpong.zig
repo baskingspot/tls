@@ -39,8 +39,8 @@ const ServerCtx = struct {
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
-    const client_keypair: tls.x25519.KeyPair = .generate();
-    const server_keypair: tls.x25519.KeyPair = .generate();
+    const client_keypair: tls.x25519.KeyPair = try .generate();
+    const server_keypair: tls.x25519.KeyPair = try .generate();
 
     const addr: IpAddress = try .parse(host, port);
     // Loopback-only convenience so repeated CI/dev runs do not trip over

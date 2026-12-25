@@ -671,7 +671,7 @@ test "tls-to-tls TCP KeyUpdate round trip with ChaCha20-Poly1305" {
     const KuCtx = struct {
         server_keypair: tls.x25519.KeyPair,
     };
-    const server_keypair: tls.x25519.KeyPair = .generate();
+    const server_keypair: tls.x25519.KeyPair = try .generate();
     var ctx: KuCtx = .{ .server_keypair = server_keypair };
 
     const ServerThread = struct {
@@ -796,7 +796,7 @@ test "tls-to-tls TCP KeyUpdate round trip with ChaCha20-Poly1305" {
     }
 
     // Client side.
-    const client_keypair: tls.x25519.KeyPair = .generate();
+    const client_keypair: tls.x25519.KeyPair = try .generate();
     const addr: IpAddress = try .parse(host, listener.port);
     const stream = try addr.connect(testing.io, .{ .mode = .stream });
     defer stream.close(testing.io);
@@ -1142,7 +1142,7 @@ fn clientInteropConfigured(
     policy: CertificatePolicy,
     source: PolicySource,
 ) !void {
-    const kp: tls.x25519.KeyPair = .generate();
+    const kp: tls.x25519.KeyPair = try .generate();
     var random: tls.Random = .empty;
     entropy.fill(&random.data);
 
@@ -1296,7 +1296,7 @@ fn clientAwaitResponse(
 /// NewSessionTicket the server issues post-handshake, derive a SessionTicket,
 /// and exchange a request/response so the connection closes cleanly.
 fn clientInteropCaptureTicket(stream: Stream) !tls.ClientHandshake.SessionTicket {
-    const kp: tls.x25519.KeyPair = .generate();
+    const kp: tls.x25519.KeyPair = try .generate();
     var random: tls.Random = .empty;
     entropy.fill(&random.data);
 
@@ -1382,7 +1382,7 @@ fn clientInteropCaptureTicket(stream: Stream) !tls.ClientHandshake.SessionTicket
 /// Connection 2 of PSK resumption: offer the captured ticket and complete the
 /// resumed handshake, then exchange application data.
 fn clientInteropResume(stream: Stream, ticket: *const tls.ClientHandshake.SessionTicket) !void {
-    const kp: tls.x25519.KeyPair = .generate();
+    const kp: tls.x25519.KeyPair = try .generate();
     var random: tls.Random = .empty;
     entropy.fill(&random.data);
 
@@ -1463,7 +1463,7 @@ fn clientEarlyDataInterop(
     stream: Stream,
     ticket: *const tls.ClientHandshake.SessionTicket,
 ) !void {
-    const kp: tls.x25519.KeyPair = .generate();
+    const kp: tls.x25519.KeyPair = try .generate();
     var random: tls.Random = .empty;
     entropy.fill(&random.data);
 
@@ -1906,7 +1906,7 @@ fn serve(
     ticket_phase: ServerTicketPhase,
     record: ?*ServerArgs,
 ) !void {
-    const server_keypair: tls.x25519.KeyPair = .generate();
+    const server_keypair: tls.x25519.KeyPair = try .generate();
     var server_random: tls.Random = .empty;
     entropy.fill(&server_random.data);
 
@@ -2126,7 +2126,7 @@ fn driveCertPeer(
 }
 
 fn serveClientAuth(stream: Stream) !void {
-    const server_keypair: tls.x25519.KeyPair = .generate();
+    const server_keypair: tls.x25519.KeyPair = try .generate();
     var server_random: tls.Random = .empty;
     entropy.fill(&server_random.data);
 
@@ -2301,7 +2301,7 @@ fn startServerVerify(
 }
 
 fn clientInteropWithCreds(stream: Stream, credential: ServerCredential) !void {
-    const kp: tls.x25519.KeyPair = .generate();
+    const kp: tls.x25519.KeyPair = try .generate();
     var random: tls.Random = .empty;
     entropy.fill(&random.data);
 

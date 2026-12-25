@@ -149,7 +149,8 @@ fn failEncryptedPemLoad() CheckError!void {
 const abort_psk: [32]u8 = @splat(0x42);
 
 fn abortKeyPairs() CheckError!tls.ClientHandshake.KeyPairs {
-    return tls.ClientHandshake.KeyPairs.init(.generate()) catch error.UnexpectedBackendResult;
+    const keypair = tls.x25519.KeyPair.generate() catch return error.UnexpectedBackendResult;
+    return tls.ClientHandshake.KeyPairs.init(keypair) catch error.UnexpectedBackendResult;
 }
 
 fn initAbortTicket(ticket: *tls.ClientHandshake.SessionTicket) void {
@@ -305,8 +306,10 @@ fn hrrRetireWithKemKeys() CheckError!void {
     const hybrid_groups = [_]tls.kex.NamedGroup{hybrid_group};
     const kem_groups = [_]tls.kex.NamedGroup{.mlkem768};
     var client_leaf_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
+    const client_x25519 = tls.x25519.KeyPair.generate() catch
+        return error.UnexpectedBackendResult;
     var client_keypairs: tls.ClientHandshake.KeyPairs =
-        tls.ClientHandshake.KeyPairs.init(.generate()) catch
+        tls.ClientHandshake.KeyPairs.init(client_x25519) catch
             return error.UnexpectedBackendResult;
     defer client_keypairs.secureZero();
     var client: tls.ClientHandshake = .init(.{
@@ -328,8 +331,10 @@ fn hrrRetireWithKemKeys() CheckError!void {
     const ch1 = client.start(&client_out) catch return error.UnexpectedBackendResult;
     client.completeWrite();
 
+    const server_x25519 = tls.x25519.KeyPair.generate() catch
+        return error.UnexpectedBackendResult;
     var server_keypairs: tls.ServerHandshake.KeyPairs =
-        tls.ServerHandshake.KeyPairs.init(.generate()) catch
+        tls.ServerHandshake.KeyPairs.init(server_x25519) catch
             return error.UnexpectedBackendResult;
     defer server_keypairs.secureZero();
     server_keypairs.p256 = tls.p256.KeyPair.generateDeterministic(.init(@splat(0x54))) catch

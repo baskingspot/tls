@@ -240,7 +240,7 @@ fn handleConnection(
             .credentials = .{ .single = try .init(.init(&.{cert_der}), signer.signer()) },
         },
         .{
-            .keypairs = .initWithP256P384(.generate(), try .generate(), try .generate()),
+            .keypairs = .initWithP256P384(try .generate(), try .generate(), try .generate()),
             .random = harness.randomBytes(io),
             .reassembly = &reassembly_buf,
         },

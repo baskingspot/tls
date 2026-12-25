@@ -172,6 +172,15 @@ const Step = union(enum) {
     /// Hostile peer: emit a record whose ciphertext has one flipped bit, so the
     /// AEAD tag cannot verify. RFC 8446 §5.2.
     send_corrupt_record,
+    /// Hostile peer: one corrupted record followed by one valid application
+    /// record in the same write, so both arrive in one transport read.
+    send_corrupt_then: []const u8,
+    /// Read until the peer's alert arrives; assert the wrapper latched
+    /// `TlsAlertReceived` and recorded this alert description.
+    expect_peer_alert: tls_core.alert.Description,
+    /// Move the server RX sequence to this value after the handshake, so a
+    /// test can place the peer's TX sequence near the AEAD usage limit.
+    set_rx_seq: u64,
     /// Abort with a fatal alert instead of close_notify. RFC 8446 §6.2.
     send_fatal_alert: tls_core.alert.Description,
     /// Hostile peer: bytes that are not a well-formed TLS record. Written
@@ -288,6 +297,41 @@ fn serverRun(ctx: *ServerCtx) void {
             const written = std.c.write(ctx.fd, mutable.ptr, mutable.len);
             conn.hs.completeWrite();
             if (written != @as(isize, @intCast(mutable.len))) return ctx.fail(error.ShortWrite);
+        },
+        .send_corrupt_then => |data| {
+            var out: [256]u8 = undefined;
+            const corrupt = conn.hs.sendApplicationData("tamper", &conn.out.data) catch |err|
+                return ctx.fail(err);
+            if (corrupt.len > out.len) return ctx.fail(error.BufferTooSmall);
+            @memcpy(out[0..corrupt.len], corrupt);
+            out[frame.header_len] ^= 0x01;
+            conn.hs.completeWrite();
+            const valid = conn.hs.sendApplicationData(data, &conn.out.data) catch |err|
+                return ctx.fail(err);
+            const total = corrupt.len + valid.len;
+            if (total > out.len) return ctx.fail(error.BufferTooSmall);
+            @memcpy(out[corrupt.len..total], valid);
+            conn.hs.completeWrite();
+            const written = std.c.write(ctx.fd, &out, total);
+            if (written != @as(isize, @intCast(total))) return ctx.fail(error.ShortWrite);
+        },
+        .expect_peer_alert => |expected| {
+            r.fillMore() catch |err| switch (err) {
+                error.ReadFailed => {},
+                else => return ctx.fail(err),
+            };
+            const read_err = conn.readError() orelse return ctx.fail(error.ExpectedAlert);
+            if (read_err != error.TlsAlertReceived) return ctx.fail(error.UnexpectedReadError);
+            const peer_alert: ?tls_core.alert.Alert = switch (conn.hs) {
+                .handshaking => |hs| hs.lastPeerAlert(),
+                .established => |*c| c.session.lastPeerAlert(),
+            };
+            const got = peer_alert orelse return ctx.fail(error.ExpectedAlert);
+            if (got.description != expected) return ctx.fail(error.WrongAlert);
+        },
+        .set_rx_seq => |seq| switch (conn.hs) {
+            .handshaking => |hs| hs.rx.seq = seq,
+            .established => |*c| c.session.rx.seq = seq,
         },
         .send_fatal_alert => |description| {
             const record = conn.hs.sendAlert(description, &conn.out.data) catch |err|
@@ -498,10 +542,11 @@ const Gate = struct {
 
 // These masks intentionally mirror the private state word. They let tests wait
 // for exact operation boundaries without sleeps or scheduler guesses.
-const state_tx_update_pending: u8 = 1 << 4;
-const state_tx_poisoned: u8 = 1 << 5;
-const state_rx_busy: u8 = 1 << 6;
-const state_tx_busy: u8 = 1 << 7;
+const state_tx_update_pending: u16 = 1 << 4;
+const state_tx_poisoned: u16 = 1 << 5;
+const state_rx_busy: u16 = 1 << 6;
+const state_tx_busy: u16 = 1 << 7;
+const state_failed: u16 = 1 << 8;
 
 const TearWriteState = enum { idle, armed, fail };
 threadlocal var tear_write_state: TearWriteState = .idle;
@@ -625,7 +670,7 @@ fn blockingOperate(
     return testIo().operate(operation);
 }
 
-fn waitState(conn: *const tls.Client, mask: u8) !void {
+fn waitState(conn: *const tls.Client, mask: u16) !void {
     for (0..1_000_000) |_| {
         if (conn.state.load(.acquire) & mask != 0) return;
         std.Thread.yield() catch return error.TestGateFailed;
@@ -2264,8 +2309,59 @@ test "readError: a peer fatal alert is reported as TlsAlertReceived" {
     try testing.expectError(error.ReadFailed, conn.reader().fillMore());
     try testing.expectEqual(tls.ReadError.TlsAlertReceived, conn.readError().?);
 
+    // A peer fatal alert is a latched TLS read failure: later reads and
+    // writes refuse instead of continuing on a dead connection.
+    try testing.expectError(error.ReadFailed, conn.reader().fillMore());
+    try testing.expectEqual(tls.ReadError.TlsAlertReceived, conn.readError().?);
+    const w = conn.writer();
+    try w.writeAll("blocked");
+    try testing.expectError(error.WriteFailed, w.flush());
+    try testing.expectEqual(error.TlsProtocolError, conn.writeError().?);
+
     conn.deinit();
     server.join();
+}
+
+// RFC 8446 §5.2, §6.2 — a record that fails authentication is fatal: the
+// reader latches the failure, the mapped bad_record_mac alert goes out, a
+// buffered valid record is not delivered on retry, and writes refuse.
+test "reader: fatal record error latches, alerts bad_record_mac, and refuses later I/O" {
+    const io = testIo();
+    const fds = try socketPair();
+    defer _ = std.c.close(fds[0]);
+
+    var sctx: ServerCtx = .{
+        .fd = fds[1],
+        .steps = &.{
+            .{ .send_corrupt_then = "after" },
+            .{ .expect_peer_alert = .bad_record_mac },
+            .close,
+        },
+    };
+    const server = try spawnServer(&sctx);
+    defer server.join();
+
+    var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
+    defer conn.deinit();
+
+    try testing.expectError(error.ReadFailed, conn.reader().fillMore());
+    try testing.expectEqual(tls.ReadError.TlsDecryptError, conn.readError().?);
+    try testing.expect(conn.state.load(.acquire) & state_failed != 0);
+
+    // The valid record behind the bad one must not be returned on retry.
+    try testing.expectError(error.ReadFailed, conn.reader().fillMore());
+    try testing.expectEqual(tls.ReadError.TlsDecryptError, conn.readError().?);
+
+    const w = conn.writer();
+    try w.writeAll("blocked");
+    try testing.expectError(error.WriteFailed, w.flush());
+    try testing.expectEqual(error.TlsProtocolError, conn.writeError().?);
+
+    conn.close();
+    try sctx.done.wait();
+    if (sctx.err) |err| return err;
 }
 
 // The cause is null until something actually fails, so a caller cannot mistake a
@@ -2347,6 +2443,48 @@ test "reader: a few empty records are skipped, then real data arrives" {
     conn.close();
     server.join();
     if (sctx.err) |err| return err;
+}
+
+// RFC 8446 §5.5 — the writer sends KeyUpdate(update_not_requested) at the TX
+// usage-limit threshold before the next application record, and that record
+// is accepted under the new epoch.
+test "writer: automatic KeyUpdate before the AEAD usage limit" {
+    const io = testIo();
+    const fds = try socketPair();
+    defer _ = std.c.close(fds[0]);
+
+    const limit = tls_core.aead.keyUsageLimit(.aes_128_gcm_sha256);
+    var steps = [_]Step{
+        .{ .set_rx_seq = limit - 1 },
+        .{ .expect_bytes = 4 },
+        .close,
+    };
+    var sctx: ServerCtx = .{ .fd = fds[1], .steps = &steps };
+    const server = try spawnServer(&sctx);
+    defer server.join();
+
+    var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{ .host = test_host, .verify = .insecure }, &scratch);
+    defer conn.deinit();
+
+    switch (conn.hs) {
+        .established => |*c| c.session.tx.seq = limit - 1,
+        .handshaking => return error.NotEstablished,
+    }
+
+    const w = conn.writer();
+    try w.writeAll("ping");
+    try w.flush();
+
+    try sctx.done.wait();
+    if (sctx.err) |err| return err;
+    try testing.expectEqual(@as(usize, 4), sctx.read_total);
+    switch (conn.hs) {
+        .established => |*c| try testing.expectEqual(@as(u64, 1), c.session.tx.seq),
+        .handshaking => return error.NotEstablished,
+    }
+    conn.close();
 }
 
 // hasBuffered lets a readiness loop drain records that arrived in one transport
@@ -3065,7 +3203,7 @@ test "scratch: the reassembly buffer reassembles a split ClientHello" {
     var sctx: ServerCtx = .{ .fd = fds[1], .steps = &.{.drain} };
     const server = try spawnServer(&sctx);
 
-    var keypairs: tls_core.ClientHandshake.KeyPairs = try .init(.generate());
+    var keypairs: tls_core.ClientHandshake.KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var hs: tls_core.ClientHandshake = .init(.{
         .keypairs = keypairs,

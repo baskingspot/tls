@@ -48,8 +48,8 @@ pub fn main(init: std.process.Init) !void {
     const signer_api = signer.signer();
 
     // Fresh ephemeral X25519 keypairs for client and server.
-    const client_keypair: tls.x25519.KeyPair = .generate();
-    const server_keypair: tls.x25519.KeyPair = .generate();
+    const client_keypair: tls.x25519.KeyPair = try .generate();
+    const server_keypair: tls.x25519.KeyPair = try .generate();
 
     var client_random: tls.Random = undefined;
     io.random(&client_random.data);

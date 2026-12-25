@@ -522,6 +522,13 @@ pub fn maxOutboundPlaintext(self: *const EstablishedClientSession) usize {
     return @min(frame.max_plaintext_len, @as(usize, self.tx.inner_limit) - 1);
 }
 
+/// RFC 8446 §5.5 — true when the next application-data record would reach the
+/// suite's AEAD usage limit. Send KeyUpdate(update_not_requested) first; the
+/// limit blocks application data only, so KeyUpdate and alerts stay sendable.
+pub fn txKeyUpdateDue(self: *const EstablishedClientSession) bool {
+    return self.tx.keyUpdateDue();
+}
+
 /// RFC 8449 §4 — largest application fragment the current RX epoch accepts.
 pub fn maxInboundPlaintext(self: *const EstablishedClientSession) usize {
     return @min(frame.max_plaintext_len, @as(usize, self.rx.inner_limit) - 1);

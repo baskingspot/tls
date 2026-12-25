@@ -94,7 +94,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (diagnostics) logLocalPort(stream);
 
-    const kp: tls.x25519.KeyPair = .generate();
+    const kp: tls.x25519.KeyPair = try .generate();
     var random: tls.Random = .empty;
     io.random(&random.data);
 

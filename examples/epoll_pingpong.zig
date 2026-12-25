@@ -462,7 +462,7 @@ fn serverRun(
             .credentials = .{ .single = try .init(.init(certs), private_key.signer()) },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = random,
             .reassembly = &hs_storage.buffer,
         },
@@ -582,7 +582,7 @@ fn clientRun(io: Io, arena: Allocator, args: *const Args, port: u16) !void {
 
     var leaf_key_storage: [tls.ClientHandshake.leaf_key_storage_len]u8 = undefined;
     var hs: tls.ClientHandshake = .init(.{
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = args.host,
         .now_sec = now_sec,
         .random = random,

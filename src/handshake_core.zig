@@ -4888,7 +4888,7 @@ test "core client: failed standalone starts release staged keys" {
 // key, and decapsulates the server's share. Nothing outside the core holds the
 // KEM key at any point.
 test "client hybrid: the core retains the KEM key and decapsulates the server share" {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
 
     var slots: [8]level.Output = undefined;
@@ -4967,9 +4967,9 @@ test "client hybrid: the core retains the KEM key and decapsulates the server sh
 // server half here exists only to produce the share and the secret the client
 // must arrive at; no caller supplies a secret to the core.
 test "client: provide derives the classical shared secret" {
-    var client_keys: KeyPairs = try .init(.generate());
+    var client_keys: KeyPairs = try .init(try .generate());
     defer client_keys.secureZero();
-    var server_keys: KeyPairs = try .init(.generate());
+    var server_keys: KeyPairs = try .init(try .generate());
     defer server_keys.secureZero();
 
     var slots: [8]level.Output = undefined;
@@ -5023,7 +5023,7 @@ test "client: provide derives the classical shared secret" {
 // A hybrid policy is checked before a byte is encoded, and a server that names
 // a different hybrid group than the one we retained a key for is rejected.
 test "client hybrid: policy and group mismatches are caught" {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var slots: [8]level.Output = undefined;
     var out: [4096]u8 = undefined;
@@ -5104,9 +5104,9 @@ test "core: both roles derive the same secret, and neither is given one" {
     defer key.deinit();
     const signer = key.signer();
 
-    var client_keys: KeyPairs = try .init(.generate());
+    var client_keys: KeyPairs = try .init(try .generate());
     defer client_keys.secureZero();
-    var server_keys: KeyPairs = try .init(.generate());
+    var server_keys: KeyPairs = try .init(try .generate());
     defer server_keys.secureZero();
 
     var policy: certificate.Policy = .init;
@@ -5168,9 +5168,9 @@ test "core: both roles derive the same secret, and neither is given one" {
 // The caller builds the ServerHello and picks the group; the core refuses one
 // the client never offered rather than deriving against nothing.
 test "server: a group the client never offered is refused" {
-    var client_keys: KeyPairs = try .init(.generate());
+    var client_keys: KeyPairs = try .init(try .generate());
     defer client_keys.secureZero();
-    var server_keys: KeyPairs = try .init(.generate());
+    var server_keys: KeyPairs = try .init(try .generate());
     defer server_keys.secureZero();
     var p384_keys = try p384.KeyPair.generate();
     defer p384_keys.secureZero();
@@ -5218,9 +5218,9 @@ test "server: a group the client never offered is refused" {
 // A server that never enabled retention says so, rather than blaming the
 // caller's group selection for shares it never kept.
 test "server: deriving without retained shares is its own error" {
-    var client_keys: KeyPairs = try .init(.generate());
+    var client_keys: KeyPairs = try .init(try .generate());
     defer client_keys.secureZero();
-    var server_keys: KeyPairs = try .init(.generate());
+    var server_keys: KeyPairs = try .init(try .generate());
     defer server_keys.secureZero();
 
     var slots: [16]level.Output = undefined;
@@ -5265,9 +5265,9 @@ test "server: deriving without retained shares is its own error" {
 // error, never a truncated share, and a hybrid share sent after the classical
 // ones is skipped rather than refused.
 test "server: a hybrid offer is skipped, and short storage is a named error" {
-    var client_keys: KeyPairs = try .init(.generate());
+    var client_keys: KeyPairs = try .init(try .generate());
     defer client_keys.secureZero();
-    var server_keys: KeyPairs = try .init(.generate());
+    var server_keys: KeyPairs = try .init(try .generate());
     defer server_keys.secureZero();
 
     var slots: [16]level.Output = undefined;
@@ -5385,7 +5385,7 @@ comptime {
 test "core server: classical_groups cannot select or retry a hybrid group" {
     if (!capabilities.supportsHybridGroup(.server, .x25519_mlkem768))
         return error.SkipZigTest;
-    var server_keys: KeyPairs = try .init(.generate());
+    var server_keys: KeyPairs = try .init(try .generate());
     defer server_keys.secureZero();
     var ch_buf: [2048]u8 = undefined;
     const ch = clientHelloWithShares(
@@ -5413,9 +5413,9 @@ test "core server: classical_groups cannot select or retry a hybrid group" {
 // ignored, not refused, and the server answers with a ServerHello for X25519
 // and no HelloRetryRequest. Both roles then derive the same handshake secrets.
 test "server: a hybrid share before the classical share selects the classical group" {
-    var client_keys: KeyPairs = try .init(.generate());
+    var client_keys: KeyPairs = try .init(try .generate());
     defer client_keys.secureZero();
-    var server_keys: KeyPairs = try .init(.generate());
+    var server_keys: KeyPairs = try .init(try .generate());
     defer server_keys.secureZero();
 
     var ch_buf: [2048]u8 = undefined;
@@ -5474,7 +5474,7 @@ test "server: a hybrid share before the classical share selects the classical gr
 // answered with HelloRetryRequest. The core says so with a null selection, and
 // a hybrid-only key_share gets exactly the answer an empty one does.
 test "server: a hybrid-only key_share is no usable share, answered by HelloRetryRequest" {
-    var server_keys: KeyPairs = try .init(.generate());
+    var server_keys: KeyPairs = try .init(try .generate());
     defer server_keys.secureZero();
     const hybrid_only = [_]RawShare{.{ .group = .x25519_mlkem768, .key = &stand_in_hybrid_share }};
     const cases = [_][]const RawShare{ &hybrid_only, &.{} };
@@ -5500,9 +5500,9 @@ test "server: a hybrid-only key_share is no usable share, answered by HelloRetry
 // RFC 8446 §4.2.8, RFC 10024 §4.1 - skipping a group the server cannot do does
 // not relax validation: a malformed or repeated entry still fails the parse.
 test "server: a malformed or duplicate key_share entry is still refused" {
-    var client_keys: KeyPairs = try .init(.generate());
+    var client_keys: KeyPairs = try .init(try .generate());
     defer client_keys.secureZero();
-    var server_keys: KeyPairs = try .init(.generate());
+    var server_keys: KeyPairs = try .init(try .generate());
     defer server_keys.secureZero();
     const x25519_key = &client_keys.x25519.public_key.data;
     const short_x25519 = [_]RawShare{.{ .group = .x25519, .key = x25519_key[0..31] }};
@@ -5563,14 +5563,14 @@ test "server: selectedGroup follows group_preference, not the client's order" {
         preference[preference_len] = group;
         preference_len += 1;
     }
-    var client_keys: KeyPairs = try .init(.generate());
+    var client_keys: KeyPairs = try .init(try .generate());
     defer client_keys.secureZero();
     var client_p384 = try p384.KeyPair.generate();
     defer client_p384.secureZero();
-    var server_keys: KeyPairs = try .init(.generate());
+    var server_keys: KeyPairs = try .init(try .generate());
     defer server_keys.secureZero();
     var server_p384_keys: KeyPairs = .initWithP256P384(
-        .generate(),
+        try .generate(),
         try .generate(),
         try .generate(),
     );
@@ -6044,9 +6044,9 @@ test "core: both roles carry 0x0039 and agree on application secrets" {
         .{ .extension_type = 0x0039, .data = &.{} },
     };
 
-    var client_keys: KeyPairs = try .init(.generate());
+    var client_keys: KeyPairs = try .init(try .generate());
     defer client_keys.secureZero();
-    var server_keys: KeyPairs = try .init(.generate());
+    var server_keys: KeyPairs = try .init(try .generate());
     defer server_keys.secureZero();
 
     var policy: certificate.Policy = .init;
@@ -6179,7 +6179,7 @@ test "core: both roles carry 0x0039 and agree on application secrets" {
 // for. RFC 8446 §4.2 — it never writes one type twice, and a listed type with no
 // slot is the caller's sizing error.
 test "server: extension misuse is refused, an unlisted extension ignored" {
-    var client_keys: KeyPairs = try .init(.generate());
+    var client_keys: KeyPairs = try .init(try .generate());
     defer client_keys.secureZero();
     const sent = [_]extension_type.ExtraExtension{
         .{ .extension_type = 0x0039, .data = &.{0x01} },
@@ -7640,13 +7640,13 @@ test "core server: RFC 10024 hybrid key exchange completes without a synthetic s
         if (!capabilities.supportsHybridGroup(.client, group) or
             !capabilities.supportsHybridGroup(.server, group)) continue;
         var client_keys: KeyPairs = .initWithP256P384(
-            .generate(),
+            try .generate(),
             try .generate(),
             try .generate(),
         );
         defer client_keys.secureZero();
         var server_keys: KeyPairs = .initWithP256P384(
-            .generate(),
+            try .generate(),
             try .generate(),
             try .generate(),
         );

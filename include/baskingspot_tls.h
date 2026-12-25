@@ -13,6 +13,14 @@
  *   - All functions return baskingspot_tls_result (BASKINGSPOT_TLS_OK or an
  *     error).
  *   - Pointer parameters must not be NULL unless explicitly documented.
+ *   - Any `out` buffer that can receive an emitted record (start,
+ *     handle_record, send_application_data, send_alert) must be at least
+ *     BASKINGSPOT_TLS_MAX_RECORD_LEN bytes. A smaller buffer returns
+ *     BASKINGSPOT_TLS_ERR_BUFFER_TOO_SHORT. For handle_record this check can
+ *     happen after the input record was processed and decrypted in place, so
+ *     that error is not retryable with a larger buffer: close the connection
+ *     instead. Start, send_application_data and send_alert check capacity
+ *     before changing connection state.
  *   - event.data and out-parameter pointers are borrowed from
  *     baskingspot_tls-internal or caller buffers; they are valid only until
  *     the next baskingspot_tls call on the same handle or until
@@ -111,7 +119,8 @@ typedef struct {
 
 /* ── Version ─────────────────────────────────────────────────── */
 
-/* Returns a static C string with the baskingspot_tls version, e.g. "0.1.0". */
+/* Returns a static C string with the baskingspot_tls package version, e.g.
+ * "0.10.0". */
 const char *baskingspot_tls_version(void);
 
 /* ── Client size / alignment ─────────────────────────────────── */
@@ -194,7 +203,9 @@ baskingspot_tls_result baskingspot_tls_client_start(
 );
 
 /* Feed one complete TLS record to the engine. The record buffer is decrypted
- * in place. The event is filled in with the result:
+ * in place. When `event` is non-NULL it is initialized on every return,
+ * including failures and the zero-length-record rejection. On success the
+ * event is filled in with the result:
  *   BASKINGSPOT_TLS_EVENT_APPLICATION_DATA — decrypted app data in
  *                     event.data
  *   BASKINGSPOT_TLS_EVENT_WRITE — a record to send (in event.data); call
@@ -203,6 +214,11 @@ baskingspot_tls_result baskingspot_tls_client_start(
  *   BASKINGSPOT_TLS_EVENT_NONE — handled internally (e.g. CCS,
  *                     NewSessionTicket, or a KeyUpdate that does not
  *                     require a response)
+ *
+ * `out` must hold a full record: at least BASKINGSPOT_TLS_MAX_RECORD_LEN
+ * bytes. A smaller `out` returns BASKINGSPOT_TLS_ERR_BUFFER_TOO_SHORT after
+ * the input record has been processed in place, so that result is NOT
+ * retryable with a larger buffer; the connection must be closed.
  *
  * A requested KeyUpdate response is surfaced as BASKINGSPOT_TLS_EVENT_WRITE and must be
  * acknowledged with baskingspot_tls_client_complete_write. NewSessionTicket remains

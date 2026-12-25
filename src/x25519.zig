@@ -24,12 +24,16 @@ pub const KeyPair = struct {
     secret_key: SecretKey,
     public_key: PublicKey,
 
-    /// Generate a keypair using the OS CSPRNG. Aborts if the CSPRNG is
-    /// unavailable (see `entropy.fill`). Use `fromSecret` to supply entropy.
-    pub fn generate() KeyPair {
+    /// Generate a keypair using the OS CSPRNG. The draw itself aborts if the
+    /// CSPRNG is unavailable (see `entropy.fill`). Fallible because deriving
+    /// the public key loads the scalar into the backend, which can fail (for
+    /// example a libcrypto allocation failure on the OpenSSL lane). Use
+    /// `fromSecret` to supply entropy. The drawn scalar is wiped on every exit.
+    pub fn generate() Error!KeyPair {
         var secret_key: [secret_length]u8 = undefined;
+        defer std.crypto.secureZero(u8, &secret_key);
         entropy.fill(&secret_key);
-        return fromSecret(.init(secret_key)) catch unreachable;
+        return fromSecret(.init(secret_key));
     }
 
     /// Construct a keypair from a caller-supplied raw scalar.
@@ -100,6 +104,15 @@ test "sharedSecret: RFC 7748 X25519 vector" {
         "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552",
     );
     try testing.expectEqualSlices(u8, &want, &secret);
+}
+
+// RFC 7748 §6.1 — the entropy path draws a fresh scalar and derives a
+// non-degenerate public key; the draw is wiped on exit.
+test "KeyPair.generate: produces a valid keypair" {
+    var kp: KeyPair = try .generate();
+    defer kp.secureZero();
+    try testing.expect(!std.mem.allEqual(u8, &kp.secret_key.data, 0));
+    try testing.expect(!std.mem.allEqual(u8, &kp.public_key.data, 0));
 }
 
 // RFC 7748 §6.1 — X25519 public keys are scalar multiplication by base point 9.

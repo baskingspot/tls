@@ -149,14 +149,25 @@ fn Directional(comptime direction: Direction) type {
             std.crypto.secureZero(u8, mem.asBytes(self));
         }
 
-        fn checkSequenceLimit(
-            self: *const Self,
-        ) (error{ SequenceNumberOverflow, KeyUpdateRequired })!void {
+        fn checkSequenceOverflow(self: *const Self) error{SequenceNumberOverflow}!void {
             if (self.seq == math.maxInt(u64)) {
                 @branchHint(.cold);
                 return error.SequenceNumberOverflow;
             }
-            if (self.seq >= aead_mod.keyUsageLimit(self.suite)) {
+        }
+
+        fn checkEncryptLimit(
+            self: *const Self,
+            content_type: ContentType,
+        ) (error{ SequenceNumberOverflow, KeyUpdateRequired })!void {
+            try self.checkSequenceOverflow();
+            // RFC 8446 §5.5 — the AEAD confidentiality limit protects
+            // application data. KeyUpdate (the recovery path) and alerts must
+            // stay encryptable at/near the limit, so only application_data
+            // checks the limit; all records still stop at the u64 wrap.
+            if (content_type == .application_data and
+                self.seq >= aead_mod.keyUsageLimit(self.suite))
+            {
                 @branchHint(.cold);
                 return error.KeyUpdateRequired;
             }
@@ -165,6 +176,9 @@ fn Directional(comptime direction: Direction) type {
         pub const encrypt = if (encrypting) encryptImpl else void;
         pub const encryptPrepared = if (encrypting) encryptPreparedImpl else void;
         pub const decrypt = if (!encrypting) decryptImpl else void;
+        /// RFC 8446 §5.5 — true when the next application-data record would
+        /// reach the suite's AEAD usage limit, so a rekey should be sent first.
+        pub const keyUpdateDue = if (encrypting) keyUpdateDueImpl else void;
 
         fn encryptImpl(
             self: *Self,
@@ -172,7 +186,7 @@ fn Directional(comptime direction: Direction) type {
             content: []const u8,
             out: []u8,
         ) EncryptError![]u8 {
-            try self.checkSequenceLimit();
+            try self.checkEncryptLimit(content_type);
             if (content.len > @as(usize, self.inner_limit) - 1) return error.PlaintextTooLarge;
 
             const inner_len = content.len + 1; // content + type byte
@@ -190,7 +204,7 @@ fn Directional(comptime direction: Direction) type {
             content_len: usize,
             out: []u8,
         ) EncryptError![]u8 {
-            try self.checkSequenceLimit();
+            try self.checkEncryptLimit(content_type);
             if (content_len > @as(usize, self.inner_limit) - 1) return error.PlaintextTooLarge;
 
             const inner_len = content_len + 1;
@@ -213,8 +227,15 @@ fn Directional(comptime direction: Direction) type {
             return out[0..total];
         }
 
+        fn keyUpdateDueImpl(self: *const Self) bool {
+            return self.seq >= aead_mod.keyUsageLimit(self.suite) - 1;
+        }
+
         fn decryptImpl(self: *Self, buf: []u8) DecryptError!DecryptedRecord {
-            try self.checkSequenceLimit();
+            // RFC 8446 §5.5 — the usage limit is the sender's obligation; RX
+            // accepts authentic records from a peer that rekeys later or not
+            // at all. Only the u64 sequence wrap is enforced here.
+            try self.checkSequenceOverflow();
 
             const hdr = try frame.parseHeader(buf);
             if (hdr.content_type != .application_data) {
@@ -368,7 +389,6 @@ pub const DecryptError = frame.ParseError || AeadError || error{
     UnexpectedContentType,
     RecordTooShort,
     SequenceNumberOverflow,
-    KeyUpdateRequired,
     InvalidInnerPlaintext,
 };
 
@@ -377,7 +397,9 @@ pub const EncryptError = AeadError || error{
     BufferTooShort,
     /// 2^64 records sent on this layer (RFC 8446 §5.5).
     SequenceNumberOverflow,
-    /// AEAD usage limit reached for this traffic key (RFC 8446 §5.5).
+    /// Application data reached the AEAD usage limit for this traffic key
+    /// (RFC 8446 §5.5). Send KeyUpdate(update_not_requested) before the next
+    /// application-data record; KeyUpdate and alert records remain sendable.
     KeyUpdateRequired,
     /// `content` exceeds the per-record plaintext limit (RFC 8446 §5.2); the
     /// caller must fragment into multiple records.
@@ -398,7 +420,9 @@ pub const EncryptError = AeadError || error{
 ///
 /// RFC 8446 §5.2
 pub fn decrypt(self: *RecordLayer, buf: []u8) DecryptError!DecryptedRecord {
-    try self.checkSequenceLimit();
+    // RFC 8446 §5.5 — the sender enforces the AEAD usage limit; RX only
+    // refuses a sequence number that would wrap.
+    try self.checkSequenceOverflow();
 
     const hdr = try frame.parseHeader(buf);
     // RecordLayer is scoped to the post-handshake application data path.
@@ -461,7 +485,7 @@ pub fn encrypt(
     content: []const u8,
     out: []u8,
 ) EncryptError![]u8 {
-    try self.checkSequenceLimit();
+    try self.checkEncryptLimit(content_type);
     if (content.len > @as(usize, self.inner_limit) - 1) return error.PlaintextTooLarge;
 
     const inner_len = content.len + 1; // content + type byte
@@ -484,7 +508,7 @@ pub fn encryptPrepared(
     content_len: usize,
     out: []u8,
 ) EncryptError![]u8 {
-    try self.checkSequenceLimit();
+    try self.checkEncryptLimit(content_type);
     if (content_len > @as(usize, self.inner_limit) - 1) return error.PlaintextTooLarge;
 
     const inner_len = content_len + 1;
@@ -507,17 +531,32 @@ pub fn encryptPrepared(
     return out[0..total];
 }
 
-fn checkSequenceLimit(
-    self: *const RecordLayer,
-) (error{ SequenceNumberOverflow, KeyUpdateRequired })!void {
+fn checkSequenceOverflow(self: *const RecordLayer) error{SequenceNumberOverflow}!void {
     if (self.seq == math.maxInt(u64)) {
         @branchHint(.cold);
         return error.SequenceNumberOverflow;
     }
-    if (self.seq >= aead_mod.keyUsageLimit(self.aead.suite())) {
+}
+
+fn checkEncryptLimit(
+    self: *const RecordLayer,
+    content_type: ContentType,
+) (error{ SequenceNumberOverflow, KeyUpdateRequired })!void {
+    try self.checkSequenceOverflow();
+    // RFC 8446 §5.5 — see `Directional.checkEncryptLimit`: the limit applies
+    // to application data so KeyUpdate and alerts remain sendable at the limit.
+    if (content_type == .application_data and
+        self.seq >= aead_mod.keyUsageLimit(self.aead.suite()))
+    {
         @branchHint(.cold);
         return error.KeyUpdateRequired;
     }
+}
+
+/// RFC 8446 §5.5 — true when the next application-data record would reach the
+/// suite's AEAD usage limit, so a rekey should be sent first.
+pub fn keyUpdateDue(self: *const RecordLayer) bool {
+    return self.seq >= aead_mod.keyUsageLimit(self.aead.suite()) - 1;
 }
 
 // RFC 8446 §5.2 — record protection
@@ -627,18 +666,56 @@ test "KtlsInfo.secureZero erases exported traffic material" {
     try testing.expect(mem.allEqual(u8, mem.asBytes(&info), 0));
 }
 
-test "encrypt/decrypt: key update required at AEAD usage limit" {
+// RFC 8446 §5.5 — the AEAD usage limit blocks further application data on TX
+// but leaves KeyUpdate and alerts sendable at the limit; RX does not enforce
+// the sender's limit, only the u64 sequence wrap.
+test "usage limit: TX blocks app data but allows KeyUpdate and alerts; RX accepts peer records" {
+    const key: Aes128GcmKey = .init(@splat(0xab));
+    const iv: Iv = .init(@splat(0xcd));
     const limit = aead_mod.keyUsageLimit(.aes_128_gcm_sha256);
-    var tx: RecordLayer = try .init(&.{ .aes_128_gcm_sha256 = .zero }, .zero);
+    const aead_cfg: Aead = .{ .aes_128_gcm_sha256 = key };
+    var tx: RecordLayer.Tx = try .init(&aead_cfg, iv);
     defer tx.deinit();
-    tx.seq = limit;
-    var buf: [64]u8 = undefined;
-    try testing.expectError(error.KeyUpdateRequired, tx.encrypt(.application_data, "hello", &buf));
-
-    var rx: RecordLayer = try .init(&.{ .aes_128_gcm_sha256 = .zero }, .zero);
+    var rx: RecordLayer.Rx = try .init(&aead_cfg, iv);
     defer rx.deinit();
+    var buf: [frame.header_len + 16 + 1 + tag_len]u8 = undefined;
+
+    tx.seq = limit - 2;
+    try testing.expect(!tx.keyUpdateDue());
+    tx.seq = limit - 1;
+    try testing.expect(tx.keyUpdateDue());
+    tx.seq = limit;
+    try testing.expectError(error.KeyUpdateRequired, tx.encrypt(.application_data, "hello", &buf));
+    try testing.expect(tx.keyUpdateDue());
+
+    // KeyUpdate and alert records remain encryptable at the limit, so the
+    // connection has a recovery path.
+    const ku_msg = [_]u8{ 0x18, 0, 0, 1, 0 };
+    _ = try tx.encrypt(.handshake, &ku_msg, &buf);
+    try testing.expectEqual(@as(u64, limit + 1), tx.seq);
+    _ = try tx.encrypt(.alert, &.{ 1, 0 }, &buf);
+    try testing.expectEqual(@as(u64, limit + 2), tx.seq);
+
+    // An authentic peer record at the sender's usage limit still decrypts.
+    var wire: [frame.header_len + 5 + 1 + tag_len]u8 = undefined;
+    const inner = wire[frame.header_len..][0 .. 5 + 1];
+    @memcpy(inner[0..5], "hello");
+    inner[5] = @backingInt(ContentType.application_data);
+    const header: Header = .init(.application_data, @intCast(inner.len + tag_len));
+    wire[0..frame.header_len].* = mem.toBytes(header);
+    var tag: Tag = undefined;
+    const npub = construct(&tx.iv, limit);
+    try aead_mod.encryptWith(&tx.ctx, inner, &tag, inner, wire[0..frame.header_len], &npub);
+    wire[frame.header_len + inner.len ..][0..tag_len].* = tag.data;
     rx.seq = limit;
-    try testing.expectError(error.KeyUpdateRequired, rx.decrypt(&buf));
+    const dec = try rx.decrypt(&wire);
+    try testing.expectEqual(.application_data, dec.content_type);
+    try testing.expectEqualSlices(u8, "hello", dec.content);
+    try testing.expectEqual(@as(u64, limit + 1), rx.seq);
+
+    // RX still refuses the u64 sequence wrap.
+    rx.seq = math.maxInt(u64);
+    try testing.expectError(error.SequenceNumberOverflow, rx.decrypt(&wire));
 }
 
 // RFC 8446 §5.2, §5.5, §9.1 — directional layers protect one direction each
@@ -662,8 +739,6 @@ test "Tx/Rx: round-trip and per-suite usage limit" {
 
     tx.seq = aead_mod.keyUsageLimit(.aes_128_gcm_sha256);
     try testing.expectError(error.KeyUpdateRequired, tx.encrypt(.application_data, "x", &wire));
-    rx.seq = aead_mod.keyUsageLimit(.aes_128_gcm_sha256);
-    try testing.expectError(error.KeyUpdateRequired, rx.decrypt(&wire));
 
     // RFC 8446 §5.5 — ChaCha20-Poly1305 permits 2^36 records under one key.
     const chacha: Aead = .{ .chacha20_poly1305_sha256 = .init(@splat(0xee)) };
@@ -683,8 +758,6 @@ test "Tx/Rx: round-trip and per-suite usage limit" {
         error.KeyUpdateRequired,
         chacha_tx.encrypt(.application_data, "x", &wire),
     );
-    chacha_rx.seq = 1 << 36;
-    try testing.expectError(error.KeyUpdateRequired, chacha_rx.decrypt(&wire));
 
     // RFC 8446 §5.3 — sequence numbers cannot wrap within one traffic key.
     chacha_tx.seq = math.maxInt(u64);

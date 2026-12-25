@@ -19,6 +19,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const testing = std.testing;
+const build_options = @import("build_options");
 
 const fixtures = @import("fixtures");
 
@@ -97,9 +98,10 @@ pub const BaskingspotTlsEvent = extern struct {
     reply_alert: BaskingspotTlsAlert,
 };
 
-// Version
+// Version — the package version from build.zig.zon, not a hand-maintained
+// literal, so the runtime check C consumers pin against cannot drift.
 fn versionImpl() callconv(.c) [*:0]const u8 {
-    return "0.1.0";
+    return build_options.version;
 }
 
 // Size / alignment
@@ -215,11 +217,16 @@ pub fn clientInitInsecureImpl(
 
     // Copy the key material into local arrays — the caller may free or
     // overwrite the input arrays after init returns (RECON-FFI.md F1 lifetime).
+    // These named locals hold live secret bytes until the handle copies them;
+    // wipe every one on exit.
     var pub_key: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &pub_key);
     @memcpy(&pub_key, x25519_pub.?[0..32]);
     var sec_key: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &sec_key);
     @memcpy(&sec_key, x25519_sec.?[0..32]);
     var random_bytes: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &random_bytes);
     @memcpy(&random_bytes, random.?[0..32]);
 
     // Validate and bound the name here so the copy below always fits; an
@@ -231,14 +238,19 @@ pub fn clientInitInsecureImpl(
         break :blk h;
     } else null;
 
-    const keypair: tls.x25519.KeyPair = .{
+    var keypair: tls.x25519.KeyPair = .{
         .public_key = .{ .data = pub_key },
         .secret_key = .{ .data = sec_key },
     };
+    defer std.crypto.secureZero(u8, std.mem.asBytes(&keypair));
 
     // A backend that cannot produce the P-256 half is a failure this ABI
     // reports rather than one it retries past (#88).
-    const keypairs = ClientHandshake.KeyPairs.init(keypair) catch |err| return mapError(err);
+    var keypairs = ClientHandshake.KeyPairs.init(keypair) catch |err| return mapError(err);
+    // KeyPairs owns byte-only keypairs (no backend handles to release), and
+    // `ClientHandshake.init` copies it into the handle, so wiping the local
+    // after the copy keeps moved backend state intact.
+    defer std.crypto.secureZero(u8, std.mem.asBytes(&keypairs));
     // No chain anchor, but not no policy: the leaf's X.509v3, KeyUsage, EKU,
     // and TLS 1.3 signature-algorithm checks stay on. They run against the
     // leaf before any issuer does, and a self-issued leaf never reaches
@@ -298,18 +310,21 @@ fn clientHandleRecordImpl(
     out_len: usize,
     event: ?*BaskingspotTlsEvent,
 ) callconv(.c) BaskingspotTlsResult {
+    if (event == null) return .err_null_parameter;
+
+    // Initialize the event before every early return so a failed call never
+    // leaves the caller reading an indeterminate reply_alert.
+    const e = event.?;
+    e.* = .{ .type = .none, .data = null, .data_len = 0, .reply_alert = .none };
+
     const c = asClient(client) orelse return .err_null_parameter;
     if (record == null and record_len > 0) return .err_null_parameter;
     if (record_len == 0) return .err_buffer_too_short;
     if (out == null and out_len > 0) return .err_null_parameter;
-    if (event == null) return .err_null_parameter;
 
     const record_slice: []u8 = record.?[0..record_len];
     const empty_out: [0]u8 = .{};
     const out_slice: []u8 = if (out) |o| o[0..out_len] else &empty_out;
-
-    const e = event.?;
-    e.* = .{ .type = .none, .data = null, .data_len = 0, .reply_alert = .none };
     const ev = ClientHandshake.handleRecord(c, record_slice, out_slice) catch |err| {
         e.reply_alert = replyAlertFor(err);
         return mapError(err);
@@ -443,9 +458,32 @@ comptime {
 // examples/in_memory_handshake.zig. The server side uses the native Zig API
 // directly (server-side C ABI is deferred per #30).
 
-test "capi: baskingspot_tls_version returns a non-empty string" {
+test "capi: baskingspot_tls_version returns the package version" {
     const v = versionImpl();
     try testing.expect(v[0] != 0);
+    try testing.expectEqualStrings(build_options.version, std.mem.span(v));
+}
+
+// The C ABI initializes the event on every return, including the early
+// zero-length record rejection, so reply_alert is never indeterminate.
+test "capi: zero-length record initializes event before returning" {
+    var storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
+    var record: [1]u8 = .{0};
+    var out: [64]u8 = undefined;
+    var event: BaskingspotTlsEvent = undefined;
+    @memset(std.mem.asBytes(&event), 0xaa);
+    try testing.expectEqual(.err_buffer_too_short, clientHandleRecordImpl(
+        &storage,
+        &record,
+        0,
+        &out,
+        out.len,
+        &event,
+    ));
+    try testing.expectEqual(BaskingspotTlsEventType.none, event.type);
+    try testing.expect(event.data == null);
+    try testing.expectEqual(@as(usize, 0), event.data_len);
+    try testing.expectEqual(BaskingspotTlsAlert.none, event.reply_alert);
 }
 
 test "capi: insecure client init is explicitly named" {
@@ -466,7 +504,7 @@ test "capi: size and alignment are non-zero and sane" {
 // C ABI invariant: a second start is a lifecycle error, not a Zig assertion.
 test "capi: start twice returns invalid state" {
     var storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
-    const keypair: tls.x25519.KeyPair = .generate();
+    const keypair: tls.x25519.KeyPair = try .generate();
     const random: tls.Random = .{ .data = @splat(0x42) };
     try testing.expectEqual(.ok, clientInitInsecureImpl(
         &storage,
@@ -525,8 +563,8 @@ test "capi: full client handshake through the C ABI" {
     defer signer.deinit();
     const signer_api = signer.signer();
 
-    const server_keypair: tls.x25519.KeyPair = .generate();
-    const client_keypair: tls.x25519.KeyPair = .generate();
+    const server_keypair: tls.x25519.KeyPair = try .generate();
+    const client_keypair: tls.x25519.KeyPair = try .generate();
 
     const client_random: tls.Random = .{ .data = @splat(0x42) };
     const server_random: tls.Random = .{ .data = @splat(0x37) };
@@ -704,7 +742,7 @@ test "capi: full client handshake through the C ABI" {
 
 test "capi: send_application_data before connected fails" {
     var client_storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
-    const kp: tls.x25519.KeyPair = .generate();
+    const kp: tls.x25519.KeyPair = try .generate();
     var rand: tls.Random = .{ .data = @splat(0x55) };
 
     _ = clientInitInsecureImpl(
@@ -740,7 +778,7 @@ fn connectClientAndServerForTest(
     );
     defer signer.deinit();
 
-    const client_keypair: tls.x25519.KeyPair = .generate();
+    const client_keypair: tls.x25519.KeyPair = try .generate();
     const client_random: tls.Random = .{ .data = @splat(0x42) };
     const init_result = clientInitInsecureImpl(
         client_storage,
@@ -755,7 +793,7 @@ fn connectClientAndServerForTest(
     server.* = .init(
         .{},
         .{
-            .keypairs = try .init(tls.x25519.KeyPair.generate()),
+            .keypairs = try .init(try tls.x25519.KeyPair.generate()),
             .random = .{ .data = @splat(0x37) },
         },
     );
@@ -880,6 +918,46 @@ test "capi: KeyUpdate response is surfaced as a write event" {
     try testing.expectEqualStrings("after", event.data.?[0..event.data_len]);
 }
 
+// RFC 8446 §4.6.3, §5.2 — handle_record decrypts in place before encrypting a
+// KeyUpdate response; a too-small out is reported after that work and is not
+// retryable with a larger buffer (the input bytes are now plaintext).
+test "capi: too-small out on a KeyUpdate response is not retryable" {
+    var client_storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
+    var server: ServerHandshake = undefined;
+    try connectClientAndServerForTest(&client_storage, &server);
+    defer _ = clientDeinitImpl(&client_storage);
+    defer server.deinit();
+
+    var server_out: [128]u8 = undefined;
+    const update = try server.sendKeyUpdate(&server_out, .update_requested);
+    server.completeWrite();
+    var input: [128]u8 = undefined;
+    @memcpy(input[0..update.len], update);
+
+    var small_out: [4]u8 = undefined;
+    var event: BaskingspotTlsEvent = undefined;
+    try testing.expectEqual(.err_buffer_too_short, clientHandleRecordImpl(
+        &client_storage,
+        &input,
+        update.len,
+        &small_out,
+        small_out.len,
+        &event,
+    ));
+    try testing.expectEqual(BaskingspotTlsEventType.none, event.type);
+
+    var out: [frame.max_wire_record_len]u8 = undefined;
+    try testing.expectEqual(.err_handshake_failure, clientHandleRecordImpl(
+        &client_storage,
+        &input,
+        update.len,
+        &out,
+        out.len,
+        &event,
+    ));
+    try testing.expectEqual(BaskingspotTlsAlert.bad_record_mac, event.reply_alert);
+}
+
 // RFC 8446 §4.6.3 — update_not_requested has no response and therefore must
 // not set the pending-write interlock.
 test "capi: KeyUpdate without response maps to none without pending write" {
@@ -985,7 +1063,7 @@ fn expectCapiClientConnects(client_storage: anytype) !void {
     var server: ServerHandshake = .init(
         .{},
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .{ .data = @splat(0x37) },
         },
     );
@@ -1044,7 +1122,7 @@ fn expectCapiClientConnects(client_storage: anytype) !void {
 // hostname verification. The pre-fix engine kept the borrowed pointer, so the
 // overwritten bytes ("X...") failed verifyHostName against the fixture SAN.
 test "capi: host_name is copied at init; caller storage may be overwritten" {
-    const client_keypair: tls.x25519.KeyPair = .generate();
+    const client_keypair: tls.x25519.KeyPair = try .generate();
     const client_random: tls.Random = .{ .data = @splat(0x42) };
 
     var host_buf: [64]u8 = @splat(0);
@@ -1071,7 +1149,7 @@ test "capi: host_name is copied at init; caller storage may be overwritten" {
 // #159 — an empty host_name disables SNI and hostname verification (the
 // header's documented behavior); the handshake completes without SNI.
 test "capi: empty host_name disables SNI and still connects" {
-    const client_keypair: tls.x25519.KeyPair = .generate();
+    const client_keypair: tls.x25519.KeyPair = try .generate();
     const client_random: tls.Random = .{ .data = @splat(0x42) };
 
     var client_storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
@@ -1091,7 +1169,7 @@ test "capi: empty host_name disables SNI and still connects" {
 // #159 — host_name is bounded by client_hello.max_server_name_len (253);
 // longer names are rejected at init.
 test "capi: host_name longer than 253 bytes is rejected" {
-    const client_keypair: tls.x25519.KeyPair = .generate();
+    const client_keypair: tls.x25519.KeyPair = try .generate();
     const client_random: tls.Random = .{ .data = @splat(0x42) };
 
     var host_buf: [300]u8 = @splat('a');
@@ -1214,7 +1292,7 @@ test "fuzz: C ABI input boundaries and call order" {
 // which a C caller cannot inspect from the header.
 test "capi: init installs the caller's clock and keeps the leaf purpose policy" {
     var storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
-    const keypair: tls.x25519.KeyPair = .generate();
+    const keypair: tls.x25519.KeyPair = try .generate();
     const random: tls.Random = .{ .data = @splat(0x42) };
     const now_sec = 1_800_000_000;
     try testing.expectEqual(.ok, clientInitInsecureImpl(
@@ -1249,7 +1327,7 @@ test "capi: baskingspot_tls_alert mirrors alert.Description" {
 // body, plaintext before the handshake keys exist.
 test "capi: send_alert writes a plaintext alert record before the handshake" {
     var storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
-    const keypair: tls.x25519.KeyPair = .generate();
+    const keypair: tls.x25519.KeyPair = try .generate();
     const random: tls.Random = .{ .data = @splat(0x42) };
     try testing.expectEqual(.ok, clientInitInsecureImpl(
         &storage,
@@ -1295,7 +1373,7 @@ test "capi: send_alert writes a plaintext alert record before the handshake" {
 // send nothing; every other engine failure names its own alert.
 test "capi: a failed handle_record carries the alert to send" {
     var storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
-    const keypair: tls.x25519.KeyPair = .generate();
+    const keypair: tls.x25519.KeyPair = try .generate();
     const random: tls.Random = .{ .data = @splat(0x42) };
     try testing.expectEqual(.ok, clientInitInsecureImpl(
         &storage,

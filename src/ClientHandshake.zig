@@ -174,7 +174,7 @@ test "traffic secrets: retained only when requested" {
 }
 
 test "start validates hybrid policy before key generation and output" {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var client: ClientHandshake = .init(.{
         .keypairs = keypairs,
@@ -200,7 +200,7 @@ test "start: the default policy sends an X25519MLKEM768 share" {
     if (comptime !capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
         return error.SkipZigTest;
 
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var client: ClientHandshake = .init(.{
         .keypairs = keypairs,
@@ -223,7 +223,7 @@ test "start: the default policy sends an X25519MLKEM768 share" {
 test "start: cipher_suites, advertised_groups, and key_share_groups pin the first flight" {
     if (comptime !capabilities.supportsGroup(.client, .x25519))
         return error.SkipZigTest;
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var client: ClientHandshake = .init(.{
         .keypairs = keypairs,
@@ -259,7 +259,7 @@ test "start: cipher_suites, advertised_groups, and key_share_groups pin the firs
 test "start: advertised_groups and key_share_groups pin the hybrid share alone" {
     if (comptime !capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
         return error.SkipZigTest;
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var client: ClientHandshake = .init(.{
         .keypairs = keypairs,
@@ -291,7 +291,7 @@ test "start: advertised_groups and key_share_groups pin the hybrid share alone" 
 test "start: advertised_groups alone sets the offer and its shares" {
     if (comptime !capabilities.supportsGroup(.client, .secp256r1))
         return error.SkipZigTest;
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var client: ClientHandshake = .init(.{
         .keypairs = keypairs,
@@ -317,7 +317,7 @@ test "start: advertised_groups alone sets the offer and its shares" {
 test "start: key_share_groups trims the shares, not the offer" {
     if (comptime !capabilities.supportsGroup(.client, .x25519))
         return error.SkipZigTest;
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var client: ClientHandshake = .init(.{
         .keypairs = keypairs,
@@ -343,7 +343,7 @@ test "start: key_share_groups trims the shares, not the offer" {
 test "start: advertised hybrid without a share is offered but unkeyed" {
     if (comptime !capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
         return error.SkipZigTest;
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var client: ClientHandshake = .init(.{
         .keypairs = keypairs,
@@ -366,7 +366,7 @@ test "start: advertised hybrid without a share is offered but unkeyed" {
 }
 
 test "validate: the cipher and group pins refuse unusable values" {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     const base: Config = .{
         .keypairs = keypairs,
@@ -436,8 +436,8 @@ test "validate: the cipher and group pins refuse unusable values" {
 // key. A deferred server-side key is all zero, so init refuses it (#136).
 test "init refuses deferred X25519 or P-256 keypairs" {
     var deferred = [_]KeyPairs{
-        try .init(.generate()),
-        .initDeferredP256(.generate(), .init(@splat(0x42))),
+        try .init(try .generate()),
+        .initDeferredP256(try .generate(), .init(@splat(0x42))),
         .initDeferred(.init(@splat(0x11)), .init(@splat(0x42))),
         .initDeferredWithP384(.init(@splat(0x11)), .init(@splat(0x42)), .init(@splat(0x43))),
     };
@@ -447,7 +447,7 @@ test "init refuses deferred X25519 or P-256 keypairs" {
         defer kp.secureZero();
         try testing.expectError(error.DeferredKeyPair, requireDerivedKeyPairs(kp));
     }
-    var eager: KeyPairs = try .init(.generate());
+    var eager: KeyPairs = try .init(try .generate());
     defer eager.secureZero();
     try requireDerivedKeyPairs(&eager);
 }
@@ -1351,6 +1351,14 @@ pub fn maxOutboundPlaintext(self: *const ClientHandshake) usize {
     return @min(frame.max_plaintext_len, @as(usize, self.tx.inner_limit) - 1);
 }
 
+/// RFC 8446 §5.5 — true when the next application-data record would reach the
+/// suite's AEAD usage limit. Send KeyUpdate(update_not_requested) first; the
+/// limit blocks application data only, so KeyUpdate and alerts stay sendable.
+pub fn txKeyUpdateDue(self: *const ClientHandshake) bool {
+    assert(self.isConnected());
+    return self.tx.keyUpdateDue();
+}
+
 /// RFC 8449 §4 — largest application fragment the current RX epoch accepts.
 pub fn maxInboundPlaintext(self: *const ClientHandshake) usize {
     assert(self.isConnected());
@@ -2220,7 +2228,7 @@ test "processServerHello: rejects a missing key_share after TLS 1.3 selection" {
 
 // RFC 8446 §4.1.3 — ServerHello must select a cipher suite offered by ClientHello.
 test "processServerHello: rejects unoffered cipher suite" {
-    var hs: ClientHandshake = .init(try testConfig(.generate()));
+    var hs: ClientHandshake = .init(try testConfig(try .generate()));
     defer hs.deinit();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, hs.core.keypairs.?.x25519.public_key);
@@ -3992,7 +4000,7 @@ test "processHelloRetryRequest rejects an oversized ClientHello2" {
     const psk: [32]u8 = @splat(0x42);
     var hs: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -4076,7 +4084,12 @@ test "EncryptedExtensions: rejects early_data when server declined PSK" {
 
     var hs = try setupZeroRttClientForFuzz(&ticket, &.{});
     defer hs.deinit();
-    try advanceZeroRttClientToEe(&hs, x25519.KeyPair.generate(), .declined, .aes_128_gcm_sha256);
+    try advanceZeroRttClientToEe(
+        &hs,
+        try x25519.KeyPair.generate(),
+        .declined,
+        .aes_128_gcm_sha256,
+    );
 
     try testing.expectError(
         error.UnexpectedMessage,
@@ -4096,7 +4109,12 @@ test "EncryptedExtensions: rejects early_data without early traffic keys" {
 
     var hs = try setupZeroRttClientForFuzz(&ticket, &.{});
     defer hs.deinit();
-    try advanceZeroRttClientToEe(&hs, x25519.KeyPair.generate(), .selected, .aes_128_gcm_sha256);
+    try advanceZeroRttClientToEe(
+        &hs,
+        try x25519.KeyPair.generate(),
+        .selected,
+        .aes_128_gcm_sha256,
+    );
     hs.early_tx.?.deinit();
     hs.secureZeroEarlyTxMovedFrom();
 
@@ -4118,7 +4136,12 @@ test "EncryptedExtensions: rejects early_data after HelloRetryRequest" {
 
     var hs = try setupZeroRttClientForFuzz(&ticket, &.{});
     defer hs.deinit();
-    try advanceZeroRttClientToEe(&hs, x25519.KeyPair.generate(), .selected, .aes_128_gcm_sha256);
+    try advanceZeroRttClientToEe(
+        &hs,
+        try x25519.KeyPair.generate(),
+        .selected,
+        .aes_128_gcm_sha256,
+    );
     hs.core.phase.wait_encrypted_extensions.retry_group = .secp256r1;
 
     try testing.expectError(
@@ -4133,8 +4156,8 @@ test "EncryptedExtensions: rejects early_data after HelloRetryRequest" {
 test "processServerHello rejects selected PSK with incompatible cipher suite hash" {
     const psk: [48]u8 = @splat(0x42);
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_leaf_key_storage,
         .keypairs = try .init(client_keypair),
@@ -4185,8 +4208,8 @@ test "handleRecord: PSK-offering client rejects bare Finished unless server sele
     const identity_bytes = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
 
     // Common setup: client offers a PSK, server has its own ephemeral keypair.
-    const client_kp: x25519.KeyPair = .generate();
-    const server_kp: x25519.KeyPair = .generate();
+    const client_kp: x25519.KeyPair = try .generate();
+    const server_kp: x25519.KeyPair = try .generate();
     const server_ks: server_hello.KeyShare = serverShareForTest(&server_kp);
 
     var ticket: SessionTicket = .init(0x262a6494, 0, .aes_128_gcm_sha256, null);
@@ -4602,7 +4625,7 @@ test "sendEarlyData: unacknowledged write blocks further early data" {
     ticket.identity.appendSliceAssumeCapacity(&.{0x01});
     ticket.psk.appendSliceAssumeCapacity(&psk);
 
-    var hs: ClientHandshake = .init(try testConfig(x25519.KeyPair.generate()));
+    var hs: ClientHandshake = .init(try testConfig(try x25519.KeyPair.generate()));
     defer hs.deinit();
     var out: [2048]u8 = undefined;
     _ = try hs.startWithPsk(&out, .{ .resumption = .{
@@ -5469,7 +5492,7 @@ test "processServerHello: failed key exchange rolls back the transcript union" {
     try testing.expect(std.meta.activeTag(hs.core.suite) == .buffering);
 
     var good_buf: [256]u8 = undefined;
-    const server_keypair: x25519.KeyPair = .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
     const good_share: server_hello.KeyShare = serverShareForTest(&server_keypair);
     const good_sh = try server_hello.encodeWithKeyShare(
         &good_buf,
@@ -5547,7 +5570,7 @@ test "EncryptedExtensions: rejects accepted 0-RTT under a different same-hash su
     defer hs.deinit();
     try advanceZeroRttClientToEe(
         &hs,
-        x25519.KeyPair.generate(),
+        try x25519.KeyPair.generate(),
         .selected,
         .chacha20_poly1305_sha256,
     );
@@ -5576,7 +5599,7 @@ test "EncryptedExtensions: rejects accepted 0-RTT under a mismatched ALPN" {
     defer hs.deinit();
     try advanceZeroRttClientToEe(
         &hs,
-        x25519.KeyPair.generate(),
+        try x25519.KeyPair.generate(),
         .selected,
         .aes_128_gcm_sha256,
     );
@@ -5610,7 +5633,7 @@ test "EncryptedExtensions: accepts 0-RTT when suite and ALPN match the ticket" {
     defer hs.deinit();
     try advanceZeroRttClientToEe(
         &hs,
-        x25519.KeyPair.generate(),
+        try x25519.KeyPair.generate(),
         .selected,
         .aes_128_gcm_sha256,
     );

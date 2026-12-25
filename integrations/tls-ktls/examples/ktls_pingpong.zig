@@ -134,8 +134,8 @@ test "Linux kTLS rejects fragmented KeyUpdate without hanging" {
 }
 
 fn runScenario(io: Io, suite: tls.CipherSuite, scenario: Scenario) !void {
-    const client_keypair: tls.x25519.KeyPair = .generate();
-    const server_keypair: tls.x25519.KeyPair = .generate();
+    const client_keypair: tls.x25519.KeyPair = try .generate();
+    const server_keypair: tls.x25519.KeyPair = try .generate();
 
     const address: Io.net.IpAddress = try .parse(host, 0);
     var listener = try address.listen(io, .{ .reuse_address = true });

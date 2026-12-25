@@ -155,7 +155,7 @@ fn sendTestFlight(self: *ServerHandshake, out: []u8) ![]const u8 {
 // RFC 8446 §4.2.7 and RFC 10024 §4.1 — configured group lists contain only
 // unique, implemented groups of their own kind.
 test "ServerConfig.validate reports invalid lists and missing P-384 material" {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var config: ServerConfig = .{};
     config.hybrid_groups = &.{ .x25519_mlkem768, .x25519_mlkem768 };
@@ -184,7 +184,7 @@ test "ServerConfig.validate reports invalid lists and missing P-384 material" {
 // RFC 8446 §4.2.7 — explicitly accepting P-384 requires the keypair needed to
 // answer a P-384 key share, unlike the null default's capability-dependent list.
 test "ServerConfig.validate requires P-384 material for an explicit P-384 list" {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     const config: ServerConfig = .{
         .hybrid_groups = &.{},
@@ -214,7 +214,7 @@ test "ServerConfig.validate accepts supported hybrid and classical lists" {
 // a supported hybrid list still gives the server a key-exchange group.
 test "ServerConfig.validate accepts hybrid-required groups" {
     if (comptime capabilities.supportsHybridGroup(.server, .x25519_mlkem768)) {
-        var keypairs: KeyPairs = try .init(.generate());
+        var keypairs: KeyPairs = try .init(try .generate());
         defer keypairs.secureZero();
         const config: ServerConfig = .{
             .hybrid_groups = &.{.x25519_mlkem768},
@@ -227,7 +227,7 @@ test "ServerConfig.validate accepts hybrid-required groups" {
 // RFC 8446 §4.2.7 — an empty hybrid list and null classical list retain the
 // classical build default, including on a backend with no hybrid groups.
 test "ServerConfig.validate accepts classical-only default groups" {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     const config: ServerConfig = .{
         .hybrid_groups = &.{},
@@ -239,7 +239,7 @@ test "ServerConfig.validate accepts classical-only default groups" {
 // RFC 8446 §4.2.7, §4.2.9 — this engine offers only psk_dhe_ke, so two empty
 // lists leave no way to complete a handshake and are invalid configuration.
 test "ServerConfig.validate rejects two empty key-exchange group lists" {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     const config: ServerConfig = .{
         .hybrid_groups = &.{},
@@ -251,7 +251,7 @@ test "ServerConfig.validate rejects two empty key-exchange group lists" {
 // RFC 8449 §4 — server policy accepts the complete TLS 1.3 range and rejects
 // values the record adapter cannot install safely.
 test "ServerConfig.validate checks record_size_limit bounds" {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     for ([_]u16{ 0, 63, 16386, 65535 }) |limit| {
         const config: ServerConfig = .{ .record_size_limit = limit };
@@ -579,7 +579,7 @@ fn testConfig(keypair: x25519.KeyPair) !Config {
 fn testConfigWithP384() !Config {
     return .{
         .keypairs = .initWithP256P384(
-            .generate(),
+            try .generate(),
             try .generateDeterministic(.init(test_p256_seed_b)),
             try .generateDeterministic(.init(test_p384_seed_b)),
         ),
@@ -674,7 +674,7 @@ fn acceptWithSignatureOffersForTest(
     cert_sig_schemes: ?[]const SignatureScheme,
     out: []u8,
 ) ![]const u8 {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloWithSignatureOffersForTest(
         &ch_buf,
@@ -718,7 +718,7 @@ fn acceptWithSignatureSchemesForTest(
     out: []u8,
 ) ![]const u8 {
     assert(schemes.len != 0);
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     const sig_algs = @constCast(client_hello.extension(
@@ -769,7 +769,7 @@ fn patchClientHelloCipherSuites(client_hello_msg: []u8, recognized: ?CipherSuite
 
 // RFC 8446 §6 — alerts before handshake protection are plaintext records.
 test "sendAlert: plaintext fatal alert before ClientHello" {
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [16]u8 = undefined;
     const rec = try hs.sendAlert(.decode_error, &out);
@@ -795,7 +795,7 @@ test "sendAlert: encrypted close_notify after handshake" {
 
 // RFC 8446 §D.4 — CCS before ClientHello is outside the compatibility window.
 test "handleRecord: rejects ChangeCipherSpec before ClientHello" {
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var ccs = [_]u8{ 0x14, 0x03, 0x03, 0x00, 0x01, 0x01 };
     var out: [64]u8 = undefined;
@@ -805,7 +805,7 @@ test "handleRecord: rejects ChangeCipherSpec before ClientHello" {
 // RFC 8446 §D.4 — a compatibility CCS with exactly payload 0x01 is ignored
 // after ClientHello and before the peer Finished.
 test "handleRecord: drops valid ChangeCipherSpec while waiting for client Finished" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     var record: [1024]u8 = undefined;
@@ -813,7 +813,7 @@ test "handleRecord: drops valid ChangeCipherSpec while waiting for client Finish
     header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..ch.len], ch);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [256]u8 = undefined;
     _ = try hs.handleRecord(record[0 .. frame.header_len + ch.len], &out);
@@ -825,7 +825,7 @@ test "handleRecord: drops valid ChangeCipherSpec while waiting for client Finish
 
 // RFC 8446 §D.4 — any CCS payload other than exactly byte 0x01 is invalid.
 test "handleRecord: rejects malformed ChangeCipherSpec payload" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     var record: [1024]u8 = undefined;
@@ -833,7 +833,7 @@ test "handleRecord: rejects malformed ChangeCipherSpec payload" {
     header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..ch.len], ch);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [256]u8 = undefined;
     _ = try hs.handleRecord(record[0 .. frame.header_len + ch.len], &out);
@@ -845,7 +845,7 @@ test "handleRecord: rejects malformed ChangeCipherSpec payload" {
 
 // RFC 8446 §5 — server handleRecord emits ServerHello and blocks until written.
 test "handleRecord: ClientHello returns ServerHello write and enforces pending write" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     var record: [1024]u8 = undefined;
@@ -853,7 +853,7 @@ test "handleRecord: ClientHello returns ServerHello write and enforces pending w
     header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..ch.len], ch);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [256]u8 = undefined;
     const ev = try hs.handleRecord(record[0 .. frame.header_len + ch.len], &out);
@@ -870,7 +870,7 @@ test "handleRecord: ClientHello returns ServerHello write and enforces pending w
 
 // RFC 8446 §5.1 — handshake records cannot carry zero-length fragments.
 test "handleRecord: zero-length plaintext handshake is rejected" {
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var rec = [_]u8{ 0x16, 0x03, 0x03, 0x00, 0x00 };
     var out: [64]u8 = undefined;
@@ -879,7 +879,7 @@ test "handleRecord: zero-length plaintext handshake is rejected" {
 
 // RFC 8446 §5.1 — application_data is invalid before the handshake completes.
 test "handleRecord: rejects application_data before connected" {
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var rec = [_]u8{ 0x17, 0x03, 0x03, 0x00, 0x05 } ++ @as([5]u8, @splat(0));
     var out: [64]u8 = undefined;
@@ -887,8 +887,8 @@ test "handleRecord: rejects application_data before connected" {
 }
 
 test "acceptClientHello: emits ServerHello and installs handshake keys" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(
         &ch_buf,
@@ -953,8 +953,8 @@ test "acceptClientHello: emits ServerHello and installs handshake keys" {
 // RFC 8446 §4.2.7, §4.2.8 — a server that supports secp256r1 may select a
 // P-256 key share when the client offers only that implemented group.
 test "acceptClientHello: negotiates secp256r1 key share" {
-    const client_x25519: x25519.KeyPair = .generate();
-    const server_x25519: x25519.KeyPair = .generate();
+    const client_x25519: x25519.KeyPair = try .generate();
+    const server_x25519: x25519.KeyPair = try .generate();
     const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
     const server_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_b));
 
@@ -1021,7 +1021,7 @@ fn deferredServerHello(
     client_share: ClientShareForTest,
     out: []u8,
 ) !server_hello.ServerHello {
-    const client_x25519: x25519.KeyPair = .generate();
+    const client_x25519: x25519.KeyPair = try .generate();
     const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
     var ch_buf: [512]u8 = undefined;
     const x25519_ch = try encodeClientHelloForTest(&ch_buf, client_x25519.public_key, null, &.{});
@@ -1094,8 +1094,8 @@ test "acceptClientHello: an invalid deferred P-256 scalar is redrawn" {
 // RFC 8446 §4.2.8.2, §7.1 — client and server derive matching handshake keys
 // when the only offered key share is secp384r1.
 test "acceptClientHello: negotiates secp384r1 key share" {
-    const client_x25519: x25519.KeyPair = .generate();
-    const server_x25519: x25519.KeyPair = .generate();
+    const client_x25519: x25519.KeyPair = try .generate();
+    const server_x25519: x25519.KeyPair = try .generate();
     const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
     const server_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_b));
     const client_p384 = try p384.KeyPair.generateDeterministic(.init(test_p384_seed_a));
@@ -1153,7 +1153,7 @@ test "acceptClientHello: negotiates secp384r1 key share" {
 // RFC 8446 §4.1.4 — if the server selects P-256 and the ClientHello omitted a
 // matching share, the retry request names secp256r1.
 test "acceptClientHello: emits HelloRetryRequest for missing secp256r1 key share" {
-    const client_x25519: x25519.KeyPair = .generate();
+    const client_x25519: x25519.KeyPair = try .generate();
     const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_x25519.public_key, null, &.{});
@@ -1166,7 +1166,7 @@ test "acceptClientHello: emits HelloRetryRequest for missing secp256r1 key share
     header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..p256_ch.len], p256_ch);
 
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     var out: [256]u8 = undefined;
     const hrr_record = try server.acceptClientHello(
@@ -1183,7 +1183,7 @@ test "acceptClientHello: emits HelloRetryRequest for missing secp256r1 key share
 // RFC 8446 §4.2.7 — a null classical list preserves the default server
 // preference rather than following the ClientHello's share order.
 test "acceptClientHello: null classical_groups preserves default selection" {
-    const client_x25519: x25519.KeyPair = .generate();
+    const client_x25519: x25519.KeyPair = try .generate();
     const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
     var ch_buf: [768]u8 = undefined;
     const ch: []const u8 = if (comptime capabilities.supportsGroup(.client, .x25519))
@@ -1205,7 +1205,7 @@ test "acceptClientHello: null classical_groups preserves default selection" {
     var server: ServerHandshake = .init(.{
         .hybrid_groups = &.{},
         .classical_groups = null,
-    }, try testConfig(.generate()));
+    }, try testConfig(try .generate()));
     defer server.deinit();
     var record: [1024]u8 = undefined;
     var out: [512]u8 = undefined;
@@ -1217,7 +1217,7 @@ test "acceptClientHello: null classical_groups preserves default selection" {
 // leaves the engine rolled back, and writes no response bytes.
 test "acceptClientHello: empty classical_groups rejects X25519-only ClientHello" {
     try skipOutsideDefaultFirstFlight();
-    const client_x25519: x25519.KeyPair = .generate();
+    const client_x25519: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try client_hello.encode(&ch_buf, .{
         .random = .zero,
@@ -1228,7 +1228,7 @@ test "acceptClientHello: empty classical_groups rejects X25519-only ClientHello"
     var server: ServerHandshake = .init(.{
         .hybrid_groups = &.{},
         .classical_groups = &.{},
-    }, try testConfig(.generate()));
+    }, try testConfig(try .generate()));
     defer server.deinit();
     var record: [1024]u8 = undefined;
     var out: [512]u8 = @splat(0xa5);
@@ -1244,7 +1244,7 @@ test "acceptClientHello: empty classical_groups rejects X25519-only ClientHello"
 // caller can name the groups the peer sent instead of guessing why it was refused.
 test "acceptClientHello: a refused ClientHello keeps its offered groups (#261)" {
     const groups = offerableGroups();
-    const client_x25519: x25519.KeyPair = .generate();
+    const client_x25519: x25519.KeyPair = try .generate();
     const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
     var ch_buf: [768]u8 = undefined;
     const ch = try client_hello.encode(&ch_buf, .{
@@ -1257,7 +1257,7 @@ test "acceptClientHello: a refused ClientHello keeps its offered groups (#261)" 
     var server: ServerHandshake = .init(.{
         .hybrid_groups = &.{},
         .classical_groups = &.{},
-    }, try testConfig(.generate()));
+    }, try testConfig(try .generate()));
     defer server.deinit();
     for (groups) |group| try testing.expect(!server.peerOfferedGroup(group));
     var record: [1024]u8 = undefined;
@@ -1277,7 +1277,7 @@ test "acceptClientHello: a later ClientHello replaces the offered groups (#261)"
     // This one pins replacement between two different offers, so it needs both
     // X25519 and P-256; the differential-less approved-only build skips it.
     try skipOutsideDefaultFirstFlight();
-    const client_x25519: x25519.KeyPair = .generate();
+    const client_x25519: x25519.KeyPair = try .generate();
     const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
     var ch_buf: [512]u8 = undefined;
     const ch = try client_hello.encode(&ch_buf, .{
@@ -1289,7 +1289,7 @@ test "acceptClientHello: a later ClientHello replaces the offered groups (#261)"
     var server: ServerHandshake = .init(.{
         .hybrid_groups = &.{},
         .classical_groups = &.{},
-    }, try testConfig(.generate()));
+    }, try testConfig(try .generate()));
     defer server.deinit();
     var record: [1024]u8 = undefined;
     var out: [512]u8 = undefined;
@@ -1328,7 +1328,7 @@ test "acceptClientHello: a later ClientHello replaces the offered groups (#261)"
 // survive that rollback too, not only `acceptClientHello` (#261).
 test "handleRecord: a refused ClientHello keeps its offered groups (#261)" {
     const groups = offerableGroups();
-    const client_x25519: x25519.KeyPair = .generate();
+    const client_x25519: x25519.KeyPair = try .generate();
     const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
     var ch_buf: [768]u8 = undefined;
     const ch = try client_hello.encode(&ch_buf, .{
@@ -1341,7 +1341,7 @@ test "handleRecord: a refused ClientHello keeps its offered groups (#261)" {
     var server: ServerHandshake = .init(.{
         .hybrid_groups = &.{},
         .classical_groups = &.{},
-    }, try testConfig(.generate()));
+    }, try testConfig(try .generate()));
     defer server.deinit();
     for (groups) |group| try testing.expect(!server.peerOfferedGroup(group));
 
@@ -1365,7 +1365,7 @@ test "handleRecord: a refused ClientHello keeps its offered groups (#261)" {
 // refused for its cipher suites; the offer is still reportable afterwards.
 test "handleRecord: an unsupported cipher suite keeps the offered groups (#261)" {
     const groups = offerableGroups();
-    const client_x25519: x25519.KeyPair = .generate();
+    const client_x25519: x25519.KeyPair = try .generate();
     const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
     var ch_buf: [768]u8 = undefined;
     const ch = try client_hello.encode(&ch_buf, .{
@@ -1379,7 +1379,7 @@ test "handleRecord: an unsupported cipher suite keeps the offered groups (#261)"
     var server: ServerHandshake = .init(.{
         .hybrid_groups = &.{},
         .classical_groups = null,
-    }, try testConfig(.generate()));
+    }, try testConfig(try .generate()));
     defer server.deinit();
 
     var record: [1024]u8 = undefined;
@@ -1401,7 +1401,7 @@ test "handleRecord: an unsupported cipher suite keeps the offered groups (#261)"
 // not answer for the previous connection.
 test "peerOfferedGroup: a re-initialized handshake forgets the old offer (#261)" {
     const groups = offerableGroups();
-    const client_x25519: x25519.KeyPair = .generate();
+    const client_x25519: x25519.KeyPair = try .generate();
     const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
     var ch_buf: [768]u8 = undefined;
     const ch = try client_hello.encode(&ch_buf, .{
@@ -1414,7 +1414,7 @@ test "peerOfferedGroup: a re-initialized handshake forgets the old offer (#261)"
     var server: ServerHandshake = .init(.{
         .hybrid_groups = &.{},
         .classical_groups = &.{},
-    }, try testConfig(.generate()));
+    }, try testConfig(try .generate()));
     var record: [1024]u8 = undefined;
     var out: [512]u8 = undefined;
     try testing.expectError(
@@ -1427,7 +1427,7 @@ test "peerOfferedGroup: a re-initialized handshake forgets the old offer (#261)"
     server = .init(.{
         .hybrid_groups = &.{},
         .classical_groups = &.{},
-    }, try testConfig(.generate()));
+    }, try testConfig(try .generate()));
     defer server.deinit();
     try testing.expect(!server.peerOfferedGroup(groups[0]));
 }
@@ -1436,7 +1436,7 @@ test "peerOfferedGroup: a re-initialized handshake forgets the old offer (#261)"
 // peer made, not only the group that was chosen.
 test "acceptClientHello: an accepted ClientHello reports its offered groups (#261)" {
     const groups = offerableGroups();
-    const client_x25519: x25519.KeyPair = .generate();
+    const client_x25519: x25519.KeyPair = try .generate();
     const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
     var ch_buf: [768]u8 = undefined;
     const ch = try client_hello.encode(&ch_buf, .{
@@ -1449,7 +1449,7 @@ test "acceptClientHello: an accepted ClientHello reports its offered groups (#26
     var server: ServerHandshake = .init(.{
         .hybrid_groups = &.{},
         .classical_groups = null,
-    }, try testConfig(.generate()));
+    }, try testConfig(try .generate()));
     defer server.deinit();
     var record: [1024]u8 = undefined;
     var out: [512]u8 = undefined;
@@ -1469,7 +1469,7 @@ test "acceptClientHello: excluded hybrid group is a key-exchange policy rejectio
         return error.SkipZigTest;
     }
     var client_keys: KeyPairs = .initWithP256(
-        .generate(),
+        try .generate(),
         try .generateDeterministic(.init(test_p256_seed_a)),
     );
     defer client_keys.secureZero();
@@ -1492,7 +1492,7 @@ test "acceptClientHello: excluded hybrid group is a key-exchange policy rejectio
     var server: ServerHandshake = .init(.{
         .hybrid_groups = &.{.x25519_mlkem768},
         .classical_groups = &.{},
-    }, try testConfig(.generate()));
+    }, try testConfig(try .generate()));
     defer server.deinit();
     var record: [4096]u8 = undefined;
     var out: [512]u8 = undefined;
@@ -1517,7 +1517,7 @@ test "acceptClientHello: null default without P-384 keypair keeps UnsupportedKey
     var server: ServerHandshake = .init(.{
         .hybrid_groups = &.{},
         .classical_groups = null,
-    }, try testConfig(.generate()));
+    }, try testConfig(try .generate()));
     defer server.deinit();
     var record: [1024]u8 = undefined;
     var out: [512]u8 = undefined;
@@ -1530,13 +1530,13 @@ test "acceptClientHello: null default without P-384 keypair keeps UnsupportedKey
 // RFC 8446 §4.2.7 and RFC 10024 §4.1 — direct initialization cannot bypass
 // per-ClientHello validation by putting a hybrid codepoint in the classical list.
 test "acceptClientHello: revalidates classical_groups without ServerConfig.validate" {
-    const client_x25519: x25519.KeyPair = .generate();
+    const client_x25519: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_x25519.public_key, null, &.{});
     var server: ServerHandshake = .init(.{
         .hybrid_groups = &.{},
         .classical_groups = &.{.x25519_mlkem768},
-    }, try testConfig(.generate()));
+    }, try testConfig(try .generate()));
     defer server.deinit();
     var record: [1024]u8 = undefined;
     var out: [512]u8 = undefined;
@@ -1670,7 +1670,7 @@ test "acceptClientHello: P-256-only ClientHello rejected by P-384-only policy" {
 // usable shares; reversing the server list reverses the selection.
 test "acceptClientHello: classical_groups order chooses between two shares" {
     try skipOutsideDefaultFirstFlight();
-    const client_x25519: x25519.KeyPair = .generate();
+    const client_x25519: x25519.KeyPair = try .generate();
     const client_p384 = try p384.KeyPair.generateDeterministic(.init(test_p384_seed_a));
     var ch_buf: [768]u8 = undefined;
     const ch = try client_hello.encode(&ch_buf, .{
@@ -1727,7 +1727,7 @@ test "acceptClientHello: rejects ClientHello2 with changed SNI or ALPN after HRR
     };
 
     for (cases) |case| {
-        const client_keypair: x25519.KeyPair = .generate();
+        const client_keypair: x25519.KeyPair = try .generate();
         var ch1_buf: [512]u8 = undefined;
         const ch1 = try encodeClientHelloForTest(
             &ch1_buf,
@@ -1742,7 +1742,7 @@ test "acceptClientHello: rejects ClientHello2 with changed SNI or ALPN after HRR
         ch1_header.write(ch1_record[0..frame.header_len]);
         @memcpy(ch1_record[frame.header_len..][0..ch1.len], ch1);
 
-        var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+        var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
         defer server.deinit();
         server.core.alpn = &.{ "h2", "http/1.1" };
         var out: [2048]u8 = undefined;
@@ -1787,7 +1787,7 @@ test "acceptClientHello: rejects early_data in ClientHello2 after HRR" {
         }
     };
 
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch1_buf: [512]u8 = undefined;
     const ch1 = try encodeClientHelloForTest(&ch1_buf, client_keypair.public_key, null, &.{});
     patchClientHelloKeyShareGroup(ch1, 0x6a6a);
@@ -1802,7 +1802,7 @@ test "acceptClientHello: rejects early_data in ClientHello2 after HRR" {
             .psk_lookup = .{ .context = &lookup_context, .lookup = Lookup.lookup },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -2121,14 +2121,14 @@ test "acceptClientHello: rejects replaced PSK identity in ClientHello2 despite v
             .cipher_suite = .aes_128_gcm_sha256,
         },
     } };
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
 
     var server: ServerHandshake = .init(
         .{
             .psk_lookup = .{ .context = &table, .lookup = RetryPskTable.lookup },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -2180,7 +2180,7 @@ test "acceptClientHello: rejects added, reordered, or dropped PSK identities in 
             .cipher_suite = .aes_128_gcm_sha256,
         },
     } };
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
 
     const Case = struct {
         ch1: []const TestPskOffer,
@@ -2214,7 +2214,7 @@ test "acceptClientHello: rejects added, reordered, or dropped PSK identities in 
                 .psk_lookup = .{ .context = &table, .lookup = RetryPskTable.lookup },
             },
             .{
-                .keypairs = try .init(.generate()),
+                .keypairs = try .init(try .generate()),
                 .random = .zero,
             },
         );
@@ -2255,7 +2255,7 @@ test "acceptClientHello: accepts permitted ClientHello2 PSK updates after HRR" {
             .cipher_suite = .aes_256_gcm_sha384,
         },
     } };
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
 
     const Case = struct {
         ch1: []const TestPskOffer,
@@ -2290,7 +2290,7 @@ test "acceptClientHello: accepts permitted ClientHello2 PSK updates after HRR" {
                 .psk_lookup = .{ .context = &table, .lookup = RetryPskTable.lookup },
             },
             .{
-                .keypairs = try .init(.generate()),
+                .keypairs = try .init(try .generate()),
                 .random = .zero,
             },
         );
@@ -2326,7 +2326,7 @@ test "acceptClientHello: accepts permitted ClientHello2 PSK updates after HRR" {
 // bound applies only when a retry is actually needed: with a usable key_share
 // the server never retains CH1 identities and any count is fine.
 test "acceptClientHello: bounded PSK identity admission before HelloRetryRequest" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var identities: [max_retry_psk_identities + 1]TestPskOffer = undefined;
     for (&identities, 0..) |*offer, i| {
         // One-byte distinct opaque identities, all unknown to this server
@@ -2336,7 +2336,7 @@ test "acceptClientHello: bounded PSK identity admission before HelloRetryRequest
 
     // No usable key_share: the server would have to retain all 9 identities
     // across the retry, exceeding the fixed capacity — reject before the HRR.
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     var harness: RetryPskHarness = .{};
     const ch1_record = try harness.buildCh1Record(client_keypair, &identities, 0, 0x6a6a);
@@ -2348,7 +2348,7 @@ test "acceptClientHello: bounded PSK identity admission before HelloRetryRequest
 
     // Usable key_share: no retry, no retention — the same offer count is
     // fine and the handshake proceeds (no PSK selected, full DHE).
-    var server2: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server2: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server2.deinit();
     const ch1_usable = try harness.buildCh1Record(
         client_keypair,
@@ -2379,14 +2379,14 @@ test "acceptClientHello: rejects removal of an unknown identity whose binder cla
             .cipher_suite = .aes_128_gcm_sha256,
         },
     } };
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
 
     var server: ServerHandshake = .init(
         .{
             .psk_lookup = .{ .context = &table, .lookup = RetryPskTable.lookup },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -2414,10 +2414,10 @@ test "acceptClientHello: rejects removal of an unknown identity whose binder cla
 // `vector_end - pos` bounds check underflowed. Wire-reachable from both new
 // call sites (HRR-time identity capture) — red run: integer-overflow panic.
 test "acceptClientHello: HRR path rejects a slack-byte identities vector in CH1" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     // No psk_lookup: PSK selection is skipped, so the malformed vector first
     // reaches the HRR-time identity capture.
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     var harness: RetryPskHarness = .{};
     const ch1_record = try harness.buildCh1Record(
@@ -2438,8 +2438,8 @@ test "acceptClientHello: HRR path rejects a slack-byte identities vector in CH1"
 // identities vector. Red run: integer-overflow panic in the continuity
 // iterator.
 test "acceptClientHello: HRR path rejects a slack-byte identities vector in CH2" {
-    const client_keypair: x25519.KeyPair = .generate();
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    const client_keypair: x25519.KeyPair = try .generate();
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     var harness: RetryPskHarness = .{};
     try harness.sendCh1(&server, client_keypair, &.{.{ .identity = "a" }});
@@ -2458,7 +2458,7 @@ test "acceptClientHello: HRR path rejects a slack-byte identities vector in CH2"
 // slack byte. Red run: integer-overflow panic (the #103-review P1 sibling
 // underflow, pre-existing on the default resumption path).
 test "acceptClientHello: PSK selection rejects a slack-byte identities vector" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     // Empty table: the lookup resolves nothing, so the walk reaches the
     // slack byte instead of returning on a verified binder.
     var table: RetryPskTable = .{ .entries = &.{} };
@@ -2467,7 +2467,7 @@ test "acceptClientHello: PSK selection rejects a slack-byte identities vector" {
             .psk_lookup = .{ .context = &table, .lookup = RetryPskTable.lookup },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -2488,7 +2488,7 @@ test "acceptClientHello: PSK selection rejects a slack-byte identities vector" {
 // RFC 8446 §4.1.4 — ClientHello2 must contain a key share for the group named
 // by the HelloRetryRequest.
 test "acceptClientHello: rejects ClientHello2 that ignores HRR selected group" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
     const client_p384 = try p384.KeyPair.generateDeterministic(.init(test_p384_seed_a));
     const first_group = firstFlightGroupForTest();
@@ -2509,7 +2509,7 @@ test "acceptClientHello: rejects ClientHello2 that ignores HRR selected group" {
     ch1_header.write(ch1_record[0..frame.header_len]);
     @memcpy(ch1_record[frame.header_len..][0..ch1.len], ch1);
 
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     var out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch1_record[0 .. frame.header_len + ch1.len], &out);
@@ -2540,7 +2540,7 @@ test "acceptClientHello: rejects ClientHello2 that ignores HRR selected group" {
 // RFC 8446 §4.1.4 — ClientHello2 key_share must contain exactly one
 // KeyShareEntry matching the group selected by HelloRetryRequest.
 test "acceptClientHello: rejects ClientHello2 with extra key share" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     const client_p256 = try p256.KeyPair.generateDeterministic(.init(test_p256_seed_a));
     const client_p384 = try p384.KeyPair.generateDeterministic(.init(test_p384_seed_a));
     var ch1_buf: [768]u8 = undefined;
@@ -2560,7 +2560,7 @@ test "acceptClientHello: rejects ClientHello2 with extra key share" {
     ch1_header.write(ch1_record[0..frame.header_len]);
     @memcpy(ch1_record[frame.header_len..][0..ch1.len], ch1);
 
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     var out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch1_record[0 .. frame.header_len + ch1.len], &out);
@@ -2586,7 +2586,7 @@ test "acceptClientHello: rejects ClientHello2 with extra key share" {
 }
 
 test "acceptClientHello: HRR sends at most one compatibility ChangeCipherSpec" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     const session_id: [4]u8 = .{ 0xa0, 0xa1, 0xa2, 0xa3 };
     var ch1_buf: [512]u8 = undefined;
     const ch1 = try encodeClientHelloForTest(&ch1_buf, client_keypair.public_key, null, &.{});
@@ -2603,7 +2603,7 @@ test "acceptClientHello: HRR sends at most one compatibility ChangeCipherSpec" {
     ch1_header.write(ch1_record[0..frame.header_len]);
     @memcpy(ch1_record[frame.header_len..][0..hrr_ch1.len], hrr_ch1);
 
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     var hrr_out: [256]u8 = undefined;
     const hrr_record = try server.acceptClientHello(
@@ -2649,7 +2649,7 @@ test "acceptClientHello: HRR sends at most one compatibility ChangeCipherSpec" {
 }
 
 test "acceptClientHello: emits compatibility ChangeCipherSpec for non-empty legacy_session_id" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     const session_id: [4]u8 = .{ 0xa0, 0xa1, 0xa2, 0xa3 };
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
@@ -2661,7 +2661,7 @@ test "acceptClientHello: emits compatibility ChangeCipherSpec for non-empty lega
     record_header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..compat_ch.len], compat_ch);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [256]u8 = undefined;
     const written = try hs.acceptClientHello(
@@ -2689,8 +2689,8 @@ test "acceptClientHello: emits compatibility ChangeCipherSpec for non-empty lega
 // client decrypts EncryptedExtensions, Certificate and CertificateVerify, then
 // verifies Finished against the transcript those messages built.
 test "sendTestFlight: client decrypts the authenticated flight and Finished" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(
         &ch_buf,
@@ -2769,7 +2769,7 @@ test "sendTestFlight: client decrypts the authenticated flight and Finished" {
 // RFC 8446 §4.3-§4.4 — configured server flight is emitted exactly once and
 // remains protected by the pending-write latch.
 test "sendServerFlight: credentials and pending write are enforced" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(
         &ch_buf,
@@ -2782,7 +2782,7 @@ test "sendServerFlight: credentials and pending write are enforced" {
     header.write(ch_record[0..frame.header_len]);
     @memcpy(ch_record[frame.header_len..][0..ch.len], ch);
 
-    var server_without_credentials: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server_without_credentials: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server_without_credentials.deinit();
     var sh_out: [2048]u8 = undefined;
     _ = try server_without_credentials.acceptClientHello(
@@ -2798,7 +2798,7 @@ test "sendServerFlight: credentials and pending write are enforced" {
 
     var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     try setScenarioCredentials(&server, &.{serverEcdsaCertDer()}, signer.signer());
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
@@ -2820,8 +2820,8 @@ test "sendServerFlight: credentials and pending write are enforced" {
 // never observes Finished. The entire core transition and write epoch roll
 // back, so a caller with adequate storage can retry the same flight (#242).
 test "sendServerFlight: encryption failure rolls back the whole flight" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -2878,7 +2878,7 @@ test "sendServerFlight: encryption failure rolls back the whole flight" {
 test "handleRecord: bad client Finished rolls back the whole record" {
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -2890,7 +2890,7 @@ test "handleRecord: bad client Finished rolls back the whole record" {
     var server: ServerHandshake = .init(.{
         .credentials = .{ .single = try .init(.init(&.{serverEcdsaCertDer()}), signer.signer()) },
     }, .{
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .random = .zero,
     });
     defer server.deinit();
@@ -2935,8 +2935,8 @@ test "handleRecord: bad client Finished rolls back the whole record" {
 }
 
 test "sendServerFlight: client decrypts authenticated server flight" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(
         &ch_buf,
@@ -3002,8 +3002,8 @@ test "sendServerFlight: client decrypts authenticated server flight" {
 // authenticated flight sends CertificateRequest between EncryptedExtensions
 // and Certificate.
 test "sendServerFlight: optional client auth sends CertificateRequest" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     var ch_record: [1024]u8 = undefined;
@@ -3295,8 +3295,8 @@ const ConnectedTestPair = struct {
 // both read what the other sent. This is the shape QUIC transport parameters
 // will use; tls never looks inside the bytes.
 test "extras: both directions carry an opaque extension end to end" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     const client_bytes = [_]u8{ 0xc1, 0xc2, 0xc3 };
     const server_bytes = [_]u8{ 0x51, 0x52 };
@@ -3399,8 +3399,8 @@ test "required extension: a server that requires one refuses a ClientHello witho
 // The client side of the same rule: the server's EncryptedExtensions must carry
 // what this client required.
 test "required extension: a client that requires one rejects a server that omits it" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -3448,8 +3448,8 @@ fn connectedTestPairWithRecordLimit(
     client_limit: ?u16,
     server_limit: ?u16,
 ) !ConnectedTestPair {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -3657,6 +3657,49 @@ test "record_size_limit: KeyUpdate preserves both direction limits" {
     try testing.expectError(error.RecordTooLarge, session.receive(@constCast(oversized)));
 }
 
+// RFC 8446 §5.5 — application data stops at the AEAD usage limit, but a
+// KeyUpdate remains sendable at the limit and carries the connection across
+// to a fresh epoch; RX accepts authentic peer records at the limit.
+test "usage limit: KeyUpdate at the AEAD limit ratchets and application data continues" {
+    var pair = try connectedTestPair();
+    defer pair.client.deinit();
+    defer pair.server.deinit();
+    const limit = aead.keyUsageLimit(pair.server.cipherSuite());
+
+    // Both sides are at the limit for the server's old TX epoch: the server's
+    // next application record is refused, and the client's RX sequence matches
+    // the peer's.
+    pair.server.tx.seq = limit;
+    pair.client.rx.seq = limit;
+    var out: [frame.max_wire_record_len]u8 = undefined;
+    try testing.expectError(
+        error.KeyUpdateRequired,
+        pair.server.sendApplicationData("over limit", &out),
+    );
+    try testing.expect(pair.server.txKeyUpdateDue());
+
+    // KeyUpdate is encrypted under the old key at the limit, then TX ratchets.
+    const update = try pair.server.sendKeyUpdate(&out, .update_not_requested);
+    pair.server.completeWrite();
+    var rx_buf: [frame.max_wire_record_len]u8 = undefined;
+    @memcpy(rx_buf[0..update.len], update);
+    const update_event = try pair.client.receiveRecord(rx_buf[0..update.len]);
+    try testing.expectEqual(
+        KeyUpdateRequest.update_not_requested,
+        update_event.key_update,
+    );
+    try testing.expectEqual(@as(u64, 0), pair.server.tx.seq);
+    try testing.expectEqual(@as(u64, 0), pair.client.rx.seq);
+
+    // The next application record uses sequence 0 of the new epoch and the
+    // client decrypts it after its RX ratchet.
+    const application = try pair.server.sendApplicationData("after rekey", &out);
+    pair.server.completeWrite();
+    @memcpy(rx_buf[0..application.len], application);
+    const app_event = try pair.client.receiveRecord(rx_buf[0..application.len]);
+    try testing.expectEqualStrings("after rekey", app_event.application_data);
+}
+
 // RFC 8449 §4 — a large certificate flight fits the worst-case fragmentation
 // buffer at both boundary limits, and short output leaves a clean retry epoch.
 test "record_size_limit: large flight fragmentation and short-output retry" {
@@ -3670,7 +3713,7 @@ test "record_size_limit: large flight fragmentation and short-output retry" {
     for ([_]u16{ 64, 512 }) |limit| {
         var client: ClientHandshake = .init(.{
             .leaf_key_storage = &test_client_leaf_key_storage,
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .host_name = null,
             .now_sec = 0,
             .random = .zero,
@@ -3682,7 +3725,7 @@ test "record_size_limit: large flight fragmentation and short-output retry" {
         client.completeWrite();
         var server: ServerHandshake = .init(
             .{ .credentials = .{ .single = credentials } },
-            try testConfig(.generate()),
+            try testConfig(try .generate()),
         );
         defer server.deinit();
         var hello_out: [2048]u8 = undefined;
@@ -3792,7 +3835,7 @@ test "record_size_limit: fragmented server flight completes and exchanges data" 
     var reassembly: [ClientHandshake.recommended_handshake_storage]u8 = undefined;
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
         .random = .zero,
@@ -3803,7 +3846,7 @@ test "record_size_limit: fragmented server flight completes and exchanges data" 
     defer client.deinit();
     var server: ServerHandshake = .init(
         .{ .record_size_limit = 512 },
-        try testConfig(.generate()),
+        try testConfig(try .generate()),
     );
     defer server.deinit();
     var client_out: [4096]u8 = undefined;
@@ -3953,7 +3996,7 @@ test "server-issued NewSessionTicket resumes and can be renewed" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
         .random = .zero,
@@ -3990,7 +4033,7 @@ test "server-issued NewSessionTicket resumes and can be renewed" {
             .psk_lookup = .{ .context = &lookup_context, .lookup = Lookup.lookup },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -4099,7 +4142,7 @@ test "compact SessionTicket bytes resume a server-issued ticket" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
         .random = .zero,
@@ -4136,7 +4179,7 @@ test "compact SessionTicket bytes resume a server-issued ticket" {
             .psk_lookup = .{ .context = &lookup_context, .lookup = Lookup.lookup },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -4343,8 +4386,8 @@ test "discardTicketPsk burns nonce and erases key material" {
 // and the client has no credentials, optional client auth accepts an empty
 // Certificate followed by Finished.
 test "processClientFinished: optional client auth accepts empty Certificate" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -4414,8 +4457,8 @@ test "processClientFinished: optional client auth accepts empty Certificate" {
 // RFC 8446 §4.4.2 — a server that requires client authentication rejects an
 // empty client Certificate with certificate_required.
 test "processClientFinished: required client auth rejects empty Certificate" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -4495,8 +4538,8 @@ test "processClientFinished: required client auth rejects empty Certificate" {
 // seam, the server verifies it against the 1,952-byte leaf key, and the
 // server retains a 5,563-byte leaf DER in caller-provided storage.
 test "processClientFinished: required client auth verifies ML-DSA-65 client CV" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     // ziglint-ignore: Z007 -- Fixture imports stay test-local for published packages (#66).
     const fixtures = @import("fixtures");
@@ -4575,8 +4618,8 @@ test "processClientFinished: required client auth verifies ML-DSA-65 client CV" 
 // CertificateVerify still proves possession of the private key. This exercises
 // the client sign path through the real handleRecord drive loop.
 test "processClientFinished: required client auth verifies real client Certificate + CV" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -4703,8 +4746,8 @@ test "processClientFinished: required client auth verifies real client Certifica
 // RFC 8446 §4.4.3, §4.4.4 — a chain-valid client identity is not retained
 // unless CertificateVerify and Finished both authenticate the client.
 test "processClientFinished: bad client Finished does not retain identity" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -4780,8 +4823,8 @@ test "processClientFinished: bad client Finished does not retain identity" {
 // RFC 8446 §4.4.2, §4.4.3 — omitting caller-owned retention storage does not
 // prevent successful client authentication; the verified identity is null.
 test "processClientFinished: client identity requires caller-owned storage" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -4842,8 +4885,8 @@ test "processClientFinished: client identity requires caller-owned storage" {
 // the leaf certificate public key is rejected (decrypt_error). The client
 // presents the fixture cert but signs with a different private key.
 test "processClientFinished: required client auth rejects forged CertificateVerify" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -4907,8 +4950,8 @@ test "processClientFinished: required client auth rejects forged CertificateVeri
 }
 
 fn expectServerLeafStorageRejected(policy: ClientAuthPolicy, storage: ?[]u8) !void {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -4995,7 +5038,7 @@ test "processClientFinished: missing leaf key storage rejects client Certificate
 test "sendServerFlight: excluded signature_algorithms_cert gets handshake_failure" {
     var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     try setScenarioCredentials(&server, &.{serverEcdsaCertDer()}, signer.signer());
     var sh_out: [256]u8 = undefined;
@@ -5050,7 +5093,7 @@ test "sendServerFlight: omitted signature_algorithms_cert falls back" {
     // rsa_pss_cert_der is signed with sha256WithRSAEncryption (rsa_pkcs1_sha256).
     // Omitting signature_algorithms_cert with only rsa_pss_rsae_sha256 in
     // signature_algorithms satisfies CertificateVerify but excludes the cert.
-    var rejected: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var rejected: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer rejected.deinit();
     try setScenarioCredentials(&rejected, &.{serverRsaPssCertDer()}, signer.signer());
     var sh_out: [256]u8 = undefined;
@@ -5093,7 +5136,7 @@ test "sendServerFlight: omitted signature_algorithms_cert falls back" {
 
     // Adding rsa_pkcs1_sha256 to signature_algorithms with signature_algorithms_cert
     // still omitted allows the fallback path to complete the handshake normally.
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloWithSignatureOffersForTest(
         &ch_buf,
@@ -5106,7 +5149,7 @@ test "sendServerFlight: omitted signature_algorithms_cert falls back" {
     header.write(ch_record[0..frame.header_len]);
     @memcpy(ch_record[frame.header_len..][0..ch.len], ch);
 
-    var accepted: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var accepted: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer accepted.deinit();
     try setScenarioCredentials(&accepted, &.{serverRsaPssCertDer()}, signer.signer());
     const sh_record = try accepted.acceptClientHello(
@@ -5144,7 +5187,7 @@ test "sendServerFlight: omitted signature_algorithms_cert falls back" {
 test "sendServerFlight: permitted signature_algorithms_cert completes handshake" {
     var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloWithSignatureOffersForTest(
         &ch_buf,
@@ -5157,7 +5200,7 @@ test "sendServerFlight: permitted signature_algorithms_cert completes handshake"
     header.write(ch_record[0..frame.header_len]);
     @memcpy(ch_record[frame.header_len..][0..ch.len], ch);
 
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     try setScenarioCredentials(&server, &.{serverEcdsaCertDer()}, signer.signer());
     var sh_out: [256]u8 = undefined;
@@ -5217,7 +5260,7 @@ test "sendServerFlight: two-chain server selects the chain the client can verify
     // allows only ECDSA -> server must select the second (ECDSA) chain.
     {
         const candidates = [_]Credentials{ rsa_cred, ecdsa_cred };
-        const client_keypair: x25519.KeyPair = .generate();
+        const client_keypair: x25519.KeyPair = try .generate();
         var ch_buf: [512]u8 = undefined;
         const ch = try encodeClientHelloWithSignatureOffersForTest(
             &ch_buf,
@@ -5230,7 +5273,7 @@ test "sendServerFlight: two-chain server selects the chain the client can verify
         header.write(ch_record[0..frame.header_len]);
         @memcpy(ch_record[frame.header_len..][0..ch.len], ch);
 
-        var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+        var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
         defer server.deinit();
         try setScenarioCandidates(&server, &candidates);
         var sh_out: [256]u8 = undefined;
@@ -5269,7 +5312,7 @@ test "sendServerFlight: two-chain server selects the chain the client can verify
     // allows only rsa_pkcs1_sha256 -> server must select the second (RSA) chain.
     {
         const candidates = [_]Credentials{ ecdsa_cred, rsa_cred };
-        const client_keypair: x25519.KeyPair = .generate();
+        const client_keypair: x25519.KeyPair = try .generate();
         var ch_buf: [512]u8 = undefined;
         const ch = try encodeClientHelloWithSignatureOffersForTest(
             &ch_buf,
@@ -5282,7 +5325,7 @@ test "sendServerFlight: two-chain server selects the chain the client can verify
         header.write(ch_record[0..frame.header_len]);
         @memcpy(ch_record[frame.header_len..][0..ch.len], ch);
 
-        var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+        var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
         defer server.deinit();
         try setScenarioCandidates(&server, &candidates);
         var sh_out: [256]u8 = undefined;
@@ -5320,7 +5363,7 @@ test "sendServerFlight: two-chain server selects the chain the client can verify
     // Case 3: neither chain matches signature_algorithms_cert -> handshake_failure.
     {
         const candidates = [_]Credentials{ rsa_cred, ecdsa_cred };
-        var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+        var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
         defer server.deinit();
         try setScenarioCandidates(&server, &candidates);
         var sh_out: [256]u8 = undefined;
@@ -5346,7 +5389,7 @@ test "sendServerFlight: RSASSA-PSS signed certificate matches rsa_pss_rsae_sha25
     // Explicit signature_algorithms_cert=[rsa_pss_rsae_sha256] accepts the
     // RSASSA-PSS-signed certificate and emits it in the server flight.
     {
-        var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+        var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
         defer server.deinit();
         try setScenarioCredentials(&server, &.{serverRsaPssSignedCertDer()}, signer.signer());
         var sh_out: [256]u8 = undefined;
@@ -5368,7 +5411,7 @@ test "sendServerFlight: RSASSA-PSS signed certificate matches rsa_pss_rsae_sha25
     // Omitted signature_algorithms_cert falls back to signature_algorithms,
     // which includes rsa_pss_rsae_sha256 -> succeeds.
     {
-        var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+        var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
         defer server.deinit();
         try setScenarioCredentials(&server, &.{serverRsaPssSignedCertDer()}, signer.signer());
         var sh_out: [256]u8 = undefined;
@@ -5385,7 +5428,7 @@ test "sendServerFlight: RSASSA-PSS signed certificate matches rsa_pss_rsae_sha25
     // Excluding rsa_pss_rsae_sha256 from signature_algorithms_cert rejects the
     // RSASSA-PSS-signed certificate with NoCommonSignatureScheme.
     {
-        var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+        var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
         defer server.deinit();
         try setScenarioCredentials(&server, &.{serverRsaPssSignedCertDer()}, signer.signer());
         var sh_out: [256]u8 = undefined;
@@ -5415,7 +5458,7 @@ test "client accepts an RSASSA-PSS-signed server certificate by default" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 1_800_000_000,
         .random = .zero,
@@ -5426,7 +5469,7 @@ test "client accepts an RSASSA-PSS-signed server certificate by default" {
     const ch_record = try client.start(&client_out);
     client.completeWrite();
 
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     try setScenarioCredentials(&server, &.{serverRsaPssSignedCertDer()}, signer.signer());
     var server_out: [4096]u8 = undefined;
@@ -5454,7 +5497,7 @@ test "client rejects an excluded RSASSA-PSS-signed server certificate" {
 
     var signer: signature.PrivateKey = try .fromPem(.rsa_pss_rsae_sha256, serverRsaPssKeyPem());
     defer signer.deinit();
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloWithSignatureOffersForTest(
         &ch_buf,
@@ -5467,7 +5510,7 @@ test "client rejects an excluded RSASSA-PSS-signed server certificate" {
     header.write(ch_record[0..frame.header_len]);
     @memcpy(ch_record[frame.header_len..][0..ch.len], ch);
 
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     try setScenarioCredentials(&server, &.{serverRsaPssSignedCertDer()}, signer.signer());
     var server_out: [4096]u8 = undefined;
@@ -5541,7 +5584,7 @@ test "Credentials.init: invalid and unsupported chains fail at construction" {
         Credentials.init(.singleCert(unsupported), signer.signer()),
     );
 
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     try testing.expectError(error.EmptyCertificateChain, setScenarioCandidates(&server, &.{}));
 }
@@ -5560,14 +5603,14 @@ test "Credentials: repeated accepts do not parse certificate DER" {
         signer.signer(),
     );
     const server_config: ServerConfig = .{ .credentials = .{ .single = credentials } };
-    var validation_keypairs: KeyPairs = try .init(.generate());
+    var validation_keypairs: KeyPairs = try .init(try .generate());
     defer validation_keypairs.secureZero();
     try server_config.validate(&validation_keypairs);
     @memset(der_buf[0..source.len], 0);
     try server_config.validate(&validation_keypairs);
 
     for (0..2) |_| {
-        var server: ServerHandshake = .init(server_config, try testConfig(.generate()));
+        var server: ServerHandshake = .init(server_config, try testConfig(try .generate()));
         defer server.deinit();
         var hello_out: [256]u8 = undefined;
         _ = try acceptWithSignatureSchemesForTest(
@@ -5593,7 +5636,7 @@ test "sendServerFlight: approved-only refuses an explicit Ed25519 credential" {
     );
     var server: ServerHandshake = .init(
         .{ .credentials = .{ .single = credentials } },
-        try testConfig(.generate()),
+        try testConfig(try .generate()),
     );
     defer server.deinit();
     var hello_out: [256]u8 = undefined;
@@ -5622,10 +5665,10 @@ fn expectServerNameCredentialForTest(
 ) !void {
     var server: ServerHandshake = .init(
         .{ .credentials = if (imperative == null) configured else .none },
-        try testConfig(.generate()),
+        try testConfig(try .generate()),
     );
     defer server.deinit();
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, server_name, &.{});
     var record: [1024]u8 = undefined;
@@ -5677,7 +5720,7 @@ test "ConfiguredCredentials: SNI selects two credentials and a fallback" {
 test "sendServerFlight: RSA-only offer gets handshake_failure" {
     var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     try setScenarioCredentials(&server, &.{serverEcdsaCertDer()}, signer.signer());
     var sh_out: [256]u8 = undefined;
@@ -5737,7 +5780,7 @@ test "sendServerFlight: RSA-only offer gets handshake_failure" {
 test "sendServerFlight: mixed signature offer selects the credential scheme" {
     var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
     defer signer.deinit();
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try acceptWithSignatureSchemesForTest(
@@ -5772,7 +5815,7 @@ test "sendServerFlight: offered RSA-PSS-SHA512 matches its credential" {
         serverRsaPssKeyPem(),
     );
     defer signer.deinit();
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     var sh_out: [256]u8 = undefined;
     _ = try acceptWithSignatureSchemesForTest(
@@ -5799,8 +5842,8 @@ test "sendServerFlight: offered RSA-PSS-SHA512 matches its credential" {
 }
 
 test "sendServerFlight: client processes CertificateVerify and Finished" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(
         &ch_buf,
@@ -5854,8 +5897,8 @@ test "sendServerFlight: client processes CertificateVerify and Finished" {
 }
 
 test "processClientFinished: verifies Finished and installs app keys" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     var ch_record: [1024]u8 = undefined;
@@ -5896,7 +5939,7 @@ test "processClientFinished: verifies Finished and installs app keys" {
 }
 
 fn advanceToClientFinishedForTest(server: *ServerHandshake) !void {
-    const keypair: x25519.KeyPair = .generate();
+    const keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, keypair.public_key, null, &.{});
     var record: [1024]u8 = undefined;
@@ -5914,7 +5957,7 @@ test "public Finished paths reject trailing and non-Finished handshake messages"
     const entries: []const enum { direct, record } = &.{ .direct, .record };
     for (placements) |placement| {
         for (entries) |entry| {
-            var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+            var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
             defer server.deinit();
             try advanceToClientFinishedForTest(&server);
             var plain: [64]u8 = undefined;
@@ -5977,14 +6020,14 @@ test "public Finished paths reject trailing and non-Finished handshake messages"
 
 // RFC 7301 §3.2 — disjoint ALPN lists require no_application_protocol.
 test "handleRecord: rejects disjoint ALPN offers with the required alert" {
-    const keypair: x25519.KeyPair = .generate();
+    const keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, keypair.public_key, null, &.{"h2"});
     var record: [1024]u8 = undefined;
     const header: frame.Header = .init(.handshake, @intCast(ch.len));
     header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..ch.len], ch);
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     server.core.alpn = &.{"http/1.1"};
     var out: [512]u8 = undefined;
@@ -6006,8 +6049,8 @@ test "handleRecord: rejects disjoint ALPN offers with the required alert" {
 // verify_data MAC. Regression for the NEGATIVE_SPACE gap: bad-ClientFinished
 // negative tests were partial.
 test "processClientFinished: rejects bad verify_data" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     var ch_record: [1024]u8 = undefined;
@@ -6059,8 +6102,8 @@ test "processClientFinished: rejects bad verify_data" {
 // flight-walk rejects any non-Finished handshake type when no client auth is
 // configured.
 test "processClientFinished: rejects EndOfEarlyData when 0-RTT was not accepted" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     var ch_record: [1024]u8 = undefined;
@@ -6092,7 +6135,7 @@ test "processClientFinished: rejects EndOfEarlyData when 0-RTT was not accepted"
 // RFC 8446 §4.1.2 — TLS 1.3 has no renegotiation; a second ClientHello is an
 // unexpected_message after the first ClientHello.
 test "handleRecord: rejects second plaintext ClientHello before Finished" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     var ch_record: [1024]u8 = undefined;
@@ -6100,7 +6143,7 @@ test "handleRecord: rejects second plaintext ClientHello before Finished" {
     header.write(ch_record[0..frame.header_len]);
     @memcpy(ch_record[frame.header_len..][0..ch.len], ch);
 
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
@@ -6156,7 +6199,7 @@ test "handleRecord: rejects protected ClientHello after connected" {
 
 // RFC 8446 §4.6.3 — KeyUpdate is post-handshake only.
 test "handleRecord: rejects client KeyUpdate before Finished" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     var ch_record: [1024]u8 = undefined;
@@ -6164,7 +6207,7 @@ test "handleRecord: rejects client KeyUpdate before Finished" {
     header.write(ch_record[0..frame.header_len]);
     @memcpy(ch_record[frame.header_len..][0..ch.len], ch);
 
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     var sh_out: [2048]u8 = undefined;
     _ = try server.acceptClientHello(ch_record[0 .. frame.header_len + ch.len], &sh_out);
@@ -7481,8 +7524,8 @@ test "application data: server sends and receives" {
 }
 
 fn expectInMemoryAuthenticatedHandshake(suite: CipherSuite) !void {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -7551,8 +7594,8 @@ fn expectInMemoryAuthenticatedHandshake(suite: CipherSuite) !void {
 // responds with KeyUpdate(update_not_requested); both sides ratchet both
 // traffic keys; application data flows under the new keys.
 fn expectInMemoryKeyUpdateRoundTrip(suite: CipherSuite) !void {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -7706,7 +7749,7 @@ test "external PSK handshake needs no server credentials" {
     const psk: [32]u8 = @splat(0x42);
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = null,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -7729,7 +7772,7 @@ test "external PSK handshake needs no server credentials" {
     };
     var server: ServerHandshake = .init(
         .{ .psk_lookup = lookup.pskLookup() },
-        .{ .keypairs = try .init(.generate()), .random = .zero },
+        .{ .keypairs = try .init(try .generate()), .random = .zero },
     );
     defer server.deinit();
     try testing.expect(server.server_credentials == .none);
@@ -7777,7 +7820,7 @@ test "external PSK with a SHA-384 key completes on a SHA-384 server" {
     const psk: [48]u8 = @splat(0x5a);
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -7800,7 +7843,7 @@ test "external PSK with a SHA-384 key completes on a SHA-384 server" {
     };
     var server: ServerHandshake = .init(
         .{ .psk_lookup = lookup.pskLookup() },
-        .{ .keypairs = try .init(.generate()), .random = .zero },
+        .{ .keypairs = try .init(try .generate()), .random = .zero },
     );
     defer server.deinit();
     server.supported_suites = &.{.aes_256_gcm_sha384};
@@ -7845,7 +7888,7 @@ test "external PSK decline falls through to certificates" {
     const psk: [32]u8 = @splat(0x42);
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
         .random = .zero,
@@ -7869,7 +7912,7 @@ test "external PSK decline falls through to certificates" {
     };
     var server: ServerHandshake = .init(
         .{ .psk_lookup = lookup.pskLookup() },
-        .{ .keypairs = try .init(.generate()), .random = .zero },
+        .{ .keypairs = try .init(try .generate()), .random = .zero },
     );
     defer server.deinit();
     var signer: signature.PrivateKey = try .fromP256Scalar(serverEcdsaScalar()[0..32]);
@@ -7902,7 +7945,7 @@ test "external PSK binder tamper aborts with decrypt_error" {
     const psk: [32]u8 = @splat(0x42);
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -7923,7 +7966,7 @@ test "external PSK binder tamper aborts with decrypt_error" {
     };
     var server: ServerHandshake = .init(
         .{ .psk_lookup = lookup.pskLookup() },
-        .{ .keypairs = try .init(.generate()), .random = .zero },
+        .{ .keypairs = try .init(try .generate()), .random = .zero },
     );
     defer server.deinit();
     var server_out: [4096]u8 = undefined;
@@ -7950,7 +7993,7 @@ fn expectExternalPskHrr(case: ExternalHrrBinderCase) !void {
     const psk: [32]u8 = @splat(0x42);
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -7972,7 +8015,7 @@ fn expectExternalPskHrr(case: ExternalHrrBinderCase) !void {
     };
     var server: ServerHandshake = .init(
         .{ .psk_lookup = lookup.pskLookup(), .hybrid_groups = &.{group} },
-        .{ .keypairs = try .init(.generate()), .random = .zero },
+        .{ .keypairs = try .init(try .generate()), .random = .zero },
     );
     defer server.deinit();
     var server_out: [4096]u8 = undefined;
@@ -8039,7 +8082,7 @@ test "selectPsk: verifies the binder for a matching PSK identity" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -8082,7 +8125,7 @@ test "selectPsk: rejects a PSK binder that does not verify" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -8136,7 +8179,7 @@ test "selectPsk: a bad first binder aborts before a later valid identity" {
     var base: [1024]u8 = undefined;
     const base_ch = try encodeClientHelloWithPskForTest(
         &base,
-        x25519.KeyPair.generate().public_key,
+        (try x25519.KeyPair.generate()).public_key,
         null,
         &.{},
         .psk_dhe_ke,
@@ -8189,7 +8232,7 @@ test "selectPsk: oversized binders_len does not overflow" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -8240,7 +8283,7 @@ test "PSK offer without psk_key_exchange_modes aborts" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -8265,7 +8308,7 @@ test "PSK offer without psk_key_exchange_modes aborts" {
     var server: ServerHandshake = .init(
         .{},
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -8285,7 +8328,7 @@ test "PSK offer with only psk_ke disables resumption and ticket issuance" {
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -8334,7 +8377,7 @@ test "PSK offer with only psk_ke disables resumption and ticket issuance" {
             .psk_lookup = .{ .context = &lookup_context, .lookup = Lookup.lookup },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -8373,7 +8416,7 @@ test "client authentication policy declines PSK resumption" {
     const identity = "client-auth-ticket";
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
         .random = .zero,
@@ -8416,7 +8459,7 @@ test "client authentication policy declines PSK resumption" {
             .insecure_no_client_chain_anchor = true,
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
             .leaf_key_storage = &test_server_leaf_key_storage,
             .client_cert_buffer = &client_cert_storage,
@@ -8462,7 +8505,7 @@ fn expectIncompatiblePskNotSelected(
     const identity = [_]u8{ 0x2c, 0x03, 0x5d, 0x82, 0x93, 0x59 };
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -8500,7 +8543,7 @@ fn expectIncompatiblePskNotSelected(
             .psk_lookup = .{ .context = &lookup_context, .lookup = Lookup.lookup },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -8633,7 +8676,7 @@ fn pskClientConfig(
     hybrid_groups: []const NamedGroup,
     path: PskHandshakePath,
 ) !ClientHandshake.Config {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     if (hybrid_group == .secp384r1_mlkem1024) keypairs.useP384(try .generate());
     var config: ClientHandshake.Config = .{
         .keypairs = keypairs,
@@ -8688,7 +8731,7 @@ fn expectInMemoryPskResumption(
         .cipher_suite = cipher_suite,
     };
 
-    var server_keypairs: KeyPairs = try .init(.generate());
+    var server_keypairs: KeyPairs = try .init(try .generate());
     if (hybrid_group == .secp384r1_mlkem1024) server_keypairs.useP384(try .generate());
     var server: ServerHandshake = .init(
         .{
@@ -8814,7 +8857,7 @@ test "PSK fast-path rejects bare Finished when server did NOT select PSK" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -8838,7 +8881,7 @@ test "PSK fast-path rejects bare Finished when server did NOT select PSK" {
     var server: ServerHandshake = .init(
         .{},
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -8883,7 +8926,7 @@ test "in-memory 0-RTT early data uses the resumption limit epoch" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -8930,7 +8973,7 @@ test "in-memory 0-RTT early data uses the resumption limit epoch" {
             .record_size_limit = 512,
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -9031,7 +9074,7 @@ test "0-RTT: accepted early data distinguishes authentication and handshake erro
     for ([_]Fault{ .corrupt_tag, .malformed_handshake }) |fault| {
         var client: ClientHandshake = .init(.{
             .leaf_key_storage = &test_client_leaf_key_storage,
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .host_name = null,
             .now_sec = 0,
             .random = .zero,
@@ -9054,7 +9097,7 @@ test "0-RTT: accepted early data distinguishes authentication and handshake erro
                 .psk_lookup = .{ .context = &context, .lookup = Lookup.lookup },
             },
             .{
-                .keypairs = try .init(.generate()),
+                .keypairs = try .init(try .generate()),
                 .random = .zero,
             },
         );
@@ -9118,7 +9161,7 @@ test "0-RTT: server rejects early data exceeding max_early_data_size" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -9156,7 +9199,7 @@ test "0-RTT: server rejects early data exceeding max_early_data_size" {
             .psk_lookup = .{ .context = &lookup_ctx, .lookup = Lookup.l },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -9182,7 +9225,7 @@ test "0-RTT: server rejects early data exceeding max_early_data_size" {
 // bytes beyond the remaining budget.
 test "0-RTT: max u32 early-data limit rejects bytes beyond remaining budget" {
     var server: ServerHandshake = .init(.{}, .{
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .random = .zero,
     });
     defer server.deinit();
@@ -9229,7 +9272,7 @@ test "0-RTT: no PSK selected means early data is skipped and 1-RTT completes" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -9260,7 +9303,7 @@ test "0-RTT: no PSK selected means early data is skipped and 1-RTT completes" {
             .psk_lookup = .{ .context = &no_match, .lookup = NoMatch.l },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -9345,7 +9388,7 @@ test "0-RTT: failed ClientHello after PSK selection resets negotiation state" {
 
     var client1: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -9394,7 +9437,7 @@ test "0-RTT: failed ClientHello after PSK selection resets negotiation state" {
             .psk_lookup = .{ .context = &lookup_ctx, .lookup = Lookup.l },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -9416,7 +9459,7 @@ test "0-RTT: failed ClientHello after PSK selection resets negotiation state" {
     // contents: the ServerHello carries no pre_shared_key extension.
     var client2: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -9462,7 +9505,7 @@ test "0-RTT: ticket suite mismatch declines early data" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -9512,7 +9555,7 @@ test "0-RTT: ticket suite mismatch declines early data" {
             .supported_suites = &.{.aes_128_gcm_sha256},
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -9548,7 +9591,7 @@ test "0-RTT: ticket ALPN mismatch declines early data" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -9591,7 +9634,7 @@ test "0-RTT: ticket ALPN mismatch declines early data" {
             .alpn_protocols = &.{"proto-b"},
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -9625,7 +9668,7 @@ test "0-RTT: matching suite, ALPN, and first identity accept early data" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -9668,7 +9711,7 @@ test "0-RTT: matching suite, ALPN, and first identity accept early data" {
             .alpn_protocols = &.{"proto-a"},
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -9772,7 +9815,7 @@ test "0-RTT: selected identity index above zero declines early data" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -9825,7 +9868,7 @@ test "0-RTT: selected identity index above zero declines early data" {
             .psk_lookup = .{ .context = &lookup_ctx, .lookup = Lookup.l },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -9865,7 +9908,7 @@ test "0-RTT: declined early records in flight are skipped and 1-RTT completes" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -9914,7 +9957,7 @@ test "0-RTT: declined early records in flight are skipped and 1-RTT completes" {
             .psk_lookup = .{ .context = &lookup_ctx, .lookup = Lookup.l },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -10001,7 +10044,7 @@ test "0-RTT: required client auth declines PSK, skips early data, completes 1-RT
     const identity = "client-auth-ticket";
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
         .random = .zero,
@@ -10050,7 +10093,7 @@ test "0-RTT: required client auth declines PSK, skips early data, completes 1-RT
             .insecure_no_client_chain_anchor = true,
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
             .leaf_key_storage = &test_server_leaf_key_storage,
             .client_cert_buffer = &client_cert_storage,
@@ -10117,7 +10160,7 @@ test "0-RTT: decline skip budget exhaustion aborts the handshake" {
     const identity = "budget-ticket";
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -10152,7 +10195,7 @@ test "0-RTT: decline skip budget exhaustion aborts the handshake" {
             .early_data_skip_limit = skip_limit,
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -10190,7 +10233,7 @@ test "0-RTT: corrupted record after the skip window aborts" {
     const identity = "skip-window-ticket";
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -10217,7 +10260,7 @@ test "0-RTT: corrupted record after the skip window aborts" {
     var server: ServerHandshake = .init(
         .{},
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -10298,7 +10341,7 @@ test "0-RTT: HRR decline skips in-flight early data and the retry handshake comp
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -10343,7 +10386,7 @@ test "0-RTT: HRR decline skips in-flight early data and the retry handshake comp
             .hybrid_groups = hybrid_groups,
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -10448,7 +10491,7 @@ test "0-RTT: acceptable offer forcing HRR skips in-flight early data" {
     const identity = "accepted-hrr-ticket";
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -10473,7 +10516,7 @@ test "0-RTT: acceptable offer forcing HRR skips in-flight early data" {
     var server: ServerHandshake = .init(.{
         .psk_lookup = .{ .context = &lookup, .lookup = AcceptedHrrLookup.get },
         .hybrid_groups = &groups,
-    }, .{ .keypairs = try .init(.generate()), .random = .zero });
+    }, .{ .keypairs = try .init(try .generate()), .random = .zero });
     defer server.deinit();
     var server_out: [4096]u8 = undefined;
     _ = try server.acceptClientHello(ch_record, &server_out);
@@ -10498,7 +10541,7 @@ test "0-RTT: default decline-skip budget covers a full max-size early record" {
     const identity = "max-size-ticket";
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -10531,7 +10574,7 @@ test "0-RTT: default decline-skip budget covers a full max-size early record" {
     var server: ServerHandshake = .init(
         .{},
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -10631,7 +10674,7 @@ test "0-RTT: HRR decline skip budget exhaustion aborts the handshake" {
     var group_storage = [1]NamedGroup{group};
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -10648,7 +10691,7 @@ test "0-RTT: HRR decline skip budget exhaustion aborts the handshake" {
             .early_data_skip_limit = skip_limit,
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -10702,7 +10745,7 @@ test "0-RTT: HRR decline skip rejects malformed application_data records" {
     var group_storage = [1]NamedGroup{group};
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -10715,7 +10758,7 @@ test "0-RTT: HRR decline skip rejects malformed application_data records" {
             .hybrid_groups = &group_storage,
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -10782,7 +10825,7 @@ test "0-RTT: HRR skip window closes at ClientHello2" {
     var group_storage = [1]NamedGroup{group};
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -10795,7 +10838,7 @@ test "0-RTT: HRR skip window closes at ClientHello2" {
             .hybrid_groups = &group_storage,
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -10870,7 +10913,7 @@ test "0-RTT: server declines, client sends no EndOfEarlyData" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -10911,7 +10954,7 @@ test "0-RTT: server declines, client sends no EndOfEarlyData" {
             .psk_lookup = .{ .context = &lookup_ctx, .lookup = Lookup.l },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -10980,7 +11023,7 @@ test "0-RTT: client rejects server-sent EndOfEarlyData" {
     // Set up a client in wait_ee state via processFlight.
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -11015,7 +11058,7 @@ test "0-RTT: processClientFinished rejects Finished before EndOfEarlyData" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -11053,7 +11096,7 @@ test "0-RTT: processClientFinished rejects Finished before EndOfEarlyData" {
             .psk_lookup = .{ .context = &lookup_ctx, .lookup = Lookup.l },
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
         },
     );
@@ -11104,7 +11147,7 @@ test "preferredHybridShare follows server preference" {
     };
     var server: ServerHandshake = .init(
         .{ .hybrid_groups = &preference },
-        try testConfig(.generate()),
+        try testConfig(try .generate()),
     );
     defer server.deinit();
 
@@ -11191,7 +11234,7 @@ fn expectHrrKemHandshake(first_flight: HrrFirstFlight, short_retry: bool) !void 
         .hybrid => .mlkem768,
         .standalone => firstFlightGroupForTest(),
     };
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -11241,7 +11284,7 @@ fn expectHrrKemHandshake(first_flight: HrrFirstFlight, short_retry: bool) !void 
     };
     var server: ServerHandshake = .init(
         .{ .kem_groups = server_kem_groups },
-        try testConfig(.generate()),
+        try testConfig(try .generate()),
     );
     defer server.deinit();
     var server_out: [4096]u8 = undefined;
@@ -11342,7 +11385,7 @@ test "default policies negotiate X25519MLKEM768 end to end" {
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -11353,7 +11396,7 @@ test "default policies negotiate X25519MLKEM768 end to end" {
     const ch_record = try client.start(&client_out);
     client.completeWrite();
 
-    var server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer server.deinit();
     var server_out: [4096]u8 = undefined;
     const sh_record = try server.acceptClientHello(ch_record, &server_out);
@@ -11376,7 +11419,7 @@ test "default policies negotiate X25519MLKEM768 end to end" {
 test "client reports a classical group when the server declines the hybrid" {
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -11390,7 +11433,7 @@ test "client reports a classical group when the server declines the hybrid" {
 
     var server: ServerHandshake = .init(
         .{ .hybrid_groups = &.{} },
-        try testConfig(.generate()),
+        try testConfig(try .generate()),
     );
     defer server.deinit();
     var server_out: [4096]u8 = undefined;
@@ -11412,7 +11455,7 @@ test "client strict hybrid policy rejects a classical ServerHello" {
         return error.SkipZigTest;
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -11430,7 +11473,7 @@ test "client strict hybrid policy rejects a classical ServerHello" {
 
     var server: ServerHandshake = .init(
         .{ .hybrid_groups = &.{} },
-        try testConfig(.generate()),
+        try testConfig(try .generate()),
     );
     defer server.deinit();
     var server_out: [4096]u8 = undefined;
@@ -11451,7 +11494,7 @@ test "client strict hybrid policy rejects a classical ServerHello" {
 test "in-memory classical handshake on deferred keypairs reaches app data" {
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -11496,7 +11539,7 @@ test "in-memory classical handshake on deferred keypairs reaches app data" {
 // draft-ietf-tls-mlkem §4.1 — server standalone KEM policy accepts only
 // unique, supported standalone codepoints and can be the sole group family.
 test "ServerConfig.validate checks standalone KEM groups" {
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var config: ServerConfig = .{ .kem_groups = &.{.x25519_mlkem768} };
     try testing.expectError(error.InvalidKemPolicy, config.validate(&keypairs));
@@ -11524,7 +11567,7 @@ fn expectStandaloneKemHandshake(group: NamedGroup) !void {
     const enabled_groups = [_]NamedGroup{group};
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -11546,7 +11589,7 @@ fn expectStandaloneKemHandshake(group: NamedGroup) !void {
 
     var server: ServerHandshake = .init(
         .{ .kem_groups = &enabled_groups },
-        try testConfig(.generate()),
+        try testConfig(try .generate()),
     );
     defer server.deinit();
     var server_out: [4096]u8 = undefined;
@@ -11585,7 +11628,7 @@ test "standalone ML-KEM-1024 negotiates through HRR" {
     const classical_share = [_]NamedGroup{.secp256r1};
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -11607,7 +11650,7 @@ test "standalone ML-KEM-1024 negotiates through HRR" {
         .kem_groups = &enabled_groups,
         .hybrid_groups = &.{},
         .classical_groups = &classical_share,
-    }, try testConfig(.generate()));
+    }, try testConfig(try .generate()));
     defer server.deinit();
     var server_out: [4096]u8 = undefined;
     const hrr_record = try server.acceptClientHello(ch1_record, &server_out);
@@ -11642,7 +11685,7 @@ test "standalone ML-KEM-1024 negotiates through HRR" {
 test "empty standalone KEM policy preserves the shipped default" {
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -11654,7 +11697,7 @@ test "empty standalone KEM policy preserves the shipped default" {
     client.completeWrite();
     var server: ServerHandshake = .init(
         .{ .kem_groups = &.{} },
-        try testConfig(.generate()),
+        try testConfig(try .generate()),
     );
     defer server.deinit();
     var server_out: [4096]u8 = undefined;
@@ -11681,7 +11724,7 @@ test "in-memory RFC 10024 hybrid group matrix reaches app data" {
         tested = true;
 
         const enabled_groups = [_]NamedGroup{group};
-        var client_keys: KeyPairs = try .init(.generate());
+        var client_keys: KeyPairs = try .init(try .generate());
         if (group == .secp384r1_mlkem1024) client_keys.useP384(try .generate());
         var client: ClientHandshake = .init(.{
             .leaf_key_storage = &test_client_leaf_key_storage,
@@ -11737,7 +11780,7 @@ fn negotiatePqGroup(group: NamedGroup) !void {
     errdefer print("advertised PQ group failed to negotiate: {s}\n", .{@tagName(group)});
     const enabled_groups = [_]NamedGroup{group};
     const is_hybrid = group.hybridSpec() != null;
-    var client_keys: KeyPairs = try .init(.generate());
+    var client_keys: KeyPairs = try .init(try .generate());
     defer client_keys.secureZero();
     if (capabilities.requiresP384(&enabled_groups)) client_keys.useP384(try .generate());
     var client: ClientHandshake = .init(.{
@@ -11805,7 +11848,7 @@ test "RFC 10024 hybrid group matrix negotiates through HRR" {
         tested = true;
 
         const enabled_groups = [_]NamedGroup{group};
-        var client_keys: KeyPairs = try .init(.generate());
+        var client_keys: KeyPairs = try .init(try .generate());
         if (group == .secp384r1_mlkem1024) client_keys.useP384(try .generate());
         var client: ClientHandshake = .init(.{
             .leaf_key_storage = &test_client_leaf_key_storage,
@@ -11890,7 +11933,7 @@ test "hybrid share follows server policy" {
         return error.SkipZigTest;
 
     var client_keys: KeyPairs = .initWithP256(
-        .generate(),
+        try .generate(),
         try .generateDeterministic(.init(test_p256_seed_a)),
     );
     defer client_keys.secureZero();
@@ -11918,7 +11961,7 @@ test "hybrid share follows server policy" {
     ch_header.write(ch_record[0..frame.header_len]);
     @memcpy(ch_record[frame.header_len..][0..ch.len], ch);
 
-    var default_server: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var default_server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer default_server.deinit();
     var server_out: [4096]u8 = undefined;
     _ = try default_server.acceptClientHello(
@@ -11929,7 +11972,7 @@ test "hybrid share follows server policy" {
 
     var classical: ServerHandshake = .init(
         .{ .hybrid_groups = &.{} },
-        try testConfig(.generate()),
+        try testConfig(try .generate()),
     );
     defer classical.deinit();
     _ = try classical.acceptClientHello(
@@ -11946,7 +11989,7 @@ test "hybrid share follows server policy" {
 // working application-data round trip. Exercises both state machines and the
 // §4.4.1 transcript collapse end-to-end.
 test "in-memory HRR round trip reaches app data" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
 
     var client_keypairs: KeyPairs = try .init(client_keypair);
     client_keypairs.p256 = try .generateDeterministic(.init(@splat(0x53)));
@@ -12077,7 +12120,7 @@ test "in-memory HRR round trip reaches app data" {
 }
 
 test "acceptClientHello: server suite preference" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     var record: [1024]u8 = undefined;
@@ -12085,7 +12128,7 @@ test "acceptClientHello: server suite preference" {
     header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..ch.len], ch);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     const suites = [_]CipherSuite{.aes_256_gcm_sha384};
     hs.supported_suites = &suites;
@@ -12099,7 +12142,7 @@ test "acceptClientHello: server suite preference" {
 // RFC 6066 §3 — server_name extension: server must be able to read the
 // requested hostname to select the appropriate certificate.
 test "acceptClientHello: exposes SNI via clientServerName" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(
         &ch_buf,
@@ -12112,7 +12155,7 @@ test "acceptClientHello: exposes SNI via clientServerName" {
     header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..ch.len], ch);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [2048]u8 = undefined;
     _ = try hs.acceptClientHello(record[0 .. frame.header_len + ch.len], &out);
@@ -12121,7 +12164,7 @@ test "acceptClientHello: exposes SNI via clientServerName" {
 
 // RFC 6066 §3 — SNI is optional; no server_name extension means null.
 test "acceptClientHello: clientServerName is null when SNI absent" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     var record: [1024]u8 = undefined;
@@ -12129,7 +12172,7 @@ test "acceptClientHello: clientServerName is null when SNI absent" {
     header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..ch.len], ch);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [2048]u8 = undefined;
     _ = try hs.acceptClientHello(record[0 .. frame.header_len + ch.len], &out);
@@ -12137,7 +12180,7 @@ test "acceptClientHello: clientServerName is null when SNI absent" {
 }
 
 test "acceptClientHello: rejects unsupported suite" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     patchClientHelloCipherSuites(ch, null);
@@ -12145,7 +12188,7 @@ test "acceptClientHello: rejects unsupported suite" {
     const header: frame.Header = .init(.handshake, @intCast(ch.len));
     header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..ch.len], ch);
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [2048]u8 = undefined;
     try testing.expectError(
@@ -12157,7 +12200,7 @@ test "acceptClientHello: rejects unsupported suite" {
 // RFC 8446 §4.1.2, §9.3 — servers ignore unknown cipher-suite code points and
 // negotiate a recognized alternative from the same ClientHello vector.
 test "acceptClientHello: ignores unknown cipher suites in mixed list" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     // Unknown code points surround one recognized alternative.
@@ -12168,7 +12211,7 @@ test "acceptClientHello: ignores unknown cipher suites in mixed list" {
     header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..ch.len], ch);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [2048]u8 = undefined;
     const sh_record = try hs.acceptClientHello(record[0 .. frame.header_len + ch.len], &out);
@@ -12180,7 +12223,7 @@ test "acceptClientHello: ignores unknown cipher suites in mixed list" {
 // RFC 8446 §2 — the server must not emit an ephemeral share for a group not
 // offered by the client.
 test "acceptClientHello: rejects ClientHello with no shared group" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     const first_group = @backingInt(firstFlightGroupForTest());
@@ -12196,7 +12239,7 @@ test "acceptClientHello: rejects ClientHello with no shared group" {
     header.write(record[0..frame.header_len]);
     @memcpy(record[frame.header_len..][0..ch.len], ch);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [2048]u8 = undefined;
     try testing.expectError(
@@ -12208,7 +12251,7 @@ test "acceptClientHello: rejects ClientHello with no shared group" {
 // RFC 8446 §5.1 — server reassembles a ClientHello whose handshake body is
 // split across two TLS records and responds with a ServerHello.
 test "handleRecord: reassembles ClientHello split across records" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch_msg = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
 
@@ -12220,7 +12263,7 @@ test "handleRecord: reassembles ClientHello split across records" {
     hdr1.write(rec1[0..frame.header_len]);
     @memcpy(rec1[frame.header_len..][0..split_at], ch_msg[0..split_at]);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var reassembly: [1024]u8 = undefined;
     hs.bindStorage(.{ .reassembly = &reassembly });
@@ -12244,7 +12287,7 @@ test "handleRecord: reassembles ClientHello split across records" {
 // RFC 8446 §5.1 — server reassembles a ClientHello whose 4-byte handshake
 // header is in one record and the entire body is in a second record.
 test "handleRecord: reassembles ClientHello with header and body in separate records" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch_msg = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
 
@@ -12256,7 +12299,7 @@ test "handleRecord: reassembles ClientHello with header and body in separate rec
     hdr1.write(rec1[0..frame.header_len]);
     @memcpy(rec1[frame.header_len..][0..split_at], ch_msg[0..split_at]);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var reassembly: [1024]u8 = undefined;
     hs.bindStorage(.{ .reassembly = &reassembly });
@@ -12278,7 +12321,7 @@ test "handleRecord: reassembles ClientHello with header and body in separate rec
 // RFC 8446 §5.1 — a ChangeCipherSpec record arriving while a ClientHello
 // fragment is pending is illegal (short of any valid CCS compatibility window).
 test "handleRecord: rejects CCS while ClientHello fragment pending" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch_msg = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     const split_at = handshake_header_len + (ch_msg.len - handshake_header_len) / 2;
@@ -12288,7 +12331,7 @@ test "handleRecord: rejects CCS while ClientHello fragment pending" {
     hdr1.write(rec1[0..frame.header_len]);
     @memcpy(rec1[frame.header_len..][0..split_at], ch_msg[0..split_at]);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var reassembly: [1024]u8 = undefined;
     hs.bindStorage(.{ .reassembly = &reassembly });
@@ -12304,7 +12347,7 @@ test "handleRecord: rejects CCS while ClientHello fragment pending" {
 // RFC 8446 §5.1 — an alert record while a ClientHello fragment is pending
 // terminates the connection; the partial ClientHello is discarded.
 test "handleRecord: processes alert while ClientHello fragment pending" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch_msg = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     const split_at = handshake_header_len + (ch_msg.len - handshake_header_len) / 2;
@@ -12314,7 +12357,7 @@ test "handleRecord: processes alert while ClientHello fragment pending" {
     hdr1.write(rec1[0..frame.header_len]);
     @memcpy(rec1[frame.header_len..][0..split_at], ch_msg[0..split_at]);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var reassembly: [1024]u8 = undefined;
     hs.bindStorage(.{ .reassembly = &reassembly });
@@ -12335,7 +12378,7 @@ test "handleRecord: processes alert while ClientHello fragment pending" {
 // RFC 8446 §6 — a plaintext fatal alert before the ClientHello aborts and
 // records the peer's exact level/description; reinitialization starts null (#85).
 test "handleRecord: plaintext fatal alert in wait_ch records detail" {
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [64]u8 = undefined;
     try testing.expect(hs.lastPeerAlert() == null);
@@ -12349,14 +12392,14 @@ test "handleRecord: plaintext fatal alert in wait_ch records detail" {
 
     // Deinit + reinitialization of the same engine starts null (#85).
     hs.deinit();
-    hs = .init(.{}, try testConfig(.generate()));
+    hs = .init(.{}, try testConfig(try .generate()));
     try testing.expect(hs.lastPeerAlert() == null);
 }
 
 // RFC 8446 §6 — AlertLevel and AlertDescription are non-exhaustive; unknown
 // codes are legal on the wire and must be preserved verbatim for diagnostics.
 test "handleRecord: unknown alert codes are preserved" {
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [64]u8 = undefined;
 
@@ -12371,7 +12414,7 @@ test "handleRecord: unknown alert codes are preserved" {
 // RFC 8446 §6 — a later non-close_notify alert replaces an earlier one;
 // close_notify (§6.1) and malformed records leave the stored detail unchanged.
 test "handleRecord: lastPeerAlert replaced by later alert, preserved by close/malformed" {
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [64]u8 = undefined;
 
@@ -12398,7 +12441,7 @@ test "handleRecord: lastPeerAlert replaced by later alert, preserved by close/ma
 // RFC 8446 §5.1 — a fragmented ClientHello without a caller-provided
 // reassembly buffer is rejected with IncompleteRecord (maps to decode_error).
 test "handleRecord: rejects fragmented ClientHello without reassembly buffer" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch_msg = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
 
@@ -12411,7 +12454,7 @@ test "handleRecord: rejects fragmented ClientHello without reassembly buffer" {
     hdr1.write(rec1[0..frame.header_len]);
     @memcpy(rec1[frame.header_len..][0..split_at], ch_msg[0..split_at]);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [256]u8 = undefined;
     // No useHandshakeBuffer call — fragmentation must be rejected.
@@ -12425,8 +12468,8 @@ test "handleRecord: rejects fragmented ClientHello without reassembly buffer" {
 // reassembly state and zeroes the buffered bytes so the caller can retry with
 // a fresh ClientHello.
 test "handleRecord: state reset after invalid fragmented ClientHello" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch_msg = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
 
@@ -12477,8 +12520,8 @@ test "handleRecord: state reset after invalid fragmented ClientHello" {
 // RFC 8446 §5.1 — extra handshake bytes after the completed fragmented
 // ClientHello are not part of the ClientHello and must not be silently dropped.
 test "handleRecord: rejects trailing bytes after fragmented ClientHello" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch_msg = try encodeClientHelloForTest(&ch_buf, client_keypair.public_key, null, &.{});
     const split_at = handshake_header_len + (ch_msg.len - handshake_header_len) / 2;
@@ -12518,8 +12561,8 @@ test "handleRecord: rejects trailing bytes after fragmented ClientHello" {
 // RFC 8446 §5.1 — after HelloRetryRequest, a ClientHello2 split across
 // multiple records is reassembled and processed.
 test "handleRecord: reassembles ClientHello2 split across records after HRR" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     // CH1 with a non-X25519 key share triggers HRR.
     var ch1_buf: [512]u8 = undefined;
@@ -12686,7 +12729,7 @@ fn expectFragmentedClientAuthFlight(scenario: FragmentedClientAuthFlight) !void 
     defer client_signer.deinit();
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
         .random = .zero,
@@ -12706,7 +12749,7 @@ fn expectFragmentedClientAuthFlight(scenario: FragmentedClientAuthFlight) !void 
             .insecure_no_client_chain_anchor = true,
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
             .leaf_key_storage = &test_server_leaf_key_storage,
             .reassembly = &reassembly,
@@ -12787,7 +12830,7 @@ test "handleRecord: unfragmented mTLS client flight needs no reassembly" {
     defer client_signer.deinit();
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
         .random = .zero,
@@ -12806,7 +12849,7 @@ test "handleRecord: unfragmented mTLS client flight needs no reassembly" {
             .insecure_no_client_chain_anchor = true,
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
             .leaf_key_storage = &test_server_leaf_key_storage,
             .client_cert_buffer = &client_cert_storage,
@@ -12849,7 +12892,7 @@ test "handleRecord: fragmented mTLS client flight without reassembly is rejected
     defer client_signer.deinit();
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
         .random = .zero,
@@ -12868,7 +12911,7 @@ test "handleRecord: fragmented mTLS client flight without reassembly is rejected
             .insecure_no_client_chain_anchor = true,
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
             .leaf_key_storage = &test_server_leaf_key_storage,
             .client_cert_buffer = &client_cert_storage,
@@ -13110,7 +13153,7 @@ test "handleRecord: rejects zero-length encrypted handshake while waiting for Fi
 // bytes until enough have arrived to validate the handshake type and compute
 // the expected total message length.
 test "handleRecord: reassembles ClientHello when handshake header is split after 1 byte" {
-    const client_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
     var ch_buf: [512]u8 = undefined;
     const ch_msg = try encodeClientHelloForTest(
         &ch_buf,
@@ -13119,7 +13162,7 @@ test "handleRecord: reassembles ClientHello when handshake header is split after
         &.{"h2"},
     );
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var reassembly: [1024]u8 = undefined;
     hs.bindStorage(.{ .reassembly = &reassembly });
@@ -13443,7 +13486,7 @@ test "handleRecord: zero-length handshake during KeyUpdate reassembly is rejecte
 // Regression for the #72 narrow-arithmetic class (audit S6, site 1):
 // line ~1467 evaluated `handshake_header_len + body_len` in u24.
 test "handleRecord: ClientHello body_len 0xFFFFFF rejected without overflow (fast path)" {
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var out: [64]u8 = undefined;
     // 16 03 03 00 04 = handshake record, 4-byte body.
@@ -13460,7 +13503,7 @@ test "handleRecord: ClientHello body_len 0xFFFFFF rejected without overflow (fas
 // Regression for the #72 narrow-arithmetic class (audit S6, site 2):
 // line ~1423 evaluated `handshake_header_len + body_len_assembled` in u24.
 test "handleRecord: split-header reassembly body_len 0xFFFFFF rejected without overflow" {
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     defer hs.deinit();
     var reassembly: [1024]u8 = undefined;
     hs.bindStorage(.{ .reassembly = &reassembly });
@@ -13483,7 +13526,7 @@ test "handleRecord: split-header reassembly body_len 0xFFFFFF rejected without o
 test "deinit leaves caller-owned buffers to the caller" {
     var reassembly: [ch_reassembly_buffer_size]u8 = @splat(0xc7);
 
-    var hs: ServerHandshake = .init(.{}, try testConfig(.generate()));
+    var hs: ServerHandshake = .init(.{}, try testConfig(try .generate()));
     hs.bindStorage(.{ .reassembly = &reassembly });
     hs.deinit();
 
@@ -13496,7 +13539,7 @@ test "deinit leaves the server's leaf key storage to the caller" {
     var storage: [ServerHandshake.leaf_key_storage_len]u8 = @splat(0xa5);
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
         .random = .zero,
@@ -13513,7 +13556,7 @@ test "deinit leaves the server's leaf key storage to the caller" {
             .insecure_no_client_chain_anchor = true,
         },
         .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .zero,
             .leaf_key_storage = &storage,
         },
@@ -13564,7 +13607,7 @@ test "acceptClientHello: single PSK lookup and extractEstablished wipes handshak
 
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = "ztls.server.test",
         .now_sec = 0,
         .random = .zero,
@@ -13597,7 +13640,7 @@ test "acceptClientHello: single PSK lookup and extractEstablished wipes handshak
     var counter: CounterLookup = .{};
     var server: ServerHandshake = .init(
         .{ .psk_lookup = .{ .context = &counter, .lookup = CounterLookup.get } },
-        .{ .keypairs = try .init(.generate()), .random = .zero },
+        .{ .keypairs = try .init(try .generate()), .random = .zero },
     );
     defer server.deinit();
 
@@ -13648,7 +13691,7 @@ test "external PSK: both roles report isResumed() == false" {
     const psk: [32]u8 = @splat(0x73);
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -13669,7 +13712,7 @@ test "external PSK: both roles report isResumed() == false" {
     };
     var server: ServerHandshake = .init(
         .{ .psk_lookup = lookup.pskLookup() },
-        .{ .keypairs = try .init(.generate()), .random = .zero },
+        .{ .keypairs = try .init(try .generate()), .random = .zero },
     );
     defer server.deinit();
 
@@ -13701,7 +13744,7 @@ test "native: standalone ML-KEM seed is wiped when ServerHello commits" {
         !capabilities.supportsKemGroup(.server, .mlkem768)) return error.SkipZigTest;
 
     const enabled = [_]NamedGroup{.mlkem768};
-    var keypairs: KeyPairs = try .init(.generate());
+    var keypairs: KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var client: ClientHandshake = .init(.{
         .leaf_key_storage = &test_client_leaf_key_storage,
@@ -13724,7 +13767,7 @@ test "native: standalone ML-KEM seed is wiped when ServerHello commits" {
 
     var server: ServerHandshake = .init(
         .{ .kem_groups = &enabled },
-        try testConfig(.generate()),
+        try testConfig(try .generate()),
     );
     defer server.deinit();
     var server_out: [4096]u8 = undefined;
@@ -13740,8 +13783,8 @@ test "native: standalone ML-KEM seed is wiped when ServerHello commits" {
 // (Certificate + CertificateVerify + Finished) must be split across records
 // instead of failing with PlaintextTooLarge, and the server reassembles it.
 test "record_size_limit: fragmented client second flight completes with client auth" {
-    const client_keypair: x25519.KeyPair = .generate();
-    const server_keypair: x25519.KeyPair = .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
 
     var client_reassembly: [ClientHandshake.recommended_handshake_storage]u8 = undefined;
     var client: ClientHandshake = .init(.{

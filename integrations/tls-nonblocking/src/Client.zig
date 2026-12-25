@@ -224,6 +224,16 @@ fn hasPendingKeyUpdateResponse(self: *const Client) bool {
     return self.session.hasPendingKeyUpdateResponse();
 }
 
+/// RFC 8446 §5.5 — true when the TX key is one record away from its AEAD
+/// usage limit, so a KeyUpdate(update_not_requested) precedes the next
+/// application-data record.
+fn engineKeyUpdateDue(self: *const Client) bool {
+    if (self.scratch) |scratch| {
+        return scratch.hs.isConnected() and scratch.hs.txKeyUpdateDue();
+    }
+    return self.session.txKeyUpdateDue();
+}
+
 fn engineHandleRecord(
     self: *Client,
     record: []u8,
@@ -370,7 +380,7 @@ pub fn next(self: *Client) Error!Event {
         return .handshake_complete;
     }
     if (self.state == .connected and !self.flags.contains(.tx_closed) and
-        self.hasPendingKeyUpdateResponse())
+        (self.hasPendingKeyUpdateResponse() or self.engineKeyUpdateDue()))
     {
         self.pending_send = self.engineSendKeyUpdate(self.out, .update_not_requested) catch |err|
             return self.fail(err);
@@ -395,9 +405,17 @@ pub fn next(self: *Client) Error!Event {
 }
 
 /// Encrypt one fragment, up to max_plaintext_len. Returns the accepted byte count.
+/// When TX is at the AEAD usage-limit threshold, queues
+/// KeyUpdate(update_not_requested) and returns `error.WouldBlock` without
+/// accepting plaintext; drain sendBuffer() and retry (RFC 8446 §5.5).
 pub fn write(self: *Client, plaintext: []const u8) Error!usize {
     try self.checkWrite();
     if (plaintext.len == 0) return 0;
+    if (self.engineKeyUpdateDue()) {
+        self.pending_send = self.engineSendKeyUpdate(self.out, .update_not_requested) catch |err|
+            return self.fail(err);
+        return error.WouldBlock;
+    }
     const n = @min(plaintext.len, frame.max_plaintext_len);
     self.pending_send = self.engineSendApplicationData(plaintext[0..n], self.out) catch |err|
         return self.fail(err);
@@ -507,17 +525,18 @@ fn flushKeyLog(self: *Client) void {
     const cr = &scratch.client_random;
 
     const Label = tls.traffic_secrets.KeyLogLabel;
-    const entries = .{
-        .{ 0, Label.client_early_traffic_secret, secrets.client_early },
-        .{ 1, Label.client_handshake_traffic_secret, secrets.client_handshake },
-        .{ 2, Label.server_handshake_traffic_secret, secrets.server_handshake },
-        .{ 3, Label.client_traffic_secret_0, secrets.client_application },
-        .{ 4, Label.server_traffic_secret_0, secrets.server_application },
+    var entries = .{
+        .{ 0, Label.client_early_traffic_secret, &secrets.client_early },
+        .{ 1, Label.client_handshake_traffic_secret, &secrets.client_handshake },
+        .{ 2, Label.server_handshake_traffic_secret, &secrets.server_handshake },
+        .{ 3, Label.client_traffic_secret_0, &secrets.client_application },
+        .{ 4, Label.server_traffic_secret_0, &secrets.server_application },
     };
-    inline for (entries) |entry| {
+    defer std.crypto.secureZero(u8, std.mem.asBytes(&entries));
+    inline for (&entries) |*entry| {
         const bit: u8 = @as(u8, 1) << entry[0];
         if ((scratch.keylog_emitted & bit) == 0) {
-            if (entry[2]) |secret| {
+            if (entry[2].*) |*secret| {
                 cb.logLine(entry[1], cr, secret.bytes());
                 scratch.keylog_emitted |= bit;
             }
@@ -532,6 +551,17 @@ fn application(self: *Client, bytes: []const u8) Event {
 }
 
 fn fail(self: *Client, err: Error) Error {
+    // The HandshakeScratch contract says retained traffic secrets are wiped on
+    // failure. Flush what was derived first (so the key log still describes
+    // the failed handshake), then wipe the retained copies.
+    if (self.scratch) |scratch| {
+        if (scratch.key_log != null) {
+            self.flushKeyLog();
+            scratch.traffic_secrets.secureZero();
+            scratch.key_log = null;
+            scratch.keylog_emitted = 0;
+        }
+    }
     self.failure = err;
     self.state = .failed;
     if (err == error.PeerAlert) {

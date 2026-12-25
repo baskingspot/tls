@@ -53,7 +53,7 @@ const Pair = struct {
             .supported_suites = supported_suites,
             .alpn_protocols = &.{"h2"},
         }, .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .init(@splat(0x72)),
         });
     }
@@ -69,7 +69,7 @@ const Pair = struct {
             .alpn_protocols = &.{"h2"},
             .record_size_limit = limit,
         }, .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .init(@splat(0x72)),
         });
     }
@@ -96,7 +96,7 @@ const Pair = struct {
 
     fn initClientWithAlpn(self: *Pair, alpn: []const []const u8) !void {
         self.client = .init(.{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .host_name = "ztls.server.test",
             .now_sec = 1_790_000_000,
             .random = .init(@splat(0x31)),
@@ -111,7 +111,7 @@ const Pair = struct {
 
     fn initClientWithRecordLimit(self: *Pair, limit: u16) !void {
         self.client = .init(.{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .host_name = "ztls.server.test",
             .now_sec = 1_790_000_000,
             .random = .init(@splat(0x31)),
@@ -198,7 +198,7 @@ const Pair = struct {
             .supported_suites = &.{.aes_128_gcm_sha256},
             .alpn_protocols = &.{"h2"},
         }, .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .init(@splat(0x72)),
         }, .{ .record = self.record[0..8192], .out = out }, pool);
     }
@@ -394,7 +394,7 @@ test "fixed slots: concurrent handshakes use independent scratches" {
     } };
     var slow: Pair = undefined;
     try slow.initWithOptions(&options, .{
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .random = .init(@splat(0x72)),
     });
     defer slow.deinit();
@@ -405,7 +405,7 @@ test "fixed slots: concurrent handshakes use independent scratches" {
 
     var ready: Pair = undefined;
     try ready.initWithOptions(&options, .{
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .random = .init(@splat(0x73)),
     });
     defer ready.deinit();
@@ -506,7 +506,7 @@ test "0-RTT: separate borrowed event and input backpressure before client Finish
         .alpn_protocols = &.{"h2"},
         .psk_lookup = .{ .context = &context, .lookup = Lookup.lookup },
     }, .{
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .random = .zero,
     });
     var ticket: tls.ClientHandshake.SessionTicket = .init(0, 0, .aes_128_gcm_sha256, 1024);
@@ -963,6 +963,47 @@ test "overflow pool: exhausted slot preserves a second connection's prefix" {
     waiting.server.consumeApplication(plaintext.len);
 }
 
+// RFC 8446 §5.1 — a 5-byte header declaring a record larger than the ring
+// must not acquire a shared overflow slot before the peer has filled the
+// ring; otherwise an unauthenticated header-only peer pins pool capacity.
+test "overflow pool: header-only peer does not acquire a slot until the ring is full" {
+    var slots: [1]Server.OverflowSlot = undefined;
+    var pool: Server.OverflowPool = .init(&slots);
+    var stalled: Pair = undefined;
+    try stalled.initSmall(&pool, stalled.out[0..8192]);
+    defer stalled.deinit();
+
+    // A handshake record header with a 16 KiB body: legal, larger than the ring.
+    const header = [_]u8{ 0x16, 0x03, 0x03, 0x40, 0x00 };
+    try stalled.input(&header);
+    try testing.expectEqual(.need_input, try stalled.server.next());
+    try testing.expectEqual(.free, slots[0].state);
+    try testing.expect(stalled.server.overflow == null);
+
+    // While the header-only peer holds nothing, an established connection can
+    // still use the pool's only slot for a large application record.
+    var active: Pair = undefined;
+    try active.initSmall(&pool, active.out[0..8192]);
+    defer active.deinit();
+    try active.handshake(7, null);
+    const plaintext: [frame.max_plaintext_len]u8 = @splat(0x5c);
+    const wire = try active.client.sendApplicationData(&plaintext, &active.client_out);
+    try receiveLargeApplication(&active, wire, &plaintext);
+    active.server.consumeApplication(plaintext.len);
+    try testing.expectEqual(.free, slots[0].state);
+
+    // Once the stalled peer does fill the small ring, it may acquire the slot.
+    var filler: [8192]u8 = @splat(0);
+    const taken = try stalled.inputAvailable(&filler);
+    try testing.expectEqual(@as(usize, 8192 - header.len), taken);
+    try testing.expectEqual(.progress, try stalled.server.next());
+    try testing.expectEqual(.in_use, slots[0].state);
+    try testing.expect(stalled.server.overflow != null);
+    // Teardown releases it.
+    stalled.server.deinit();
+    try testing.expectEqual(.free, slots[0].state);
+}
+
 // RFC 8446 §4.1.2, §4.2.11, §5.1 — the overflow slow path also covers a large
 // initial ClientHello before handshake keys exist; an unknown PSK falls back.
 test "overflow pool: large ClientHello completes on an 8 KiB ring" {
@@ -1153,7 +1194,7 @@ test "init: reject short buffers and absent credentials without resources" {
     try pair.init(&suites);
     defer pair.deinit();
     var server: Server = undefined;
-    var keys: tls.ServerHandshake.KeyPairs = try .init(.generate());
+    var keys: tls.ServerHandshake.KeyPairs = try .init(try .generate());
     defer keys.secureZero();
     var options: Server.Options = .{ .handshake = .{
         .credentials = .{ .single = try .init(.singleCert(cert), pair.key.?.signer()) },
@@ -1525,7 +1566,7 @@ const Wire = struct {
             .now_sec = 1_790_000_000,
             .alpn = &.{"h2"},
         }, &self.client_scratch, .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .host_name = "ztls.server.test",
             .now_sec = 1_790_000_000,
             .random = .init(@splat(0x31)),
@@ -1537,7 +1578,7 @@ const Wire = struct {
             .alpn_protocols = &.{"h2"},
             .credentials = .{ .single = try .init(.singleCert(cert), self.key.signer()) },
         } }, &self.scratch, .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .init(@splat(0x72)),
         }, .{ .record = &self.record, .out = &self.out });
     }
@@ -1648,6 +1689,43 @@ test "client transport: one message each way" {
             w.client.consumeApplication(bytes.len);
         },
         else => return error.UnexpectedClientEvent,
+    }
+}
+
+// RFC 8446 §5.5 — at the TX usage-limit threshold write() queues
+// KeyUpdate(update_not_requested) under the old key and returns WouldBlock
+// without accepting plaintext; after draining, the retry uses the new epoch.
+test "client transport: automatic KeyUpdate before the AEAD usage limit" {
+    var w: Wire = undefined;
+    try w.init();
+    defer w.deinit();
+    try w.handshake();
+
+    const limit = tls.aead.keyUsageLimit(.aes_128_gcm_sha256);
+    w.client.session.tx.seq = limit - 1;
+    // The server has already authenticated the same number of records from
+    // this client, so its RX sequence tracks the client's TX sequence.
+    w.server.session.rx.seq = limit - 1;
+
+    try testing.expectError(error.WouldBlock, w.client.write("ping"));
+    try testing.expect(w.client.sendBuffer().len != 0);
+    w.move();
+    switch (try w.server.next()) {
+        .key_update => |request| try testing.expectEqual(
+            tls.ClientHandshake.KeyUpdateRequest.update_not_requested,
+            request,
+        ),
+        else => return error.UnexpectedServerEvent,
+    }
+
+    // The retried write is accepted under the ratcheted TX epoch.
+    try testing.expectEqual(@as(usize, 4), try w.client.write("ping"));
+    switch (try w.serverEvent()) {
+        .application_data => |bytes| {
+            try testing.expectEqualStrings("ping", bytes);
+            w.server.consumeApplication(bytes.len);
+        },
+        else => return error.UnexpectedServerEvent,
     }
 }
 
@@ -2097,7 +2175,7 @@ const ResumptionWire = struct {
             .resumption = cfg.resumption,
             .key_log = cfg.key_log,
         }, client_scratch, .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .host_name = cfg.host_name,
             .now_sec = cfg.now_sec,
             .random = .init(@splat(0x31)),
@@ -2119,7 +2197,7 @@ const ResumptionWire = struct {
             },
             .issue_tickets = cfg.issue_tickets,
         }, &self.scratch, .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .init(@splat(0x72)),
         }, .{ .record = &self.record, .out = &self.out });
     }
@@ -3035,6 +3113,14 @@ test "client key_log emits NSS handshake and application secrets and wipes scrat
         const out = cap.buf[0..cap.len];
         try testing.expect(std.mem.find(u8, out, "CLIENT_HANDSHAKE_TRAFFIC_SECRET ") != null);
         try testing.expect(std.mem.find(u8, out, "SERVER_HANDSHAKE_TRAFFIC_SECRET ") != null);
+        // Failure wipes the retained traffic secrets and clears the key-log
+        // latch instead of leaving live secrets in the pooled scratch.
+        try testing.expectEqual(@as(u8, 0), w.client_scratch.traffic_secrets.len);
+        try testing.expect(w.client_scratch.traffic_secrets.client_handshake == null);
+        try testing.expect(w.client_scratch.traffic_secrets.server_handshake == null);
+        try testing.expect(w.client_scratch.traffic_secrets.client_application == null);
+        try testing.expect(w.client_scratch.traffic_secrets.server_application == null);
+        try testing.expect(w.client_scratch.key_log == null);
     }
 
     // Passing uninitialized (0xaa-filled) HandshakeScratch with key_log == null

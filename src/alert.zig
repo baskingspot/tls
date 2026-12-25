@@ -324,6 +324,9 @@ pub fn alertForHandshakeError(err: HandshakeError) ?Description {
         error.EarlyDataUnsupported,
         error.ReservedExtension,
         error.ExtensionTooLong,
+        // RFC 8446 §5.5 — local TX application-data usage limit: send
+        // KeyUpdate before more application data. RX does not enforce the
+        // peer's limit, so this is not caused by peer bytes.
         error.KeyUpdateRequired,
         error.LibcryptoFailed,
         error.PendingKeyUpdateResponse,

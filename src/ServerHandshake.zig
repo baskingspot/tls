@@ -1511,6 +1511,14 @@ pub fn maxOutboundPlaintext(self: *const ServerHandshake) usize {
     return @min(frame.max_plaintext_len, @as(usize, self.tx.inner_limit) - 1);
 }
 
+/// RFC 8446 §5.5 — true when the next application-data record would reach the
+/// suite's AEAD usage limit. Send KeyUpdate(update_not_requested) first; the
+/// limit blocks application data only, so KeyUpdate and alerts stay sendable.
+pub fn txKeyUpdateDue(self: *const ServerHandshake) bool {
+    assert(self.isConnected());
+    return self.tx.keyUpdateDue();
+}
+
 /// RFC 8449 §4 — largest application fragment the current RX epoch accepts.
 pub fn maxInboundPlaintext(self: *const ServerHandshake) usize {
     assert(self.isConnected());

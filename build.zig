@@ -2,6 +2,8 @@ const std = @import("std");
 const Build = std.Build;
 const panic = std.debug.panic;
 
+const zon = @import("build.zig.zon");
+
 const bench_mod = @import("src/build/bench.zig");
 const crypto_libs = @import("src/build/crypto_libs.zig");
 const examples_mod = @import("src/build/examples.zig");
@@ -82,6 +84,7 @@ pub fn build(b: *Build) void {
     const build_options = b.addOptions();
     build_options.addOption(CryptoBackend, "crypto", crypto_backend);
     build_options.addOption(bool, "crypto_approved_only", crypto_approved_only);
+    build_options.addOption([:0]const u8, "version", zon.version);
 
     // The C ABI is built against system libcrypto headers by contract (#199).
     // Reject the native combination instead of silently omitting the artifact.

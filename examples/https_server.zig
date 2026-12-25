@@ -58,7 +58,7 @@ pub fn main(init: std.process.Init) !void {
     defer stream.close(io);
     print("[https]  client connected\n", .{});
 
-    const server_keypair: tls.x25519.KeyPair = .generate();
+    const server_keypair: tls.x25519.KeyPair = try .generate();
     var random: tls.Random = undefined;
     io.random(&random.data);
     var signer: tls.signature.PrivateKey = try .fromP256Scalar(scalar[0..32]);

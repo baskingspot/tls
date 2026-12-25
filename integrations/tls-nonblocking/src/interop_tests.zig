@@ -47,7 +47,7 @@ const Context = struct {
                 key.signer(),
             ) },
         } }, &scratch, .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = .init(@splat(0x87)),
         }, .{ .record = &record, .out = &out });
         defer server.deinit();

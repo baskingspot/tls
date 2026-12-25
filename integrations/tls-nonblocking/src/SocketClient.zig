@@ -148,7 +148,7 @@ pub fn init(
         self.owns_bundle = true;
     }
 
-    var keypairs: Handshake.KeyPairs = try .init(.generate());
+    var keypairs: Handshake.KeyPairs = try .init(try .generate());
     defer keypairs.secureZero();
     var random: tls.Random = .empty;
     try io.randomSecure(&random.data);
@@ -646,7 +646,7 @@ test "unexpected application data cannot spin the eager handshake" {
     // cancel hook before its first step.
     client.cancel = null;
     try client.client.init(&.{}, &scratch, .{
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -665,7 +665,7 @@ test "application data: a cancel hook ends a read instead of delivering it" {
     var scratch: Client.HandshakeScratch = .init;
     client.cancel = null;
     try client.client.init(&.{}, &scratch, .{
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .host_name = null,
         .now_sec = 0,
         .random = .zero,
@@ -732,7 +732,7 @@ test "deadline batches reap pending reads and preserve completions that race can
         };
         var scratch: Client.HandshakeScratch = .init;
         try client.client.init(&.{}, &scratch, .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .host_name = null,
             .now_sec = 0,
             .random = .zero,

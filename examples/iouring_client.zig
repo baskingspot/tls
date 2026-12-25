@@ -52,7 +52,7 @@ pub fn main(init: std.process.Init) !void {
     defer stream.close(io);
     print("[iouring] connected to {s}:{d}\n", .{ connect_host, port });
 
-    const client_keypair: tls.x25519.KeyPair = .generate();
+    const client_keypair: tls.x25519.KeyPair = try .generate();
     var random: tls.Random = undefined;
     io.random(&random.data);
 

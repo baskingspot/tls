@@ -314,13 +314,13 @@ comptime {
 // secret for every standardized hybrid group, with exact role-specific shares.
 test "RFC 10024 hybrid groups round-trip" {
     var client_keys: KeyPairs = .initWithP256P384(
-        .generate(),
+        try .generate(),
         try .generate(),
         try .generate(),
     );
     defer client_keys.secureZero();
     var server_keys: KeyPairs = .initWithP256P384(
-        .generate(),
+        try .generate(),
         try .generate(),
         try .generate(),
     );
@@ -377,7 +377,7 @@ test "hybrid ClientKeyPair does not duplicate the parameter set" {
 test "hybrid decapsulation rejects wrong server share length" {
     if (!capabilities.supportsHybridGroup(.client, .x25519_mlkem768))
         return error.SkipZigTest;
-    var keys: KeyPairs = try .init(.generate());
+    var keys: KeyPairs = try .init(try .generate());
     defer keys.secureZero();
     var client_key: ClientKeyPair = try .generate(.x25519_mlkem768);
     defer client_key.deinit();
@@ -393,9 +393,9 @@ test "hybrid decapsulation rejects wrong server share length" {
 // RFC 10024 §4.2-§4.3 — ML-KEM implicit rejection must change the combined
 // secret after ciphertext tampering, even though the classical part still agrees.
 test "hybrid decapsulation cannot ignore a tampered ciphertext" {
-    var client_keys: KeyPairs = .initWithP256(.generate(), try .generate());
+    var client_keys: KeyPairs = .initWithP256(try .generate(), try .generate());
     defer client_keys.secureZero();
-    var server_keys: KeyPairs = .initWithP256(.generate(), try .generate());
+    var server_keys: KeyPairs = .initWithP256(try .generate(), try .generate());
     defer server_keys.secureZero();
     for ([_]NamedGroup{ .x25519_mlkem768, .secp256r1_mlkem768 }) |group| {
         if (!capabilities.supportsHybridGroup(.client, group)) continue;

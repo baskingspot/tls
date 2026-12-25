@@ -243,6 +243,8 @@ pub fn classify(err: HandshakeError) Class {
         // malformed-wire `DuplicateExtension` is separate and stays `protocol`.
         error.ReservedExtension,
         error.ExtensionTooLong,
+        // RFC 8446 §5.5 — local TX application-data usage limit; the caller
+        // recovers with KeyUpdate. RX no longer enforces the peer's limit.
         error.KeyUpdateRequired,
         error.LibcryptoFailed,
         error.PendingKeyUpdateResponse,
