@@ -3,9 +3,9 @@
 //! nothing else.
 //!
 //! Constructed only by `ClientHandshake.extractEstablished` at handshake
-//! completion; there is no other way to make one. 224 bytes against
-//! ClientHandshake's 1,768 (8x smaller, Zig 0.17.1 aarch64-linux, OpenSSL
-//! lane), so a client slot keeps the handshake engine in worker scratch and
+//! completion; there is no other way to make one. 256 bytes against
+//! ClientHandshake's 1,776 (about 7x smaller, Zig 0.17.1 aarch64-linux,
+//! OpenSSL lane), so a client slot keeps the handshake engine in worker scratch and
 //! one of these per live connection. The record layers embed backend AEAD
 //! contexts, so the absolute size is lane-dependent (larger with the inline
 //! handles of AWS-LC, BoringSSL, and native); see the compactness test.
@@ -427,8 +427,11 @@ pending_write: PendingWrite,
 /// Caller-owned storage for a post-handshake handshake message split across
 /// records (KeyUpdate or NewSessionTicket, RFC 8446 §5.1). Empty rejects a
 /// fragmented message with `error.UnexpectedEof`; bind storage with
-/// `bindPostHandshakeStorage` or inherit the handshake buffer on extraction.
+/// `bindPostHandshakeStorage` after extraction.
 post_handshake_buf: buffer.Slice(u8),
+/// Prefix of `post_handshake_buf` already consumed by a returned event; the
+/// next receive compacts the pending suffix before appending more bytes.
+post_handshake_skip: usize,
 
 /// A connected client session over the given record layers and
 /// application-secret suite, with no KeyUpdate in flight and nothing pending.
@@ -455,16 +458,21 @@ pub fn init(
         .key_update_obligation = .none,
         .pending_write = .idle,
         .post_handshake_buf = .empty,
+        .post_handshake_skip = 0,
     };
 }
 
 /// Bind caller-owned storage for reassembling a post-handshake handshake
 /// message split across records. The buffer stays borrowed until the session
 /// is deinited; `error.HandshakeBufferTooShort` is not required here — a
-/// fragment larger than the buffer surfaces as `error.UnexpectedEof` on the
-/// next record, matching the no-allocation handshake path.
+/// fragment or appended record larger than the buffer surfaces as
+/// `error.UnexpectedEof` on the record that overflows, matching the
+/// no-allocation handshake path. A completing record is appended whole, so the
+/// buffer must hold the pending fragment plus that record when both carry
+/// handshake bytes.
 pub fn bindPostHandshakeStorage(self: *EstablishedClientSession, storage: []u8) void {
     self.post_handshake_buf = .init(storage);
+    self.post_handshake_skip = 0;
 }
 
 /// Release the backend AEAD contexts and zero every secret this engine owns.

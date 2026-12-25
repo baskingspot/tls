@@ -137,8 +137,9 @@ pub const Config = struct {
     /// across records (KeyUpdate or NewSessionTicket, RFC 8446 §5.1). `null`
     /// keeps the compact client connection without extra storage and rejects
     /// a fragmented post-handshake message with `error.TlsProtocolError`
-    /// (read side) or `error.UnexpectedEof` from the core session. Set to a
-    /// few kilobytes to accept arbitrary post-handshake fragmentation.
+    /// (read side) or `error.UnexpectedEof` from the core session. The buffer
+    /// must hold the pending fragment plus the next record when that record
+    /// completes one message and starts another; it is appended whole.
     /// Client-side only.
     post_handshake_reassembly_storage: ?usize = null,
     /// Decrypted-plaintext look-ahead for the read side. This is the reader's
@@ -2646,10 +2647,10 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // crypto's 496-byte in-place unroll8 AeadContext and x86_64 carrying its
     // 576-byte, 64-byte-aligned AES-GCM key cache.
     const client_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .openssl, .@"openssl-approved" => 1768,
-        .@"aws-lc", .@"aws-lc-approved" => 3496,
-        .boringssl => 3464,
-        .native => if (builtin.cpu.arch == .x86_64) 3840 else 3456,
+        .openssl, .@"openssl-approved" => 1776,
+        .@"aws-lc", .@"aws-lc-approved" => 3504,
+        .boringssl => 3472,
+        .native => if (builtin.cpu.arch == .x86_64) 3848 else 3456,
     };
     // Client plus its worker scratch must not exceed what one client slot used
     // to cost; #273 shrinks the finished connection by 16,360 bytes and the

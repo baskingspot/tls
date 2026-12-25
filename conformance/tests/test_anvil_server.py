@@ -134,6 +134,88 @@ def test_write_run_metadata_records_chain_provider_provenance(tmp_path, monkeypa
     assert metadata["chain_provider"]["chain_provider_class_sha256"] is not None
 
 
+# CertificateDerivation patch provenance: P-521 client chains are selected only
+# when the installed framework jar carries the patched class matching its stamp.
+def _write_synthetic_certificate_derivation_state(
+    tmp_path: Path, class_bytes: bytes, stamp_lines: list[str] | None
+) -> None:
+    import zipfile
+
+    lib = tmp_path / "lib"
+    lib.mkdir(exist_ok=True)
+    jar = lib / "tls-test-framework-1.5.3.jar"
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr(
+            "de/rub/nds/tlstest/framework/model/derivationParameter/CertificateDerivation.class",
+            class_bytes,
+        )
+    (tmp_path / "CertificateDerivation.java").write_text("// derivation source\n")
+    stamp = tmp_path / "framework-provenance"
+    if stamp_lines is not None:
+        stamp.write_text("\n".join(stamp_lines) + "\n")
+    else:
+        stamp.unlink(missing_ok=True)
+
+
+def _install_synthetic_certificate_derivation_paths(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(
+        anvil_server,
+        "TLS_TEST_FRAMEWORK_JAR",
+        tmp_path / "lib" / "tls-test-framework-1.5.3.jar",
+    )
+    monkeypatch.setattr(
+        anvil_server,
+        "CERTIFICATE_DERIVATION_SOURCE",
+        tmp_path / "CertificateDerivation.java",
+    )
+    monkeypatch.setattr(
+        anvil_server,
+        "CERTIFICATE_DERIVATION_PROVENANCE",
+        tmp_path / "framework-provenance",
+    )
+
+
+def _certificate_derivation_stamp(tmp_path: Path, class_bytes: bytes) -> list[str]:
+    import hashlib
+
+    jar_path = tmp_path / "lib" / "tls-test-framework-1.5.3.jar"
+    return [
+        "patched=true",
+        f"jar_sha256={hashlib.sha256(jar_path.read_bytes()).hexdigest()}",
+        f"class_sha256={hashlib.sha256(class_bytes).hexdigest()}",
+        f"source_sha256={hashlib.sha256((tmp_path / 'CertificateDerivation.java').read_bytes()).hexdigest()}",
+    ]
+
+
+def test_certificate_derivation_provenance_detects_patched_unpatched_and_stale(
+    tmp_path, monkeypatch
+):
+    class_bytes = b"derivation-class"
+    _write_synthetic_certificate_derivation_state(tmp_path, class_bytes, None)
+    _install_synthetic_certificate_derivation_paths(monkeypatch, tmp_path)
+    assert anvil_server.certificate_derivation_provenance()["patch_status"] == "unpatched"
+
+    _write_synthetic_certificate_derivation_state(
+        tmp_path, class_bytes, _certificate_derivation_stamp(tmp_path, class_bytes)
+    )
+    provenance = anvil_server.certificate_derivation_provenance()
+    assert provenance["patch_status"] == "patched"
+    assert provenance["certificate_derivation_class_sha256"] == (
+        __import__("hashlib").sha256(class_bytes).hexdigest()
+    )
+
+    _write_synthetic_certificate_derivation_state(
+        tmp_path, b"tampered-class", _certificate_derivation_stamp(tmp_path, class_bytes)
+    )
+    assert anvil_server.certificate_derivation_provenance()["patch_status"] == "stale"
+
+    _write_synthetic_certificate_derivation_state(
+        tmp_path, class_bytes, _certificate_derivation_stamp(tmp_path, class_bytes)
+    )
+    (tmp_path / "CertificateDerivation.java").write_text("// edited after build\n")
+    assert anvil_server.certificate_derivation_provenance()["patch_status"] == "stale"
+
+
 # tls #91 validity-patch provenance invariant: run metadata must be able to
 # distinguish a jar with the DateTimeAdapter/package-info patch actually
 # installed from a pristine upstream jar, a tampered patch, or a patch source

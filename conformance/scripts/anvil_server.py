@@ -16,12 +16,21 @@ from pathlib import Path
 CONF_DIR = Path(__file__).resolve().parents[1]
 SERVER_BIN = CONF_DIR / "zig-out" / "bin" / "tlsfuzzer_server"
 ANVIL_JAR = CONF_DIR / "zig-out" / "tools" / "TLS-Anvil.jar"
-# TLS-Anvil v1.5.3 ships the #91 chain fix upstream: the installed
-# tls-test-framework jar is no longer locally patched (#146). Run metadata
-# still binds the ACTUAL installed artifact and its effective class bytes,
-# so a jar swap or an upstream regression is visible in the manifest.
+# TLS-Anvil v1.5.3 ships the #91 chain fix upstream. The installed
+# tls-test-framework jar is locally patched only for CertificateDerivation's
+# P-521 certificate filter (see anvil-chain-provider-patch/NOTICE.md); run
+# metadata binds the ACTUAL installed artifact, the provider class bytes, and
+# the patched class and source so a jar swap, missing patch, or stale patch is
+# visible in the manifest.
 TLS_TEST_FRAMEWORK_JAR = ANVIL_JAR.parent / "lib" / "tls-test-framework-1.5.3.jar"
 CHAIN_PROVIDER_CLASS = "de/rub/nds/tlstest/framework/utils/X509CertificateChainProvider.class"
+CERTIFICATE_DERIVATION_CLASS = (
+    "de/rub/nds/tlstest/framework/model/derivationParameter/CertificateDerivation.class"
+)
+CERTIFICATE_DERIVATION_SOURCE = (
+    CONF_DIR / "scripts" / "anvil-chain-provider-patch" / "CertificateDerivation.java"
+)
+CERTIFICATE_DERIVATION_PROVENANCE = Path(f"{TLS_TEST_FRAMEWORK_JAR}.provenance")
 # The conformance build also injects a package-level JAXB DateTime adapter
 # (DateTimeAdapter + package-info) into the installed x509-attacker jar
 # (#91: upstream marshals the config's DateTime validity fields as empty XML
@@ -68,13 +77,14 @@ def sha256_file(path: Path) -> str | None:
 
 
 def chain_provider_provenance() -> dict[str, str | None]:
-    """Live provenance of the installed upstream tls-test-framework jar.
+    """Live provenance of the installed tls-test-framework jar and provider.
 
-    TLS-Anvil v1.5.3 carries the #91 chain fix natively, so the jar is no
-    longer locally patched (#146). Hashes the installed jar file and the
-    effective class bytes read from inside it, binding each run to the exact
-    artifact: a jar swap, a stale jar, or an upstream regression in the
-    provider class is visible in the manifest.
+    TLS-Anvil v1.5.3 carries the #91 chain fix natively; the only local
+    framework patch is CertificateDerivation for P-521 certificate selection.
+    Hashes the installed jar file and the effective provider class bytes read
+    from inside it, binding each run to the exact artifact: a jar swap, a
+    stale jar, or an upstream regression in the provider class is visible in
+    the manifest.
     """
     jar_sha256 = sha256_file(TLS_TEST_FRAMEWORK_JAR)
     class_sha256 = None
@@ -85,6 +95,54 @@ def chain_provider_provenance() -> dict[str, str | None]:
         "tls_test_framework_jar": str(TLS_TEST_FRAMEWORK_JAR),
         "jar_sha256": jar_sha256,
         "chain_provider_class_sha256": class_sha256,
+    }
+
+
+def certificate_derivation_provenance() -> dict[str, str | None]:
+    """Live provenance of the installed CertificateDerivation patch.
+
+    Mirrors validity_adapter_provenance: hashes the installed framework jar,
+    the effective CertificateDerivation.class read from inside it, and the
+    in-repo patch source, then compares each digest with the stamp apply.sh
+    wrote. ``patched`` only when every digest matches; ``stale`` when a stamp
+    exists but a digest differs; ``unpatched`` when there is no stamp.
+    """
+    jar_sha256 = sha256_file(TLS_TEST_FRAMEWORK_JAR)
+    class_sha256 = None
+    if jar_sha256 is not None:
+        with zipfile.ZipFile(TLS_TEST_FRAMEWORK_JAR) as archive:
+            try:
+                class_sha256 = hashlib.sha256(
+                    archive.read(CERTIFICATE_DERIVATION_CLASS)
+                ).hexdigest()
+            except KeyError:
+                pass
+    source_sha256 = sha256_file(CERTIFICATE_DERIVATION_SOURCE)
+    expected = _read_stamp(CERTIFICATE_DERIVATION_PROVENANCE)
+    if jar_sha256 is None:
+        status = "jar_missing"
+    elif not expected:
+        status = "unpatched"
+    elif all(
+        digest is not None and digest == expected.get(key)
+        for digest, key in (
+            (jar_sha256, "jar_sha256"),
+            (class_sha256, "class_sha256"),
+            (source_sha256, "source_sha256"),
+        )
+    ):
+        status = "patched"
+    else:
+        status = "stale"
+    return {
+        "tls_test_framework_jar": str(TLS_TEST_FRAMEWORK_JAR),
+        "jar_sha256": jar_sha256,
+        "certificate_derivation_class_sha256": class_sha256,
+        "certificate_derivation_source_sha256": source_sha256,
+        "expected_jar_sha256": expected.get("jar_sha256"),
+        "expected_class_sha256": expected.get("class_sha256"),
+        "expected_source_sha256": expected.get("source_sha256"),
+        "patch_status": status,
     }
 
 
@@ -173,6 +231,7 @@ def write_run_metadata(output_folder: Path, command: str, port: int) -> None:
         "server_bin": str(SERVER_BIN),
         "tls_anvil_jar": str(ANVIL_JAR),
         "chain_provider": chain_provider_provenance(),
+        "certificate_derivation": certificate_derivation_provenance(),
         "validity_adapter": validity_adapter_provenance(),
         "command": command,
     }

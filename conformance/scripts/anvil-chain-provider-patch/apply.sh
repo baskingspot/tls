@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # tls conformance patches (#91, #146): rebuild/replace classes inside the
-# jars the conformance build installs under zig-out/tools/lib. One remaining
-# patch, applied atomically to its own pinned jar with its own provenance
-# stamp:
+# jars the conformance build installs under zig-out/tools/lib. Two patches,
+# each applied atomically to its own pinned jar with its own provenance stamp:
 #
 # 1. x509-attacker-4.3.10.jar: inject DateTimeAdapter + package-info into
 #    de.rub.nds.x509attacker.config. Upstream has no package-info, so JAXB

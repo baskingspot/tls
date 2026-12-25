@@ -1911,22 +1911,22 @@ test "client core and record engine stay within their measured sizes" {
         client_phase: usize,
         client_handshake: usize,
     };
-    const native_handshake_ceiling: usize = if (builtin.cpu.arch == .x86_64) 3840 else 3456;
+    const native_handshake_ceiling: usize = if (builtin.cpu.arch == .x86_64) 3848 else 3456;
     const ceiling: Ceiling = switch (capabilities.active_backend) {
         .openssl, .@"openssl-approved" => .{
             .core_client = 1432,
             .client_phase = 224,
-            .client_handshake = 1768,
+            .client_handshake = 1776,
         },
         .@"aws-lc", .@"aws-lc-approved" => .{
             .core_client = 1432,
             .client_phase = 224,
-            .client_handshake = 3496,
+            .client_handshake = 3504,
         },
         .boringssl => .{
             .core_client = 1424,
             .client_phase = 224,
-            .client_handshake = 3464,
+            .client_handshake = 3472,
         },
         .native => .{
             .core_client = 1616,

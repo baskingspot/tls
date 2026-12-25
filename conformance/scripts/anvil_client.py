@@ -15,6 +15,7 @@ from scripts.anvil_server import (
     ANVIL_JAR,
     ANVIL_TOOL_LOG_DIR,
     CONF_DIR,
+    certificate_derivation_provenance,
     chain_provider_provenance,
     copy_new_logs,
     free_port,
@@ -56,6 +57,7 @@ def write_run_metadata(
         "trigger_script": str(trigger_script),
         "tls_anvil_jar": str(ANVIL_JAR),
         "chain_provider": chain_provider_provenance(),
+        "certificate_derivation": certificate_derivation_provenance(),
         "validity_adapter": validity_adapter_provenance(),
         "command": command,
     }

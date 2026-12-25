@@ -174,6 +174,8 @@ const Step = union(enum) {
     send_empty_records: usize,
     /// Send a post-handshake KeyUpdate. RFC 8446 §4.6.3.
     send_key_update: tls_core.ServerHandshake.KeyUpdateRequest,
+    /// Send one KeyUpdate split across two records, then ratchet TX.
+    send_fragmented_key_update,
     /// Hostile peer: emit a record whose ciphertext has one flipped bit, so the
     /// AEAD tag cannot verify. RFC 8446 §5.2.
     send_corrupt_record,
@@ -292,6 +294,22 @@ fn serverRun(ctx: *ServerCtx) void {
             const written = std.c.write(ctx.fd, record.ptr, record.len);
             conn.hs.completeWrite();
             if (written != @as(isize, @intCast(record.len))) return ctx.fail(error.ShortWrite);
+        },
+        .send_fragmented_key_update => switch (conn.hs) {
+            .established => |*c| {
+                const ku = [_]u8{ 0x18, 0x00, 0x00, 0x01, 0x00 };
+                var wire_buf: [128]u8 = undefined;
+                const first = c.session.tx.encrypt(.handshake, ku[0..2], &wire_buf) catch |err|
+                    return ctx.fail(err);
+                const w1 = std.c.write(ctx.fd, first.ptr, first.len);
+                if (w1 != @as(isize, @intCast(first.len))) return ctx.fail(error.ShortWrite);
+                const second = c.session.tx.encrypt(.handshake, ku[2..], &wire_buf) catch |err|
+                    return ctx.fail(err);
+                const w2 = std.c.write(ctx.fd, second.ptr, second.len);
+                if (w2 != @as(isize, @intCast(second.len))) return ctx.fail(error.ShortWrite);
+                c.session.ratchetTx(.update_not_requested) catch |err| return ctx.fail(err);
+            },
+            .handshaking => return ctx.fail(error.NotEstablished),
         },
         .send_corrupt_record => {
             const record = conn.hs.sendApplicationData("tamper", &conn.out.data) catch |err|
@@ -1080,6 +1098,34 @@ test "post-handshake reassembly storage config completes a handshake" {
     const info = conn.info();
     try testing.expect(info.group == .x25519_mlkem768 or info.group == .x25519 or
         info.group == .secp256r1 or info.group == .secp384r1);
+
+    conn.close();
+    server.join();
+    if (sctx.err) |err| return err;
+}
+
+test "post-handshake reassembly storage: fragmented KeyUpdate via tls_std" {
+    const io = testIo();
+    const fds = try socketPair();
+    defer _ = std.c.close(fds[0]);
+
+    var sctx: ServerCtx = .{
+        .fd = fds[1],
+        .steps = &.{ .send_fragmented_key_update, .{ .send = "ok" }, .close },
+    };
+    const server = try spawnServer(&sctx);
+
+    var conn: ReassemblingClient = undefined;
+    var scratch: ReassemblingClient.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{
+        .host = test_host,
+        .verify = .insecure,
+    }, &scratch);
+    defer conn.deinit();
+
+    var response: [2]u8 = undefined;
+    try conn.reader().readSliceAll(&response);
+    try testing.expectEqualStrings("ok", &response);
 
     conn.close();
     server.join();

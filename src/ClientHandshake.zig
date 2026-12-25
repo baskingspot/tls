@@ -525,10 +525,11 @@ pub const Config = struct {
     /// that pins this list without pinning `advertised_groups` still
     /// advertises every group the keypairs can answer.
     key_share_groups: ?[]const NamedGroup = null,
-    /// Caller-owned storage for handshake messages spanning records. The
-    /// extracted `EstablishedClientSession` keeps this buffer for fragmented
-    /// post-handshake KeyUpdate and NewSessionTicket messages until the caller
-    /// rebinds it with `bindPostHandshakeStorage`.
+    /// Caller-owned storage for handshake messages spanning records. Extraction
+    /// clears the session's post-handshake buffer; bind persistent storage with
+    /// `EstablishedClientSession.bindPostHandshakeStorage` if the connection
+    /// must reassemble fragmented post-handshake messages after the handshake
+    /// engine is released.
     reassembly: ?[]u8 = null,
     /// Caller-owned storage for the verified leaf public key between
     /// Certificate and CertificateVerify (`leaf_key_storage_len` bytes).
@@ -710,6 +711,9 @@ tx: RecordLayer.Tx,
 early_tx: ?RecordLayer.Tx,
 pending_write: PendingWrite,
 handshake_buf: HandshakeBuffer,
+/// Consumed prefix of `handshake_buf` when a returned post-handshake ticket
+/// still borrows the buffer; compacted on the next receive.
+handshake_skip: usize,
 peer_certificate: HandshakeBuffer,
 peer_chain: PeerChain,
 peer_extensions: ?*encrypted_extensions.ExtensionSink,
@@ -751,6 +755,7 @@ pub fn init(config: Config) ClientHandshake {
         .early_tx = null,
         .pending_write = .idle,
         .handshake_buf = if (config.reassembly) |buf| .init(buf) else .empty,
+        .handshake_skip = 0,
         .peer_certificate = if (config.peer_cert_buffer) |buf| .init(buf) else .empty,
         .peer_chain = .empty,
         .peer_extensions = config.peer_extensions,
@@ -906,10 +911,11 @@ pub fn extractEstablished(self: *ClientHandshake) EstablishedClientSession {
         connected.new_session_ticket_count,
     );
     established.last_peer_alert = self.core.lastAlert();
-    // Post-handshake reassembly uses the same caller-owned buffer after the
-    // handshake retires; the husk no longer needs it.
-    established.post_handshake_buf = self.handshake_buf;
-    self.handshake_buf = .empty;
+    // Extraction must not keep a pointer into worker scratch: a direct core
+    // caller reuses the handshake engine after extraction. Callers that want
+    // post-handshake reassembly bind their own persistent buffer explicitly.
+    established.post_handshake_buf = .empty;
+    established.post_handshake_skip = 0;
     // The compact session owns copies of the application secrets. Everything
     // else secret is wiped here: the ephemeral keypairs (already consumed at
     // ServerHello but possibly still retained by a direct core caller), the
@@ -3934,6 +3940,8 @@ test "receiveRecord: fragmented NewSessionTicket reassembles on handshake and ex
 
     var session = hs.extractEstablished();
     defer session.deinit();
+    try testing.expectEqual(@as(usize, 0), session.post_handshake_buf.buffer.len);
+    session.bindPostHandshakeStorage(&storage);
     try testing.expectEqual(@as(usize, 64), session.post_handshake_buf.buffer.len);
     var server_tx2 = try testPeerLayerFromSessionRx(&session);
     defer server_tx2.deinit();
@@ -3944,6 +3952,110 @@ test "receiveRecord: fragmented NewSessionTicket reassembles on handshake and ex
     @memcpy(rec[0..s2.len], s2);
     const ev2 = try session.receive(rec[0..s2.len]);
     try testing.expectEqualSlices(u8, &.{ 0x10, 0x11, 0x12 }, ev2.new_session_ticket.ticket);
+}
+
+// RFC 8446 §4.6.1, §5.1 — a record may finish one ticket and start the next;
+// the returned first ticket borrows the reassembly buffer, so the parser must
+// not compact the buffer until the next receive call.
+test "receiveRecord: ticket returned before trailing fragment stays uncorrupted" {
+    var raw1_buf: [64]u8 = undefined;
+    var raw2_buf: [64]u8 = undefined;
+    const raw1 = try NewSessionTicket.encode(&raw1_buf, .{
+        .ticket_lifetime = 3600,
+        .ticket_age_add = 0x11223344,
+        .ticket_nonce = &.{ 0x01, 0x02 },
+        .ticket = &.{ 0x10, 0x11, 0x12 },
+    });
+    const raw2 = try NewSessionTicket.encode(&raw2_buf, .{
+        .ticket_lifetime = 7200,
+        .ticket_age_add = 0x55667788,
+        .ticket_nonce = &.{ 0x03, 0x04 },
+        .ticket = &.{ 0x20, 0x21, 0x22, 0x23 },
+    });
+    const split1 = 9;
+    const split2 = 10;
+
+    var storage: [128]u8 = undefined;
+    var hs = try connectedTestClientWithReassembly(&storage);
+    defer hs.deinit();
+    var server_tx = try hs.testPeerLayerFromRx();
+    defer server_tx.deinit();
+    var wire_buf: [256]u8 = undefined;
+    var rec: [256]u8 = undefined;
+
+    const first = try server_tx.encrypt(.handshake, raw1[0..split1], &wire_buf);
+    @memcpy(rec[0..first.len], first);
+    try testing.expect((try hs.receiveRecord(rec[0..first.len])) == .none);
+
+    var joined: [128]u8 = undefined;
+    const rest1 = raw1[split1..];
+    @memcpy(joined[0..rest1.len], rest1);
+    @memcpy(joined[rest1.len..][0..split2], raw2[0..split2]);
+    const second = try server_tx.encrypt(.handshake, joined[0 .. rest1.len + split2], &wire_buf);
+    @memcpy(rec[0..second.len], second);
+    const ev1 = try hs.receiveRecord(rec[0..second.len]);
+    try testing.expectEqual(@as(u32, 3600), ev1.new_session_ticket.ticket_lifetime);
+    try testing.expectEqualSlices(u8, &.{ 0x01, 0x02 }, ev1.new_session_ticket.ticket_nonce);
+    try testing.expectEqualSlices(u8, &.{ 0x10, 0x11, 0x12 }, ev1.new_session_ticket.ticket);
+
+    const third = try server_tx.encrypt(.handshake, raw2[split2..], &wire_buf);
+    @memcpy(rec[0..third.len], third);
+    const ev2 = try hs.receiveRecord(rec[0..third.len]);
+    try testing.expectEqual(@as(u32, 7200), ev2.new_session_ticket.ticket_lifetime);
+    try testing.expectEqualSlices(u8, &.{ 0x03, 0x04 }, ev2.new_session_ticket.ticket_nonce);
+    try testing.expectEqualSlices(u8, &.{ 0x20, 0x21, 0x22, 0x23 }, ev2.new_session_ticket.ticket);
+}
+
+test "extractEstablished: ticket returned before trailing fragment stays uncorrupted" {
+    var raw1_buf: [64]u8 = undefined;
+    var raw2_buf: [64]u8 = undefined;
+    const raw1 = try NewSessionTicket.encode(&raw1_buf, .{
+        .ticket_lifetime = 3600,
+        .ticket_age_add = 0x11223344,
+        .ticket_nonce = &.{ 0x01, 0x02 },
+        .ticket = &.{ 0x10, 0x11, 0x12 },
+    });
+    const raw2 = try NewSessionTicket.encode(&raw2_buf, .{
+        .ticket_lifetime = 7200,
+        .ticket_age_add = 0x55667788,
+        .ticket_nonce = &.{ 0x03, 0x04 },
+        .ticket = &.{ 0x20, 0x21, 0x22, 0x23 },
+    });
+    const split1 = 9;
+    const split2 = 10;
+
+    var source = try connectedTestClient();
+    var session = source.extractEstablished();
+    defer session.deinit();
+    source.deinit();
+    var storage: [128]u8 = undefined;
+    session.bindPostHandshakeStorage(&storage);
+    var server_tx = try testPeerLayerFromSessionRx(&session);
+    defer server_tx.deinit();
+    var wire_buf: [256]u8 = undefined;
+    var rec: [256]u8 = undefined;
+
+    const first = try server_tx.encrypt(.handshake, raw1[0..split1], &wire_buf);
+    @memcpy(rec[0..first.len], first);
+    try testing.expect((try session.receive(rec[0..first.len])) == .none);
+
+    var joined: [128]u8 = undefined;
+    const rest1 = raw1[split1..];
+    @memcpy(joined[0..rest1.len], rest1);
+    @memcpy(joined[rest1.len..][0..split2], raw2[0..split2]);
+    const second = try server_tx.encrypt(.handshake, joined[0 .. rest1.len + split2], &wire_buf);
+    @memcpy(rec[0..second.len], second);
+    const ev1 = try session.receive(rec[0..second.len]);
+    try testing.expectEqual(@as(u32, 3600), ev1.new_session_ticket.ticket_lifetime);
+    try testing.expectEqualSlices(u8, &.{ 0x01, 0x02 }, ev1.new_session_ticket.ticket_nonce);
+    try testing.expectEqualSlices(u8, &.{ 0x10, 0x11, 0x12 }, ev1.new_session_ticket.ticket);
+
+    const third = try server_tx.encrypt(.handshake, raw2[split2..], &wire_buf);
+    @memcpy(rec[0..third.len], third);
+    const ev2 = try session.receive(rec[0..third.len]);
+    try testing.expectEqual(@as(u32, 7200), ev2.new_session_ticket.ticket_lifetime);
+    try testing.expectEqualSlices(u8, &.{ 0x03, 0x04 }, ev2.new_session_ticket.ticket_nonce);
+    try testing.expectEqualSlices(u8, &.{ 0x20, 0x21, 0x22, 0x23 }, ev2.new_session_ticket.ticket);
 }
 
 // RFC 8446 §4.6.3, §7.2 — after a self-initiated sendKeyUpdate(.update_requested),
@@ -5856,25 +5968,25 @@ fn expectSameSessionTicket(expected: SessionTicket, actual: SessionTicket) !void
 
 // #271 — the client established session must stay compact: a client slot keeps
 // one ClientHandshake per worker and one EstablishedClientSession per live
-// connection. 248 B on OpenSSL (vs 4,720 B ClientHandshake before #269, 1,768 B
-// after #274), with a 24 B caller-bound post-handshake reassembly slice;
-// 1,400 / 3,496 on AWS-LC, 1,384 / 3,464 on BoringSSL, and 1,248 / 3,456 on
+// connection. 256 B on OpenSSL (vs 4,720 B ClientHandshake before #269, 1,776 B
+// after #274), with a caller-bound post-handshake reassembly slice and skip
+// offset; 1,408 / 3,504 on AWS-LC, 1,392 / 3,472 on BoringSSL, and 1,248 / 3,456 on
 // native aarch64 (with crypto's 496 B in-place unroll8 AeadContext; 1,536 /
 // 3,840 on native x86_64, where crypto's AES-GCM key cache is 576 B aligned
 // to 64).
 test "EstablishedClientSession: struct stays compact against the handshake engine" {
     const ratio = switch (backend.active) {
-        .openssl, .@"openssl-approved" => 7,
+        .openssl, .@"openssl-approved" => 6,
         .@"aws-lc", .@"aws-lc-approved", .boringssl => 2,
         .native => 2,
     };
     // The #271 OpenSSL target is <= 240 bytes; other lanes track the inline
     // backend AEAD context sizes.
     const ceiling: usize = switch (backend.active) {
-        .openssl, .@"openssl-approved" => 264,
-        .@"aws-lc", .@"aws-lc-approved" => 1416,
-        .boringssl => 1400,
-        .native => if (builtin.cpu.arch == .x86_64) 1536 else 1248,
+        .openssl, .@"openssl-approved" => 256,
+        .@"aws-lc", .@"aws-lc-approved" => 1408,
+        .boringssl => 1392,
+        .native => if (builtin.cpu.arch == .x86_64) 1600 else 1248,
     };
     comptime {
         assert(@sizeOf(EstablishedClientSession) * ratio < @sizeOf(ClientHandshake));

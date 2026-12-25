@@ -340,10 +340,10 @@ test "client storage: established slots exclude handshake scratch" {
     // OpenSSL, 3,496 AWS-LC, 3,464 BoringSSL, and 3,456 native aarch64 (with
     // crypto's 496 B in-place unroll8 AeadContext), 3,840 native x86_64.
     const client_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .openssl, .@"openssl-approved" => 1768,
-        .@"aws-lc", .@"aws-lc-approved" => 3496,
-        .boringssl => 3464,
-        .native => if (builtin.cpu.arch == .x86_64) 3840 else 3456,
+        .openssl, .@"openssl-approved" => 1776,
+        .@"aws-lc", .@"aws-lc-approved" => 3504,
+        .boringssl => 3472,
+        .native => if (builtin.cpu.arch == .x86_64) 3848 else 3456,
     };
     // OpenSSL 69,896 B, native 71,488 B aarch64 and 72,000 B x86_64: the
     // engine plus 64 KiB reassembly and the 2,592-byte leaf key storage.
@@ -1598,7 +1598,11 @@ const Wire = struct {
             .now_sec = 1_790_000_000,
             .random = .init(@splat(0x31)),
             .alpn_protocols = &.{"h2"},
-        }, .{ .record = &self.client_record, .out = &self.client_out });
+        }, .{
+            .record = &self.client_record,
+            .out = &self.client_out,
+            .reassembly = &self.client_reassembly,
+        });
         errdefer self.client.deinit();
         try self.server.init(&.{ .handshake = .{
             .supported_suites = &.{.aes_128_gcm_sha256},
@@ -1717,6 +1721,81 @@ test "client transport: one message each way" {
         },
         else => return error.UnexpectedClientEvent,
     }
+}
+
+// RFC 8446 §4.6.1, §5.1 — the client transport reassembles a fragmented
+// post-handshake ticket from Buffers.reassembly and keeps application data
+// flowing afterward.
+test "client transport: fragmented NewSessionTicket reassembles" {
+    var w: Wire = undefined;
+    try w.init();
+    defer w.deinit();
+    try w.handshake();
+
+    var raw_buf: [64]u8 = undefined;
+    const raw = try tls.ClientHandshake.NewSessionTicket.encode(&raw_buf, .{
+        .ticket_lifetime = 3600,
+        .ticket_age_add = 0xaabbccdd,
+        .ticket_nonce = &.{ 0x01, 0x02 },
+        .ticket = &.{ 0x10, 0x11, 0x12 },
+    });
+    const split = 9;
+    var wire_buf: [128]u8 = undefined;
+    const first = try w.server.session.tx.encrypt(.handshake, raw[0..split], &wire_buf);
+    {
+        const dest = w.client.receiveBuffer();
+        try testing.expect(dest.len >= first.len);
+        @memcpy(dest[0..first.len], first);
+        w.client.received(first.len);
+    }
+    var got_ticket = false;
+    for (0..100) |_| switch (try w.client.next()) {
+        .need_input, .need_output, .progress => {},
+        .new_session_ticket => |nst| {
+            try testing.expectEqual(@as(u32, 3600), nst.ticket_lifetime);
+            try testing.expectEqualSlices(u8, &.{ 0x10, 0x11, 0x12 }, nst.ticket);
+            got_ticket = true;
+            break;
+        },
+        else => return error.UnexpectedClientEvent,
+    };
+    try testing.expect(!got_ticket);
+    const second = try w.server.session.tx.encrypt(.handshake, raw[split..], &wire_buf);
+    {
+        const dest = w.client.receiveBuffer();
+        try testing.expect(dest.len >= second.len);
+        @memcpy(dest[0..second.len], second);
+        w.client.received(second.len);
+    }
+    for (0..100) |_| switch (try w.client.next()) {
+        .need_input, .need_output, .progress => {},
+        .new_session_ticket => |nst| {
+            try testing.expectEqual(@as(u32, 3600), nst.ticket_lifetime);
+            try testing.expectEqualSlices(u8, &.{ 0x10, 0x11, 0x12 }, nst.ticket);
+            got_ticket = true;
+            break;
+        },
+        else => return error.UnexpectedClientEvent,
+    };
+    try testing.expect(got_ticket);
+
+    const app = try w.server.session.sendApplicationData("ok", &wire_buf);
+    {
+        const dest = w.client.receiveBuffer();
+        try testing.expect(dest.len >= app.len);
+        @memcpy(dest[0..app.len], app);
+        w.client.received(app.len);
+        w.server.session.completeWrite();
+    }
+    for (0..100) |_| switch (try w.client.next()) {
+        .need_input, .need_output, .progress => {},
+        .application_data => |data| {
+            try testing.expectEqualStrings("ok", data);
+            w.client.consumeApplication(data.len);
+            break;
+        },
+        else => return error.UnexpectedClientEvent,
+    };
 }
 
 // RFC 8446 §5.5 — at the TX usage-limit threshold write() queues

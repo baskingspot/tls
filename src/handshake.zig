@@ -62,8 +62,8 @@ pub const Event = union(enum) {
     /// Client role only: the server sent a NewSessionTicket post-handshake.
     /// The caller may call `deriveSessionTicket` to obtain a storable
     /// `SessionTicket` (identity + PSK + age/lifetime). The parsed fields
-    /// borrow the caller's record buffer; copy what you need before the next
-    /// `handleRecord`. RFC 8446 §4.6.1.
+    /// borrow the caller's record buffer or the bound reassembly buffer; copy
+    /// what you need before the next `handleRecord` / `receive`. RFC 8446 §4.6.1.
     new_session_ticket: NewSessionTicket,
     /// Handled internally; nothing for the caller to do.
     none,
@@ -429,11 +429,18 @@ inline fn clientHasReassemblyFragment(self: anytype) bool {
     return clientReassemblyBuffer(self).len != 0;
 }
 
+inline fn clientReassemblySkip(self: anytype) *usize {
+    if (@hasField(@TypeOf(self.*), "core")) return &self.handshake_skip;
+    return &self.post_handshake_skip;
+}
+
 inline fn clientCopyReassemblyBuffer(dst: anytype, src: anytype) void {
     if (@hasField(@TypeOf(dst.*), "core")) {
         dst.handshake_buf = src.handshake_buf;
+        dst.handshake_skip = src.handshake_skip;
     } else {
         dst.post_handshake_buf = src.post_handshake_buf;
+        dst.post_handshake_skip = src.post_handshake_skip;
     }
 }
 
@@ -684,6 +691,13 @@ fn clientReceiveHandshake(
     comptime requireClientShape(@TypeOf(self));
     if (content.len == 0) return error.UnexpectedMessage;
     const buf = clientReassemblyBuffer(self);
+    const skip = clientReassemblySkip(self);
+    if (skip.* != 0) {
+        const pending = buf.constSlice();
+        assert(skip.* < pending.len);
+        buf.retainFromAssumeCapacity(pending[skip.*..]);
+        skip.* = 0;
+    }
     if (buf.len != 0) {
         buf.appendSlice(content) catch return error.UnexpectedEof;
         const pending = buf.constSlice();
@@ -692,11 +706,15 @@ fn clientReceiveHandshake(
             const fragment = pending[outcome.consumed..];
             if (fragment.len == 0 or !clientIsReassemblable(fragment[0])) {
                 buf.clear();
+                skip.* = 0;
                 return error.UnexpectedEof;
             }
-            buf.retainFromAssumeCapacity(fragment);
+            // A complete ticket in `outcome.event` borrows `buf`; keep the
+            // consumed prefix intact until the next receive compacts it.
+            skip.* = outcome.consumed;
         } else {
             buf.clear();
+            skip.* = 0;
         }
         return outcome.event;
     }
