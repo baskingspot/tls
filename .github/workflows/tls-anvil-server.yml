@@ -4,12 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       crypto_backend:
-        description: libcrypto-family backend to build the tls harnesses with
+        description: Crypto backend to build the tls harnesses with
         type: choice
         options:
           - openssl
           - aws-lc
           - boringssl
+          - native
         default: openssl
   schedule:
     # Weekly Wednesday 06:17 UTC. This is real suite evidence, not PR smoke.
@@ -31,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crypto_backend: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', github.event.inputs.crypto_backend) || '["openssl","aws-lc","boringssl"]') }}
+        crypto_backend: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', github.event.inputs.crypto_backend) || '["openssl","aws-lc","boringssl","native"]') }}
     env:
       CRYPTO_BACKEND: ${{ matrix.crypto_backend }}
       RUN_DIR: zig-out/anvil/server/ci-${{ github.run_id }}
@@ -58,9 +59,12 @@ jobs:
               openssl) export PKG_CONFIG_PATH="$TLS_OPENSSL_PKG_CONFIG_PATH" ;;
               aws-lc) export PKG_CONFIG_PATH="$TLS_AWS_LC_PKG_CONFIG_PATH" ;;
               boringssl) export PKG_CONFIG_PATH="$TLS_BORINGSSL_PKG_CONFIG_PATH" ;;
+              native) ;;
               *) echo "unsupported backend: $CRYPTO_BACKEND" >&2; exit 2 ;;
             esac
-            scripts/assert-libcrypto-family.sh "$CRYPTO_BACKEND"
+            if [ "$CRYPTO_BACKEND" != native ]; then
+              scripts/assert-libcrypto-family.sh "$CRYPTO_BACKEND"
+            fi
             cd conformance
             zig build -Dcrypto="$CRYPTO_BACKEND"
             test -x zig-out/bin/tlsfuzzer_server
@@ -76,6 +80,7 @@ jobs:
               openssl) export PKG_CONFIG_PATH="$TLS_OPENSSL_PKG_CONFIG_PATH" ;;
               aws-lc) export PKG_CONFIG_PATH="$TLS_AWS_LC_PKG_CONFIG_PATH" ;;
               boringssl) export PKG_CONFIG_PATH="$TLS_BORINGSSL_PKG_CONFIG_PATH" ;;
+              native) ;;
               *) echo "unsupported backend: $CRYPTO_BACKEND" >&2; exit 2 ;;
             esac
             just conformance/ci
@@ -90,10 +95,15 @@ jobs:
               openssl) export PKG_CONFIG_PATH="$TLS_OPENSSL_PKG_CONFIG_PATH" ;;
               aws-lc) export PKG_CONFIG_PATH="$TLS_AWS_LC_PKG_CONFIG_PATH" ;;
               boringssl) export PKG_CONFIG_PATH="$TLS_BORINGSSL_PKG_CONFIG_PATH" ;;
+              native) ;;
               *) echo "unsupported backend: $CRYPTO_BACKEND" >&2; exit 2 ;;
             esac
             cd conformance
-            just anvil-ci-server "$RUN_DIR" 5400
+            if [ "$CRYPTO_BACKEND" = native ]; then
+              just anvil-ci-server-native "$RUN_DIR" 5400
+            else
+              just anvil-ci-server "$RUN_DIR" 5400
+            fi
           '
 
       - name: Strict-normalize TLS-Anvil run

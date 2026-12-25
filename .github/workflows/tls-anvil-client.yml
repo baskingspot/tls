@@ -4,12 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       crypto_backend:
-        description: libcrypto-family backend to build the tls harnesses with
+        description: Crypto backend to build the tls harnesses with
         type: choice
         options:
           - openssl
           - aws-lc
           - boringssl
+          - native
         default: openssl
       diagnostics:
         description: Capture client source ports and rejected certificate validity diagnostics
@@ -35,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crypto_backend: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', github.event.inputs.crypto_backend) || '["openssl","aws-lc","boringssl"]') }}
+        crypto_backend: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', github.event.inputs.crypto_backend) || '["openssl","aws-lc","boringssl","native"]') }}
     env:
       CRYPTO_BACKEND: ${{ matrix.crypto_backend }}
       TLS_ANVIL_DIAGNOSTICS: ${{ github.event.inputs.diagnostics == 'true' && '1' || '0' }}
@@ -63,9 +64,12 @@ jobs:
               openssl) export PKG_CONFIG_PATH="$TLS_OPENSSL_PKG_CONFIG_PATH" ;;
               aws-lc) export PKG_CONFIG_PATH="$TLS_AWS_LC_PKG_CONFIG_PATH" ;;
               boringssl) export PKG_CONFIG_PATH="$TLS_BORINGSSL_PKG_CONFIG_PATH" ;;
+              native) ;;
               *) echo "unsupported backend: $CRYPTO_BACKEND" >&2; exit 2 ;;
             esac
-            scripts/assert-libcrypto-family.sh "$CRYPTO_BACKEND"
+            if [ "$CRYPTO_BACKEND" != native ]; then
+              scripts/assert-libcrypto-family.sh "$CRYPTO_BACKEND"
+            fi
             cd conformance
             zig build -Dcrypto="$CRYPTO_BACKEND"
             test -x zig-out/bin/anvil_client
@@ -81,6 +85,7 @@ jobs:
               openssl) export PKG_CONFIG_PATH="$TLS_OPENSSL_PKG_CONFIG_PATH" ;;
               aws-lc) export PKG_CONFIG_PATH="$TLS_AWS_LC_PKG_CONFIG_PATH" ;;
               boringssl) export PKG_CONFIG_PATH="$TLS_BORINGSSL_PKG_CONFIG_PATH" ;;
+              native) ;;
               *) echo "unsupported backend: $CRYPTO_BACKEND" >&2; exit 2 ;;
             esac
             just conformance/ci
@@ -95,10 +100,15 @@ jobs:
               openssl) export PKG_CONFIG_PATH="$TLS_OPENSSL_PKG_CONFIG_PATH" ;;
               aws-lc) export PKG_CONFIG_PATH="$TLS_AWS_LC_PKG_CONFIG_PATH" ;;
               boringssl) export PKG_CONFIG_PATH="$TLS_BORINGSSL_PKG_CONFIG_PATH" ;;
+              native) ;;
               *) echo "unsupported backend: $CRYPTO_BACKEND" >&2; exit 2 ;;
             esac
             cd conformance
-            just anvil-ci-client "$RUN_DIR" 5400
+            if [ "$CRYPTO_BACKEND" = native ]; then
+              just anvil-ci-client-native "$RUN_DIR" 5400
+            else
+              just anvil-ci-client "$RUN_DIR" 5400
+            fi
           '
 
       - name: Strict-normalize TLS-Anvil run
@@ -148,6 +158,7 @@ jobs:
   # an unexpected result here. Same suite, skip list, and strict adapter; the
   # report is the gate, not the build exit code.
   anvil-client-c:
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.crypto_backend != 'native'
     permissions:
       contents: read
     name: anvil-client-c (${{ matrix.crypto_backend }})
@@ -156,7 +167,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crypto_backend: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', github.event.inputs.crypto_backend) || '["openssl","aws-lc","boringssl"]') }}
+        crypto_backend: ${{ fromJSON(github.event_name == 'workflow_dispatch' && github.event.inputs.crypto_backend != 'native' && format('["{0}"]', github.event.inputs.crypto_backend) || '["openssl","aws-lc","boringssl"]') }}
     env:
       CRYPTO_BACKEND: ${{ matrix.crypto_backend }}
       RUN_DIR: zig-out/anvil/client-c/ci-${{ github.run_id }}

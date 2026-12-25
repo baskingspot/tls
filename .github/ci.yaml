@@ -19,3 +19,7 @@ jobs:
   # runners are scarce and each job is another chance to wait out the queue.
   - recipe: macos-ci
     runners: [macos-26]
+  # Linux arm64 native lane: exercises the native backend, including the
+  # fastp/fastpq NEON paths, on the architecture the x86_64 runner cannot.
+  - recipe: check-native
+    runners: [ubuntu-26.04-arm]
