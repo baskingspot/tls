@@ -12,6 +12,15 @@ on:
           - boringssl
           - native
         default: openssl
+      credential:
+        description: Server credential the tls harness presents
+        type: choice
+        options:
+          - ecdsa
+          - rsa
+          - p521
+          - mldsa
+        default: ecdsa
   schedule:
     # Weekly Wednesday 06:17 UTC. This is real suite evidence, not PR smoke.
     - cron: "17 6 * * 3"
@@ -35,6 +44,7 @@ jobs:
         crypto_backend: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', github.event.inputs.crypto_backend) || '["openssl","aws-lc","boringssl","native"]') }}
     env:
       CRYPTO_BACKEND: ${{ matrix.crypto_backend }}
+      TLS_CREDENTIAL: ${{ inputs.credential || 'ecdsa' }}
       RUN_DIR: zig-out/anvil/server/ci-${{ github.run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
