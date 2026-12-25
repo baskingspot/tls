@@ -1581,6 +1581,7 @@ const Wire = struct {
     scratch: Server.HandshakeScratch,
     client_record: [tls.RecordBuffer.min_storage]u8,
     client_out: [frame.max_wire_record_len]u8,
+    client_reassembly: [64]u8 = undefined,
     client_scratch: TransportClient.HandshakeScratch,
 
     fn init(self: *Wire) !void {
@@ -2170,6 +2171,7 @@ const ResumptionWire = struct {
     scratch: Server.HandshakeScratch,
     client_record: [tls.RecordBuffer.min_storage]u8,
     client_out: [frame.max_wire_record_len]u8,
+    client_reassembly: [64]u8 = undefined,
     client_scratch: TransportClient.HandshakeScratch,
     client_peer_cert: [2048]u8,
     server_wire_bytes: usize = 0,
@@ -2208,7 +2210,11 @@ const ResumptionWire = struct {
             .alpn_protocols = &.{"h2"},
             .record_size_limit = cfg.record_size_limit,
             .peer_cert_buffer = &self.client_peer_cert,
-        }, .{ .record = &self.client_record, .out = &self.client_out });
+        }, .{
+            .record = &self.client_record,
+            .out = &self.client_out,
+            .reassembly = &self.client_reassembly,
+        });
         errdefer self.client.deinit();
         try self.server.init(&.{
             .handshake = .{
@@ -2828,6 +2834,10 @@ test "client scratch: released at handshake_complete, poisonable, and reusable" 
             .handshake_complete => {
                 w1_client_done = true;
                 try testing.expect(w1.client.isConnected());
+                try testing.expectEqual(
+                    @intFromPtr(&w1.client_reassembly),
+                    @intFromPtr(w1.client.session.post_handshake_buf.buffer.ptr),
+                );
                 try testing.expectEqualStrings("h2", w1.client.selectedAlpn().?);
                 // The scratch belongs to the worker again: poison it, then
                 // zero it, while the established session stays live.
