@@ -5,6 +5,8 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-25
+
 ### Added
 
 - `tls.traffic_secrets.KeyLog`, `KeyLogLabel`, `max_keylog_line_len`, and
@@ -62,8 +64,8 @@ All notable changes to tls are recorded here. The format follows
   rewinds `tx.seq` or reuses an AEAD nonce; `tls_std` also answers a peer
   `KeyUpdate` or automatic usage-limit rekey under the TX lease instead of
   poisoning a racing writer with `PendingKeyUpdateResponse`. A fatal `tls_std`
-  read error latches, sends the mapped alert where possible, and refuses later
-  reads and writes.
+  read error latches, sends the mapped alert on a best-effort basis (skipping it
+  when the TX mutex is busy), and refuses later reads and writes.
 - The AES-GCM AEAD usage limit applies only to TX application data: at `2^24`
   records `sendApplicationData` and `sendPreparedApplicationData` return
   `error.KeyUpdateRequired`, while `KeyUpdate` and alert records remain sendable;
@@ -97,16 +99,20 @@ All notable changes to tls are recorded here. The format follows
   no longer hide KeyUsage, EKU, SAN, or critical extensions; RSASSA-PSS SPKI
   leaves are rejected with `CertificateSignatureAlgorithmUnsupported`; the
   signature-algorithm policy exempts only actual self-signed anchors, not a
-  self-issued intermediate; IPv4-mapped IPv6 SANs match IPv4 name constraints;
-  and ECDSA chain verification rejects non-minimal DER on the `std` fallback for
-  every curve/hash pairing.
+  self-issued intermediate, and insecure-anchor mode exempts a verified
+  self-signed top certificate; IPv4-mapped IPv6 SANs match IPv4 name
+  constraints, while an IPv4 SAN matches an ordinary IPv6 subtree only inside
+  `::ffff:0:0/96`; and ECDSA chain verification rejects non-minimal DER on the
+  `std` fallback for every curve/hash pairing.
 - Trust-anchor lookup scans every bundle certificate, checks anchor `notBefore`
-  and `notAfter` against the verification time, and tries each same-subject
-  candidate so duplicate-subject roots both anchor chains. The shared anchor
-  decoder installs ML-DSA and RSASSA-PSS-signed roots from tls's parsed subject
-  and validity instead of std's parser.
+  and `notAfter` against the verification time, tries each same-subject
+  candidate so duplicate-subject roots both anchor chains, and lets a lower
+  valid anchor match when a bundle candidate is expired or not yet valid. The
+  shared anchor decoder installs ML-DSA and RSASSA-PSS-signed roots from tls's
+  parsed subject and validity instead of std's parser.
 - `tls_nonblocking.Server` acquires an overflow slot only once the small RX ring
-  is full, so a 5-byte pre-auth header no longer pins a shared slot; a peer that
+  is full, so a 5-byte pre-auth header no longer pins a shared slot, and EOF
+  while waiting for the oversized body latches as `UnexpectedEof`; a peer that
   fills the ring can still hold a slot until record completion or teardown, so
   callers must enforce a per-connection deadline.
 - C ABI: `baskingspot_tls_version()` returns the package version instead of
