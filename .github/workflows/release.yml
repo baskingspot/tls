@@ -36,6 +36,7 @@ jobs:
   release:
     needs: archive-size
     permissions:
+      actions: read
       contents: write
     uses: baskingspot/gh-actions/.github/workflows/release-library.yml@c696197544c88aff8faf76c9270ff3c945ad227f # v0.16.1
     with:
