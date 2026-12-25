@@ -41,7 +41,7 @@ jobs:
           skipPush: true
 
       - name: Restore the coverage-guided corpus
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: zig-out/fuzz/cache/f/
           key: tls-fuzz-${{ runner.os }}-${{ hashFiles('build.zig', 'build.zig.zon', 'src/**') }}
@@ -61,3 +61,61 @@ jobs:
             zig-out/fuzz/cache/f/crash
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Save the coverage-guided corpus
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: zig-out/fuzz/cache/f/
+          key: tls-fuzz-${{ runner.os }}-${{ hashFiles('build.zig', 'build.zig.zon', 'src/**') }}
+
+  fuzz-native:
+    permissions:
+      contents: read
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      RUNS: ${{ github.event.inputs.runs || '10000' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.35.3/install
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: baskingspot
+          extraPullNames: mattrobenolt
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: true
+
+      - name: Restore the coverage-guided native corpus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: zig-out/fuzz/cache/f/
+          key: tls-fuzz-native-${{ runner.os }}-${{ hashFiles('build.zig', 'build.zig.zon', 'src/**') }}
+          restore-keys: tls-fuzz-native-${{ runner.os }}-
+
+      - name: Fuzz all native targets under safe mode
+        timeout-minutes: 20
+        run: nix develop --command just fuzz-native "$RUNS"
+
+      - name: Upload the native crash reproducer and stack trace
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-native-reproducer-${{ github.run_id }}
+          path: |
+            zig-out/fuzz/fuzz.log
+            zig-out/fuzz/cache/f/crash
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Save the coverage-guided native corpus
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: zig-out/fuzz/cache/f/
+          key: tls-fuzz-native-${{ runner.os }}-${{ hashFiles('build.zig', 'build.zig.zon', 'src/**') }}

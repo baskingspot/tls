@@ -347,10 +347,14 @@ const Oracle = struct {
             self.client_phase;
         try testing.expectEqual(Phase.connected, phase);
         if (data.len == 0) return;
-        if (direction == .client_to_server)
-            self.server_key_update_burst = 0
-        else
+        if (direction == .client_to_server) {
+            self.server_key_update_burst = 0;
+        } else {
+            // The client resets both post-handshake budgets on non-empty
+            // server application data (provideApplicationData).
             self.client_key_update_burst = 0;
+            self.ticket_burst = 0;
+        }
     }
 
     fn keyUpdate(self: *Oracle, direction: Direction) !void {
@@ -1806,6 +1810,26 @@ const post_ops = [_]Op{
     .key_update_flood,
 };
 
+// The scheduled fuzz gate's 12-20 input: a full four-ticket burst, then
+// non-empty server application data resets the client's budget, then another
+// ticket starts a fresh burst. The remaining tickets restore the post-handshake
+// scenario's terminal ticket count before the KeyUpdate flood.
+const post_reset_ops = handshake_ops ++ [_]Op{
+    .send_server_ticket_burst,
+    .send_server_app,
+    .deliver_client,
+    .deliver_server,
+    .send_server_ticket,
+    .deliver_server,
+    .send_server_ticket,
+    .deliver_server,
+    .send_server_ticket,
+    .deliver_server,
+    .send_server_ticket,
+    .deliver_server,
+    .key_update_flood,
+};
+
 const corpus = [_][]const u8{
     makeCorpus(.full, &(handshake_ops ++ [_]Op{ .send_client_close, .deliver_client })),
     makeCorpus(.hrr, &hrr_ops),
@@ -1816,6 +1840,7 @@ const corpus = [_][]const u8{
     makeCorpus(.early_hrr, &early_hrr_ops),
     makeCorpus(.error_retry, &error_retry_ops),
     makeCorpus(.post_handshake, &post_ops),
+    makeCorpus(.post_handshake, &post_reset_ops),
 };
 
 fn fuzzTarget(_: void, smith: *Smith) anyerror!void {
