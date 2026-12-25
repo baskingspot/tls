@@ -154,17 +154,20 @@ operations run outside the linked FIPS module.
 
 P-521/SHA-512 has no Zig 0.17 `std.crypto` curve implementation, so P-521 keys
 are supported as uncompressed SEC1 points only; compressed P-521 points are
-unsupported. Where the compiled fastp engine is absent, the capability tables
-omit `ecdsa_secp521r1_sha512`, a P-521 key fails at load (`UnsupportedCurve`
-on native, `UnsupportedKeyScheme` on libcrypto where the key loads), and
-`Parsed.verify` returns `CertificateSignatureNamedCurveUnsupported`. The
-in-memory P-521/SHA-512 chain, CertificateVerify, and server-handshake tests
+unsupported and certificate signatures use SHA-512 (an ecdsa-with-SHA256/384
+OID over a P-521 key is rejected). Where the compiled fastp engine is absent,
+the capability tables omit `ecdsa_secp521r1_sha512`, a P-521 key fails at load
+(`UnsupportedCurve` on native, `UnsupportedKeyScheme` on libcrypto where the
+key loads), and `Parsed.verify` returns `CertificateSignatureNamedCurveUnsupported`.
+The in-memory P-521/SHA-512 chain, CertificateVerify, and server-handshake tests
 run on every lane with fastp compiled; the chain and server-handshake tests use
-the insecure no-chain-anchor mode. No OpenSSL interop or TLS-Anvil/tlsfuzzer
-run exercises P-521 (#237). Under Linux arm64 Memcheck, `scripts/check-memory.sh`
-passes `--skip=P-521` because Valgrind cannot translate the fastp NEON engine;
-P-521 has no Memcheck or crypto-package constant-time run, and no x86_64
-Memcheck run is recorded.
+the insecure no-chain-anchor mode. Conformance now covers P-521 in both OpenSSL
+interop directions and in a tlsfuzzer P-521 server handshake, on the native and
+auto-detected libcrypto lanes. TLS-Anvil does not exercise P-521, and no
+crypto-package constant-time run covers the fastp engine. Under Linux arm64
+Memcheck, `scripts/check-memory.sh` passes `--skip=P-521` because Valgrind
+cannot translate the fastp NEON engine; the x86_64 lane runs the P-521 tests
+under Memcheck.
 
 The libcrypto backend covers AEAD, SHA-2, key exchange, ML-KEM, RSA-PSS
 signing, ML-DSA, and ECDSA verification for the three TLS schemes (#183, #245).

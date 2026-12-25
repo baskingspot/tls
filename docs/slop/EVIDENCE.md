@@ -39,6 +39,11 @@ Zig 0.17.1, OpenSSL 3.5.9.
   (1,146 passed, 8 skipped), core root 16 passed, native socket-interop root 27
   tests (26 passed, 1 skipped); `just fuzz-native 1000` passed; `just
   check-approved-builds` passed; `just conformance/ci-native` passed.
+- **P-521 conformance.** `f0eac33` adds P-521/SHA-512 server credentials to the
+  conformance harness and three tests: a tlsfuzzer P-521 server handshake, a
+  tls client verifying a P-521 certificate from OpenSSL, and an OpenSSL
+  `s_client` exchange with the P-521 tls server. All pass on the native and
+  auto-detected libcrypto builds; `just conformance/ci-native` passes.
 - **v0.11.1 release and consumer qualification.** `just qualify-candidate
   f8c0e05 ...` passed full against handoff `c37657b` and z53 `ae6310c`; the
   record is `docs/research/CONSUMER_GATE/20261225-launchpad-f8c0e05/`.
