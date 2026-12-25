@@ -5,6 +5,62 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+## 2026-12-25 gap closure (candidate 404ec40, Opus 5.6 reviewed)
+
+Scope: the remaining tls/native readiness gaps after v0.11.1 — client
+post-handshake reassembly, native differential X.509 chain fuzzing, P-521
+client TLS-Anvil and crypto fastp constant-time coverage, arm64 Memcheck
+disposition, a current native AEAD capture, and the current qualification.
+Code candidate `404ec40a1ce86ee46b0277edfd28f8725c016ae5`; host launchpad
+Linux aarch64, Zig 0.17.1, OpenSSL 3.5.9.
+
+- **Client post-handshake reassembly.** `ClientHandshake` and
+  `EstablishedClientSession` reassemble fragmented `KeyUpdate` and
+  `NewSessionTicket` messages from caller storage. Extraction clears the
+  session buffer; callers bind storage with `bindPostHandshakeStorage`
+  (`tls_nonblocking.Buffers.reassembly` and
+  `tls_std.Config.post_handshake_reassembly_storage` expose the option).
+  Regression tests cover split messages, a returned ticket followed by a
+  trailing fragment, corrupted-event protection, wrapper `tls_std` and
+  `tls_nonblocking` paths, and the no-buffer error. Opus 5.6 review found the
+  ticket/trailing-fragment aliasing and the extraction-buffer lifetime issues;
+  both are fixed in `404ec40`.
+- **Native differential X.509 fuzz oracle.** `test-native-oracle` builds with
+  `-Dnative-oracle` against libcrypto; the main native library and test binary
+  stay libcrypto-free. `just fuzz-native-oracle` runs it; fuzz run `51863216017`
+  at `404ec40` passed both fuzz jobs at 10,000 iterations.
+- **P-521 client TLS-Anvil.** The `CertificateDerivation` filter patch accepts
+  P-521 leaf chains when the client offers `ECDSA_SHA512`; the framework patch
+  provenance is recorded in run metadata. Client run `51863209990` at
+  `404ec40`: 437/437 finished, 92 passed, 6 expected_failed, 134
+  expected_skipped, 0 unexpected skipped; all RSA-root and ECDSA-root P-521
+  cases succeeded. Server run `51863212595` at `404ec40` with the `p521`
+  credential: 437/437, 105 passed, 0 failed, 175 expected_skipped, 157 not
+  attempted, 0 unexpected skipped.
+- **Crypto fastp constant-time coverage.** Crypto commits `f841c32`, `5635110`,
+  `c64eb53`, and `2aa5984` add P-384/P-521 deterministic signing memcheck on
+  aarch64 generic NEON and x86_64 portable C, declassify the fastp status and
+  output, and document that Valgrind's CPUID has no ADX, so MULX/AVX2/IFMA
+  assembly variants are outside that lane. Crypto CI run `51862647454` at
+  `2aa5984` is the current code evidence (memcheck jobs pass). This repo's
+  crypto pin is v0.1.0, so those crypto changes are not inherited until the pin
+  moves; the tls docs state that boundary.
+- **Current native AEAD capture.** `docs/research/perf/20261225-214140-launchpad-aead-backends/`
+  at revision `346a8cd` records native 0.70-0.77x OpenSSL 3.5.9 across 4 KiB
+  and 16 KiB AES-256-GCM seal/open; the older `94957db` capture is historical.
+- **Qualification.** CI run `51862683236` at `404ec40` passed all jobs
+  (x86_64 check, macOS, BoringSSL, integrations, distribution, and aarch64
+  native). Consumer gate run for `404ec40` is green against handoff `c37657b`
+  and z53 `ae6310c`; record
+  `docs/research/CONSUMER_GATE/20261225-launchpad-404ec40/`. Client TLS-Anvil
+  `51863209990`, server `51863212595`, and fuzz `51863216017` all ran at
+  `404ec40`. The September `8814f1e` bounded handoff resource/recovery profile
+  was not repeated; `PRODUCTION_READINESS.md` keeps that scope limit.
+- **Docs and style.** Footprint numbers, the extraction contract, the
+  `EstablishedClientSession` header, CHANGELOG, threat model, negative space,
+  and conformance roadmap were updated for the new behavior. Human docs do not
+  link this file.
+
 ## 2026-12-25 native production closure and release guard
 
 Scope: the native backend coverage gaps left after the December audit

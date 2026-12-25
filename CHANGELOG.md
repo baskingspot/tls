@@ -5,6 +5,13 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Client post-handshake reassembly for a `NewSessionTicket` or `KeyUpdate` split across records: `ClientHandshake.Config.reassembly`, `EstablishedClientSession.bindPostHandshakeStorage`, `tls_nonblocking.Buffers.reassembly` (default empty), or `tls_std.Config.post_handshake_reassembly_storage` (default null). `ClientHandshake.extractEstablished()` clears the session's buffer instead of borrowing worker scratch; callers bind persistent storage explicitly.
+- A native differential X.509 chain fuzz target builds in the separate `test-native-oracle` binary (`-Dnative-oracle`) while the main native library and test binary stay libcrypto-free; `just fuzz-native-oracle` and the fuzz workflow run it.
+- A current native-vs-OpenSSL AEAD capture at `346a8cd` in `docs/research/perf/20261225-214140-launchpad-aead-backends/`.
+- The TLS-Anvil client suite derives P-521 leaf certificate chains when the client offers `ECDSA_SHA512`; the framework patch is documented in `conformance/scripts/anvil-chain-provider-patch/NOTICE.md`.
+
 ## [0.11.1] - 2026-12-25
 
 ### Changed

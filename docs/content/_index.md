@@ -232,7 +232,7 @@ is not coming.
 | Client certificate auth                  | Supported    | Both roles, EKU and KU enforcement, OpenSSL interop                                                                 |
 | Record size limit (RFC 8449)             | Partial      | ClientHello/EncryptedExtensions negotiation, inbound/outbound limits, server-flight and client second-flight fragmentation, and client post-handshake reassembly when the caller binds a buffer; no third-party RFC 8449 peer interop is gated |
 | External PSK                             | Supported    | `startWithExternalPsk`, `psk_dhe_ke`, no certificates or early data; provisioning is a caller obligation           |
-| Session resumption (PSK)                 | Partial      | Ticket persistence, expiry, rotation, replay rejection, and SNI partitioning are caller obligations; a ticket binds to the full configured reference identity including address literals, and a ticket split across records cannot be consumed by the client |
+| Session resumption (PSK)                 | Partial      | Ticket persistence, expiry, rotation, replay rejection, and SNI partitioning are caller obligations; a ticket binds to the full configured reference identity including address literals, and a ticket split across records needs caller-backed reassembly storage |
 | 0-RTT early data                         | Partial      | Offer, accept, reject are proven; accept is gated on the ticket's exact cipher suite, ALPN, and first identity; anti-replay is the caller's, and the engine default is disabled |
 | HelloRetryRequest                        | Supported    | Both roles; forced-HRR OpenSSL interop in both directions runs in CI                                          |
 | KeyUpdate                                | Supported    | Both directions, both roles                                                                                         |
@@ -258,11 +258,14 @@ CertificateVerify, all three RFC 10024 hybrid groups, and both standalone
 ML-KEM groups. It loads unencrypted P-256/P-384 PKCS#8 and SEC1 keys, RSA
 private keys, Ed25519 seeds from PKCS#8, and ML-DSA seeds from a seed-only
 PKCS#8; encrypted PEM remains unsupported. P-521/SHA-512 has OpenSSL interop
-coverage in both directions, a tlsfuzzer server handshake, and native TLS-Anvil
-server coverage with the `p521` credential; client TLS-Anvil tests do not force
-P-521, and no crypto-package constant-time run covers fastp. P-521 tests run
-under x86_64 Memcheck; the Linux arm64 lane skips them because Valgrind cannot
-translate the fastp NEON engine. P-521 certificate signatures use SHA-512 only.
+coverage in both directions, a tlsfuzzer server handshake, native TLS-Anvil
+server coverage with the `p521` credential, and client TLS-Anvil coverage:
+the patched client certificate derivation selects P-521 leaf chains whenever
+the client offers `ECDSA_SHA512` (run `51863209990` at `404ec40`, 437/437 with
+92 passed, 6 expected DSA-root failures, 0 unexpected). The crypto package's
+Memcheck suite runs fastp P-384/P-521 deterministic signing on aarch64 generic
+NEON and x86_64 portable C; MULX/AVX2/IFMA assembly variants are outside it.
+P-521 certificate signatures use SHA-512 only.
 
 The symbol prefix is a packaging choice, not an aws-lc default: nixpkgs
 enables it (`symbolPrefix = "AWS_LC"`, nixpkgs 5.14 and later), while
@@ -973,4 +976,4 @@ regression gate compares a fresh n=10 capture against the committed baseline
 - **Exporters.** Not implemented, and not planned until someone asks for one.
 - **A general io_uring or arbitrary-runtime wrapper.** The in-tree integration packages cover `std.Io` and Linux kTLS without moving transport I/O into the core engine.
 - **Automatic rekey in the bare engine.** The AES-GCM TX limit stops application data at `2^24` records per key with `error.KeyUpdateRequired`; `KeyUpdate` and alerts remain sendable, RX enforces only the `u64` sequence wrap, `tls_std` and `tls_nonblocking` send `KeyUpdate(update_not_requested)` one record before the limit, and direct engine callers use `txKeyUpdateDue()`/`sendKeyUpdate()`.
-- **Post-handshake reassembly on the client.** A `NewSessionTicket` or `KeyUpdate` split across records reassembles from caller-owned storage: `ClientHandshake.Config.reassembly` (inherited by `EstablishedClientSession` on extraction), `EstablishedClientSession.bindPostHandshakeStorage`, `tls_nonblocking.Buffers.reassembly`, or `tls_std.Config.post_handshake_reassembly_storage`. Without a buffer, a fragmented post-handshake message still fails with `error.UnexpectedEof`; the wrappers default to no buffer and expose the option where an application is willing to pay the storage.
+- **Post-handshake reassembly on the client.** A `NewSessionTicket` or `KeyUpdate` split across records reassembles from caller-owned storage: `ClientHandshake.Config.reassembly` (inherited by `EstablishedClientSession` on extraction), `EstablishedClientSession.bindPostHandshakeStorage`, `tls_nonblocking.Buffers.reassembly` (for `tls_nonblocking.Client`; `SocketClient` has no reassembly storage), or `tls_std.Config.post_handshake_reassembly_storage`. Without a buffer, a fragmented post-handshake message still fails with `error.UnexpectedEof`; the wrappers default to no buffer and expose the option where an application is willing to pay the storage.

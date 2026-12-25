@@ -8,19 +8,25 @@ evidence; a later commit inherits nothing automatically.
 
 ## The claim
 
-`tls` is in production use as a Sans-I/O TLS 1.3 engine. The last full
-production qualification is `8814f1e55642a7ce73841779ca0b25e530d31ef8`. It
-passed the conformance, consumer, resource, and recovery gates, and two
-downstream consumers run it. The v0.11.0 and v0.11.1 candidates (`de4fb15` and
-`f8c0e05`) passed the consumer compatibility gate against handoff and z53;
-their records are `docs/research/CONSUMER_GATE/20261225-launchpad-de4fb15/` and
-`docs/research/CONSUMER_GATE/20261225-launchpad-f8c0e05/`. Those gates did not
-repeat the conformance, resource, or recovery gates, so `8814f1e` remains the
-last full qualification. No committed consumer record exists for v0.7.0
-through v0.10.0. Features added after `8814f1e` are outside its qualification:
-the October 2026 audit fixes (#153-#163), ML-DSA (#245), standalone ML-KEM
-groups (#258), P-521/SHA-512 (#237), the v0.10.0 state and record rewrite
-(#269-#275), and the December 2026 audit fixes.
+`tls` is in production use as a Sans-I/O TLS 1.3 engine. The current full
+qualification for the repository gate set is
+`404ec40a1ce86ee46b0277edfd28f8725c016ae5`. It passed CI run `51862683236`
+(x86_64, aarch64 native, macOS, BoringSSL, integrations, and distribution),
+the consumer gate against handoff `c37657b` and z53 `ae6310c`
+(`docs/research/CONSUMER_GATE/20261225-launchpad-404ec40/`), tlsfuzzer and the
+chain fixture in CI, native TLS-Anvil client run `51863209990` and server run
+`51863212595` with the `p521` credential, and fuzz run `51863216017` including
+the native differential X.509 oracle binary. The September 2026 `8814f1e`
+record additionally ran a bounded private handoff resource/recovery profile;
+that profile was not repeated for `404ec40`, and its limits remain in the
+limits below. The v0.11.0 and v0.11.1 consumer records remain at
+`docs/research/CONSUMER_GATE/20261225-launchpad-de4fb15/` and
+`docs/research/CONSUMER_GATE/20261225-launchpad-f8c0e05/`. No committed
+consumer record exists for v0.7.0 through v0.10.0. Features added after
+`8814f1e` and verified for `404ec40` include the October 2026 audit fixes
+(#153-#163), ML-DSA (#245), standalone ML-KEM groups (#258), P-521/SHA-512
+(#237), the v0.10.0 state and record rewrite (#269-#275), the December 2026
+audit fixes, and the gap-closure changes in `404ec40`.
 
 Qualification is per commit and per profile. It does not travel to a later
 commit because the branch moved.
@@ -34,11 +40,12 @@ findings are fixed in `73a412d`, `76e0f81`, `b59ed08`, `d4b59b0`, `68f926d`,
 and `d460811`, with a verification pass at `d4cd2f8` closing the two medium
 regressions and low residue. Native runs in the x86_64 and aarch64 Linux CI
 lanes, the TLS-Anvil client and server workflows, tlsfuzzer, and the native
-fuzz job; current run records are in the evidence log. The only committed
-native-vs-libcrypto AEAD capture (`94957db`, `launchpad` Neoverse-V3) predates
-crypto v0.1.0 and is historical; a local re-measurement at `39b8473` on the same
-host showed native about 0.70-0.77x the OpenSSL 3.5.9 time under host load,
-which is not a publishable capture. Native keeps the documented constraints:
+fuzz job; current run records are in the evidence log. The committed
+native-vs-libcrypto AEAD capture at `346a8cd` (`launchpad` Neoverse-V3, n=10,
+500ms, load average 1.02) shows native at 0.70-0.77x the OpenSSL 3.5.9 time in
+`docs/research/perf/20261225-214140-launchpad-aead-backends/`; the older
+`94957db` capture predates crypto v0.1.0 and is historical. Native keeps the
+documented constraints:
 vendored `fastp`/`fastpq` stack, lazy-init, speculative-store-bypass, and work
 pool obligations below. Production builds may select `native`, `openssl`,
 `aws-lc`, or `boringssl`.
@@ -54,9 +61,11 @@ callers must disable speculative store bypass process-wide; this library does
 not provide that call. `fastp` keeps a process-global pool of eight work slots
 and falls back to `std.heap.page_allocator` for a work area of about 70 KiB when
 all slots are busy, so not every native primitive buffer is caller-owned. The
-crypto package's Valgrind constant-time suite covers fastp P-384/P-521 signing
-on its x86_64 lane; its aarch64 lane skips fastp because Valgrind cannot
-translate the NEON path, and fastpq remains outside that suite. That package's
+crypto package's Valgrind constant-time suite (unreleased after v0.1.0) covers
+fastp P-384/P-521 generic
+NEON signing on aarch64 and only the portable C field on x86_64 (Valgrind's
+CPUID has no ADX, so MULX/AVX2/IFMA assembly variants are outside it); fastpq
+remains outside that suite. That package's
 readiness page lists the limits. Choosing a libcrypto backend does
 not move ECDSA P-256/P-384 or Ed25519 signing, RSA or Ed25519 verification, or
 P-521 signing (fastp) out of tree.
@@ -91,7 +100,7 @@ CertificateVerify.
 | Session resumption | Partial | The engine, `tls.ticket` stateless AES-256-GCM sealer/opener/`KeyRing`, and `tls_nonblocking` client and server flows are proven in byte-stream tests covering issuance, resumption without server certificates, ticket age encoding, unknown-key and expiry fallbacks, key rotation, pipelined application data, unanswered ticket discard, and small `record_size_limit` skipping (#244). `SessionTicket.encode`/`decode`/`decodeView` pack the active fields into a compact versioned encoding (161 bytes for a typical 92-byte identity, 1,094 worst case) and `ClientHandshake.PskStart.resumption_view` resumes from the borrowed view without materializing the 1,096-byte struct; unit and in-memory resumption tests cover round-trips, malformed inputs, and resuming a server-issued ticket from compact bytes (#272). Persistence, key-rotation scheduling, and replay policy remain yours. |
 | 0-RTT early data | Partial | Offer, accept, and reject are proven; native and auto tlsfuzzer conversations gate bounded decline skipping, skip-budget exhaustion, missing EndOfEarlyData, and ALPN/exact-suite mismatch; accept is gated on the RFC 8446 §4.2.10 exact-suite, ALPN, and first-identity checks; ticket-age and anti-replay policy are yours, and the engine default is off |
 | Caller-driven readiness server | Proven | `tls_nonblocking.Server` has byte-stream and OpenSSL tests on Linux. It validates credential DER once at `Credentials.init`, selects pre-validated credentials by SNI, and extracts `EstablishedSession` at `handshake_complete`; tests destroy retired DER and private-key storage before application data and a KeyUpdate round-trip while a replacement generation handshakes. The footprint gate reports the compact connection separately from pooled `HandshakeScratch`, including full-sized, 8 KiB ring, transient-TX, and detached-idle layouts. Byte-stream tests transfer 64 KiB through 8 KiB permanent and transient TX buffers, detach and reattach idle storage, and exercise caller-owned overflow slots for 16 KiB application records and large ClientHellos, including pool exhaustion and reuse. Overflow slots are acquired only once the small ring is full, so a 5-byte pre-auth header holds nothing; a peer that fills the ring can still hold a slot until the record completes or the connection is torn down, and callers must enforce a per-connection read/handshake deadline. `write()` queues `KeyUpdate(update_not_requested)` and returns `WouldBlock` without accepting plaintext when the TX key is at the AEAD usage-limit threshold; `next()` also queues it before application output. HTTP's `main` branch pins `tls` v0.9.0; the committed HTTP CI record is still run `49653060815` at `ae4efee` (bound to `tls` v0.6.1), and no committed HTTP run covers the v0.9.0 pin. |
-| Caller-driven readiness client | Proven | `tls_nonblocking.Client` has in-memory handshake, ALPN, partial-write, and close_notify tests against `tls_nonblocking.Server`. `SocketClient` retains its loopback coverage. OpenSSL `s_server` tests run in the integration gate. Seven-byte reads and three-byte writes fragment the handshake and application data. The exchange verifies the generated certificate and hostname, negotiates `h2`, and transfers data in both directions. It also transfers data before and after a KeyUpdate. The request arrives while inbound plaintext remains partially consumed. OpenSSL's trace must contain the client's `update_not_requested` response. A disjoint ALPN test requires the exact OpenSSL `no_application_protocol` peer alert. Both directions send authenticated `close_notify`. `ClientHandshake.extractEstablished()` produces the compact `EstablishedClientSession` (248 B OpenSSL, 1,248 native aarch64, against `ClientHandshake`'s 1,768 / 3,456); unit tests pin that its connected events, KeyUpdate responses, rollback, flood caps, and post-handshake `NewSessionTicket`/`deriveSessionTicket` match the handshake engine, including SHA-384 and SNI/ALPN tickets and full reference-identity binding for address literals. Integration tests also poison and reuse the released client scratch for a concurrent handshake while the first session stays live, pin an address-literal host ticket that omits SNI, and cover `Client.deinit()` mid-handshake, after failure, after establish, and repeatedly; `tls_std` tests reuse one client `Scratch` across two open connections with retained peer chains. `Client.Options.key_log` exports NSS key-log lines and wipes retained secrets on establish, failure (after flushing derived lines), or teardown. `tls_nonblocking.Client.init()` takes a worker `HandshakeScratch` and releases it at `handshake_complete` (`Client` to 408 B OpenSSL / 1,408 B native aarch64); `SocketClient.init()` keeps that scratch on its stack, leaving a finished socket at 33,968 B OpenSSL / 34,976 B native aarch64; `tls_std.Client.connect()` takes a worker `Scratch` and finishes at 66,824 B OpenSSL / 67,840 B native aarch64, with the `Writer` buffering inside the single record output buffer and encrypting in place instead of carrying a duplicate 16 KiB TX staging buffer (#273). `tls_std` and `tls_nonblocking` send `KeyUpdate(update_not_requested)` automatically one record before the TX AEAD usage limit; a client-facing peer `KeyUpdate` response is answered under the TX lease instead of poisoning a racing writer, and fatal `tls_std` read errors latch and send the mapped alert. `zig build footprint` reports the `Client`, `EstablishedClientSession`, scratch, and `SocketClient` storage (aarch64-linux). HTTP's `main` branch pins `tls` v0.9.0; its consumer evidence remains run `49653060815` at `ae4efee`, bound to `tls` v0.6.1, not this commit. |
+| Caller-driven readiness client | Proven | `tls_nonblocking.Client` has in-memory handshake, ALPN, partial-write, and close_notify tests against `tls_nonblocking.Server`. `SocketClient` retains its loopback coverage. OpenSSL `s_server` tests run in the integration gate. Seven-byte reads and three-byte writes fragment the handshake and application data. The exchange verifies the generated certificate and hostname, negotiates `h2`, and transfers data in both directions. It also transfers data before and after a KeyUpdate. The request arrives while inbound plaintext remains partially consumed. OpenSSL's trace must contain the client's `update_not_requested` response. A disjoint ALPN test requires the exact OpenSSL `no_application_protocol` peer alert. Both directions send authenticated `close_notify`. `ClientHandshake.extractEstablished()` produces the compact `EstablishedClientSession` (256 B OpenSSL, 1,248 native aarch64, against `ClientHandshake`'s 1,776 / 3,456); unit tests pin that its connected events, KeyUpdate responses, rollback, flood caps, and post-handshake `NewSessionTicket`/`deriveSessionTicket` match the handshake engine, including SHA-384 and SNI/ALPN tickets and full reference-identity binding for address literals. Integration tests also poison and reuse the released client scratch for a concurrent handshake while the first session stays live, pin an address-literal host ticket that omits SNI, and cover `Client.deinit()` mid-handshake, after failure, after establish, and repeatedly; `tls_std` tests reuse one client `Scratch` across two open connections with retained peer chains. `Client.Options.key_log` exports NSS key-log lines and wipes retained secrets on establish, failure (after flushing derived lines), or teardown. `tls_nonblocking.Client.init()` takes a worker `HandshakeScratch` and releases it at `handshake_complete` (`Client` to 416 B OpenSSL / 1,408 B native aarch64); `SocketClient.init()` keeps that scratch on its stack, leaving a finished socket at 33,984 B OpenSSL / 34,976 B native aarch64; `tls_std.Client.connect()` takes a worker `Scratch` and finishes at 66,832 B OpenSSL / 67,840 B native aarch64, with the `Writer` buffering inside the single record output buffer and encrypting in place instead of carrying a duplicate 16 KiB TX staging buffer (#273). `tls_std` and `tls_nonblocking` send `KeyUpdate(update_not_requested)` automatically one record before the TX AEAD usage limit; a client-facing peer `KeyUpdate` response is answered under the TX lease instead of poisoning a racing writer, and fatal `tls_std` read errors latch and send the mapped alert. `zig build footprint` reports the `Client`, `EstablishedClientSession`, scratch, and `SocketClient` storage (aarch64-linux). HTTP's `main` branch pins `tls` v0.9.0; its consumer evidence remains run `49653060815` at `ae4efee`, bound to `tls` v0.6.1, not this commit. |
 | kTLS | Proven | Linux only; key export and the kernel data plane |
 | C ABI | Partial | Client lifecycle: init, start, handle_record, complete_write, send_application_data, send_alert, deinit, plus the flattened event and the alert mapping; see `include/baskingspot_tls.h`. `conformance/src/anvil_client_c.c` drives a full handshake, application-data echo, KeyUpdate, and close_notify through the published `libbaskingspot_tls.a`, and the `anvil-client-c` job in `.github/workflows/tls-anvil-client.yml` grades it with the same strict TLS-Anvil client parent report as the Zig harness on OpenSSL, AWS-LC, and BoringSSL. The lane passed on all three backends in run `50067049579` at `47882c7` and run `51603330841` at `3757be8`; in the latter the three C summaries report 437/437 finished, 92 passed, 6 expected failed, and 0 unexpected skips. No raw C ABI capture is committed and no run covers the fixed HEAD. `just conformance/ci` compiles the harness through the conformance build, so a broken symbol surface fails the PR gate. The Zig harness imports the engine directly, so a layout or `callconv(.c)` mistake is invisible to it (#256). `baskingspot_tls_client_init_insecure` does not authenticate the server; only the insecure initializer exists in the published C header, and `handle_record` returns `BASKINGSPOT_TLS_ERR_BUFFER_TOO_SHORT` after in-place processing when `out` is smaller than a full record, which is not retryable. Server shims, record-buffer access, and certificate verification are still absent from C. |
 | TLS 1.2, DTLS, Windows | Out of scope | Not coming |
@@ -167,12 +176,19 @@ the insecure no-chain-anchor mode. Conformance covers P-521 in both OpenSSL
 interop directions and in a tlsfuzzer P-521 server handshake on the native and
 auto-detected libcrypto lanes. The native TLS-Anvil server workflow accepts a
 `p521` credential and passed with it in run `51847379849` at `d8e1266` (437/437
-finished, 105 passed, 175 expected skipped, 0 unexpected skipped); the client
-TLS-Anvil matrix does not force P-521 server credentials, and no crypto-package
-constant-time run covers the fastp engine. Under Linux arm64 Memcheck,
-`scripts/check-memory.sh` passes `--skip=P-521` because Valgrind cannot
-translate the fastp NEON engine; the x86_64 lane runs the P-521 tests under
-Memcheck.
+finished, 105 passed, 175 expected skipped, 0 unexpected skipped), repeated at
+`404ec40` in run `51863212595` with the same counts and `0` failed. The client TLS-Anvil suite now derives P-521 leaf
+chains whenever the client offers `ECDSA_SHA512` (patched
+`CertificateDerivation.filterEcdsaPublicKeyGroups`; see
+`conformance/scripts/anvil-chain-provider-patch/NOTICE.md`). Client run
+`51863209990` at `404ec40` finished 437/437 with 92 passed, 6 expected_failed
+(DSA-root certificate combinations, now including P-521 leaves), 134
+expected_skipped, and 0 unexpected; every RSA-root and ECDSA-root P-521 case
+succeeded. The crypto package's Memcheck suite runs fastp P-384/P-521 deterministic
+signing on aarch64 generic NEON and on the x86_64 portable C field; MULX/AVX2/
+IFMA assembly variants are outside it. Under Linux arm64 Memcheck this repo's
+`scripts/check-memory.sh` still passes `--skip=P-521` for the tls-level P-521
+handshake tests, while the x86_64 lane runs them.
 
 The libcrypto backend covers AEAD, SHA-2, key exchange, ML-KEM, RSA-PSS
 signing, ML-DSA, and ECDSA verification for the three TLS schemes (#183, #245).
@@ -378,13 +394,15 @@ The row is reported on its own.
   and native TLS-Anvil client and server workflows; its fuzz root includes the
   stateful handshake and name-constraints/SAN targets, and the differential
   X.509 chain target runs in the separate `-Dnative-oracle` binary. P-521 has
-  OpenSSL interop in both roles, a tlsfuzzer server handshake, and native
-  TLS-Anvil server coverage with the `p521` credential; client TLS-Anvil selects
-  P-521 certificate chains when the client offers ECDSA_SHA512, and the crypto
-  package's x86_64 memcheck lane covers fastp P-384/P-521 deterministic
-  signing. P-521 tests run under x86_64 Memcheck and are skipped under Linux
-  arm64 Memcheck (`--skip=P-521`) because Valgrind cannot translate the fastp
-  NEON engine; the crypto package records the same aarch64 disposition.
+  OpenSSL interop in both roles, a tlsfuzzer server handshake, native TLS-Anvil
+  server coverage with the `p521` credential, and client TLS-Anvil coverage
+  through the patched certificate derivation. The crypto package's Memcheck
+  suite (unreleased after v0.1.0) runs fastp P-384/P-521 signing on aarch64
+  generic NEON and on x86_64 portable C; MULX/AVX2/IFMA assembly variants are
+  outside it. This tls commit pins crypto v0.1.0, so those crypto changes are
+  not inherited until the pin moves. P-521 tests run under x86_64 Memcheck and
+  are skipped under Linux arm64 Memcheck (`--skip=P-521`) because Valgrind
+  cannot translate fastp's NEON engine at the tls layer.
 - **The hardware matrix.** AMD, Graviton4, and Intel Macs are not measured. The
   claims cover the three n=10 TLS captures and the `launchpad` Neoverse-V3
   captures (TLS application data and historical native AEAD).
