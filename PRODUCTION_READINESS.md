@@ -11,9 +11,10 @@ evidence; a later commit inherits nothing automatically.
 `tls` is in production use as a Sans-I/O TLS 1.3 engine. The last full
 production qualification is `8814f1e55642a7ce73841779ca0b25e530d31ef8`. It
 passed the conformance, consumer, resource, and recovery gates, and two
-downstream consumers run it. The v0.11.0 release candidate `de4fb15` passed the
-consumer compatibility gate against handoff and z53; its record is
-`docs/research/CONSUMER_GATE/20261225-launchpad-de4fb15/`. That gate did not
+downstream consumers run it. The v0.11.0 and v0.11.1 candidates (`de4fb15` and
+`d996c36`) passed the consumer compatibility gate against handoff and z53;
+their records are `docs/research/CONSUMER_GATE/20261225-launchpad-de4fb15/` and
+`docs/research/CONSUMER_GATE/20261225-launchpad-d996c36/`. Those gates did not
 repeat the conformance, resource, or recovery gates, so `8814f1e` remains the
 last full qualification. No committed consumer record exists for v0.7.0
 through v0.10.0. Features added after `8814f1e` are outside its qualification:

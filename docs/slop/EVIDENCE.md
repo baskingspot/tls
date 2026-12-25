@@ -39,6 +39,11 @@ Zig 0.17.1, OpenSSL 3.5.9.
   (1,146 passed, 8 skipped), core root 16 passed, native socket-interop root 27
   tests (26 passed, 1 skipped); `just fuzz-native 1000` passed; `just
   check-approved-builds` passed; `just conformance/ci-native` passed.
+- **v0.11.1 consumer qualification.** `just qualify-candidate d996c36 ...`
+  passed full against handoff `c37657b` and z53 `ae6310c`; the record is
+  `docs/research/CONSUMER_GATE/20261225-launchpad-d996c36/`. The release
+  workflow `51817304189` runs this commit's CI before it may create the
+  v0.11.1 tag and release.
 
 ## 2026-12-25 crypto v0.1.0 pin, December audit, and fixes
 
