@@ -9,7 +9,8 @@
 //! - Bounds-check DER element parsing so malformed certificate lengths return
 //!   CertificateFieldHasInvalidLength instead of panicking on out-of-bounds access.
 //! - Name-constraints parsing and enforcement (RFC 5280 §4.2.1.10).
-//! - DNS-fallback-to-CN for hostname and name-constraint checking (RFC 5280 §4.2.1.10).
+//! - DNS fallback to Common Name for name-constraint checking only; hostname
+//!   verification uses DNS-ID subjectAltName entries (RFC 5280 §4.2.1.10).
 
 const std = @import("std");
 const crypto = std.crypto;
@@ -978,9 +979,35 @@ pub const Parsed = struct {
             32 => 16,
             else => return error.CertificateFieldHasInvalidLength,
         };
-        if (address.len != mask_start) return false;
-
-        for (address, subtree[0..mask_start], subtree[mask_start..]) |addr, base, mask| {
+        const ipv4_mapped_prefix = [12]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
+        // RFC 4291 §2.2.3 — an IPv4-mapped IPv6 SAN is the IPv4 address
+        // for a constraint expressed in IPv4 form, and an IPv4 SAN also
+        // matches a constraint expressed in IPv4-mapped IPv6 form.
+        if (mask_start == 4) {
+            const effective: []const u8 = switch (address.len) {
+                4 => address,
+                16 => if (mem.eql(u8, address[0..12], &ipv4_mapped_prefix))
+                    address[12..]
+                else
+                    return false,
+                else => return false,
+            };
+            for (effective, subtree[0..4], subtree[4..]) |addr, base, mask| {
+                if ((addr & mask) != (base & mask)) return false;
+            }
+            return true;
+        }
+        var mapped: [16]u8 = undefined;
+        const effective: []const u8 = switch (address.len) {
+            16 => address,
+            4 => blk: {
+                @memcpy(mapped[0..12], &ipv4_mapped_prefix);
+                @memcpy(mapped[12..], address);
+                break :blk mapped[0..];
+            },
+            else => return false,
+        };
+        for (effective, subtree[0..16], subtree[16..]) |addr, base, mask| {
             if ((addr & mask) != (base & mask)) return false;
         }
         return true;
@@ -1224,33 +1251,27 @@ pub const Parsed = struct {
         ip4: [4]u8,
         ip6: [16]u8,
 
-        /// RFC 4291 §2.2.3 — an IPv4-mapped address is the IPv4 address, so it
-        /// is compared as one. Text that parses as neither literal is a DNS
-        /// name, which is the only reason this cannot fail.
+        /// Text that parses as neither literal is a DNS name, which is the
+        /// only reason this cannot fail. IPv4 and IPv6 references stay in
+        /// their own textual family; an IPv4-mapped IPv6 literal is an IPv6
+        /// reference and does not match a four-octet SAN.
         fn fromText(host_name: []const u8) ReferenceIdentity {
             if (stdx.net.Ip4.parse(host_name)) |ip4| {
                 return .{ .ip4 = ip4.bytes };
             } else |_| {}
             if (stdx.net.Ip6Address.parse(host_name, 0)) |ip6| {
-                if (stdx.net.Ip4.fromIp6(ip6)) |ip4| return .{ .ip4 = ip4.bytes };
                 return .{ .ip6 = ip6.bytes };
             } else |_| {}
             return .{ .dns = host_name };
         }
 
         /// An iPAddress entry is the address in network byte order: four
-        /// octets for IPv4 and sixteen for IPv6. A DNS reference has no
-        /// iPAddress form, and an address has no dNSName form.
+        /// octets for IPv4 and sixteen for IPv6. Matching never crosses the
+        /// two forms, and a DNS reference has no iPAddress form.
         fn matchesIpAddress(self: ReferenceIdentity, san: []const u8) bool {
-            const ipv4_mapped_prefix = [12]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
             return switch (self) {
                 .dns => false,
-                .ip4 => |octets| switch (san.len) {
-                    4 => mem.eql(u8, san, &octets),
-                    16 => mem.eql(u8, san[0..12], &ipv4_mapped_prefix) and
-                        mem.eql(u8, san[12..], &octets),
-                    else => false,
-                },
+                .ip4 => |octets| san.len == 4 and mem.eql(u8, san, &octets),
                 .ip6 => |octets| san.len == 16 and mem.eql(u8, san, &octets),
             };
         }
@@ -1437,9 +1458,10 @@ test "Parsed.verifyHostName matches an IPv6 reference against a sixteen-octet SA
     try testing.expectError(error.CertificateHostMismatch, parsed.verifyHostName("2001:db8::2"));
 }
 
-// RFC 4291 §2.2.3 — an IPv4-mapped address is the IPv4 address, so it matches
-// either SAN form, and an IPv4 reference matches a mapped SAN.
-test "Parsed.verifyHostName treats an IPv4-mapped address as its IPv4 address" {
+// RFC 9525 §6.2.1 — an iPAddress SAN matches only a reference in the same
+// address family: a sixteen-octet mapped SAN does not match a dotted-quad
+// reference, and a four-octet SAN does not match a mapped literal.
+test "Parsed.verifyHostName keeps IPv4-mapped IPv6 addresses in their own family" {
     const mapped = "\x30\x12\x87\x10\x00\x00\x00\x00\x00\x00\x00\x00" ++
         "\x00\x00\xff\xff\x7F\x00\x00\x01";
     const parsed_mapped = parsedForNameConstraintsTest(
@@ -1449,7 +1471,10 @@ test "Parsed.verifyHostName treats an IPv4-mapped address as its IPv4 address" {
         .empty,
         false,
     );
-    try parsed_mapped.verifyHostName("127.0.0.1");
+    try testing.expectError(
+        error.CertificateHostMismatch,
+        parsed_mapped.verifyHostName("127.0.0.1"),
+    );
     try parsed_mapped.verifyHostName("::ffff:127.0.0.1");
 
     const four_octet = "\x30\x06\x87\x04\x7F\x00\x00\x01";
@@ -1460,7 +1485,11 @@ test "Parsed.verifyHostName treats an IPv4-mapped address as its IPv4 address" {
         .empty,
         false,
     );
-    try parsed_four.verifyHostName("::ffff:127.0.0.1");
+    try parsed_four.verifyHostName("127.0.0.1");
+    try testing.expectError(
+        error.CertificateHostMismatch,
+        parsed_four.verifyHostName("::ffff:127.0.0.1"),
+    );
 }
 
 // RFC 9525 §6.2.1 — the two forms never cross-match: an address is not a
@@ -1983,6 +2012,262 @@ fn parsedForNameConstraintsTest(
     };
 }
 
+fn tbsTailOffset(bytes: []const u8, tbs: der.Element) !u32 {
+    const version_elem = try der.Element.parse(bytes, tbs.slice.start);
+    const serial_number = if (@as(u8, @bitCast(version_elem.identifier)) == 0xa0)
+        try der.Element.parse(bytes, version_elem.slice.end)
+    else
+        version_elem;
+    const tbs_signature = try der.Element.parse(bytes, serial_number.slice.end);
+    const issuer = try der.Element.parse(bytes, tbs_signature.slice.end);
+    const validity = try der.Element.parse(bytes, issuer.slice.end);
+    const not_before = try der.Element.parse(bytes, validity.slice.start);
+    const not_after = try der.Element.parse(bytes, not_before.slice.end);
+    const subject = try der.Element.parse(bytes, not_after.slice.end);
+    const pub_key_info = try der.Element.parse(bytes, subject.slice.end);
+    return pub_key_info.slice.end;
+}
+
+fn writeDerLength(out: []u8, pos: *usize, len: usize) void {
+    if (len < 0x80) {
+        out[pos.*] = @intCast(len);
+        pos.* += 1;
+    } else if (len <= 0xff) {
+        out[pos.*] = 0x81;
+        out[pos.* + 1] = @intCast(len);
+        pos.* += 2;
+    } else {
+        out[pos.*] = 0x82;
+        out[pos.* + 1] = @intCast(len >> 8);
+        out[pos.* + 2] = @intCast(len & 0xff);
+        pos.* += 3;
+    }
+}
+
+/// Insert `fields` into the TBS tail, before an existing [3] extensions field
+/// (or at the end when there is none), and rebuild the outer certificate.
+fn insertTbsTailFields(out: []u8, cert_der: []const u8, fields: []const u8) ![]const u8 {
+    const outer = try der.Element.parse(cert_der, 0);
+    const tbs = try der.Element.parse(cert_der, outer.slice.start);
+    var pos = try tbsTailOffset(cert_der, tbs);
+    var insert_at = tbs.slice.end;
+    while (pos < tbs.slice.end) {
+        const field = try der.Element.parse(cert_der, pos);
+        if (field.identifier.class == .context_specific and
+            @backingInt(field.identifier.tag) == 3)
+        {
+            insert_at = pos;
+            break;
+        }
+        pos = field.slice.end;
+    }
+    const tbs_content = cert_der[tbs.slice.start..tbs.slice.end];
+    const insert_rel = insert_at - tbs.slice.start;
+    const new_tbs_content_len = tbs_content.len + fields.len;
+    const tbs_header_len: usize = if (new_tbs_content_len < 0x80)
+        2
+    else if (new_tbs_content_len <= 0xff)
+        3
+    else
+        4;
+    const new_tbs_len = tbs_header_len + new_tbs_content_len;
+    const outer_rest = cert_der[tbs.slice.end..outer.slice.end];
+    const new_outer_content_len = new_tbs_len + outer_rest.len;
+    const outer_header_len: usize = if (new_outer_content_len < 0x80)
+        2
+    else if (new_outer_content_len <= 0xff)
+        3
+    else
+        4;
+    if (outer_header_len + new_outer_content_len > out.len) return error.NoSpaceLeft;
+
+    var o: usize = 0;
+    out[o] = 0x30;
+    o += 1;
+    writeDerLength(out, &o, new_outer_content_len);
+    if (o != outer_header_len) return error.Unexpected;
+    out[o] = 0x30;
+    o += 1;
+    writeDerLength(out, &o, new_tbs_content_len);
+    if (o - outer_header_len != tbs_header_len) return error.Unexpected;
+    @memcpy(out[o..][0..insert_rel], tbs_content[0..insert_rel]);
+    o += insert_rel;
+    @memcpy(out[o..][0..fields.len], fields);
+    o += fields.len;
+    @memcpy(out[o..][0 .. tbs_content.len - insert_rel], tbs_content[insert_rel..]);
+    o += tbs_content.len - insert_rel;
+    @memcpy(out[o..][0..outer_rest.len], outer_rest);
+    o += outer_rest.len;
+    return out[0..o];
+}
+
+const unique_id_issuer_1 = "\x81\x02\x00\x00";
+const unique_id_subject_2 = "\x82\x02\x00\x00";
+const unique_id_both = unique_id_issuer_1 ++ unique_id_subject_2;
+
+// RFC 5280 §4.1.2.8 — optional issuerUniqueID [1] and subjectUniqueID [2]
+// precede extensions [3]. They must not hide KeyUsage, EKU, or SAN.
+test "parse: unique IDs before extensions still expose KU, EKU, and SAN" {
+    const fixtures = @import("fixtures");
+    var buf: [4096]u8 = undefined;
+    const cert_der = try insertTbsTailFields(&buf, &fixtures.server_ecdsa_cert_der, unique_id_both);
+    const parsed = try (Certificate{ .buffer = cert_der, .index = 0 }).parse();
+    try testing.expect(parsed.key_usage_slice.end > parsed.key_usage_slice.start);
+    try testing.expect(parsed.ext_key_usage_slice.end > parsed.ext_key_usage_slice.start);
+    try testing.expect(parsed.subject_alt_name_slice.end > parsed.subject_alt_name_slice.start);
+    try parsed.verifyHostName("ztls.server.test");
+    try testing.expect(try parsed.allowsKeyUsage(0));
+    try testing.expect(try parsed.allowsExtKeyUsage(
+        &[_]u8{ 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01 },
+    ));
+}
+
+// RFC 5280 §4.2 — a unique ID must not make the parser skip critical
+// extensions, including an unknown critical extension.
+test "parse: unique IDs do not skip critical extensions" {
+    const fixtures = @import("fixtures");
+    for ([_][]const u8{
+        unique_id_issuer_1,
+        unique_id_subject_2,
+        unique_id_both,
+    }) |ids| {
+        var buf: [4096]u8 = undefined;
+        const cert_der = try insertTbsTailFields(&buf, &fixtures.extension_critical_der, ids);
+        try testing.expectError(
+            error.CertificateUnsupportedCriticalExtension,
+            (Certificate{ .buffer = cert_der, .index = 0 }).parse(),
+        );
+    }
+}
+
+// RFC 5280 §4.1.2.8 — the TBS tail accepts only [1], [2], [3] in order, each
+// at most once, and rejects anything else.
+test "parse: malformed unique ID tails are rejected" {
+    const fixtures = @import("fixtures");
+    const bad_fields = [_][]const u8{
+        "\x82\x02\x00\x00\x81\x02\x00\x00", // [2] before [1]
+        "\x81\x02\x00\x00\x81\x02\x00\x00", // duplicate [1]
+        "\x80\x02\x00\x00", // unknown [0]
+        "\x83\x02\x00\x00", // primitive [3]
+    };
+    for (bad_fields) |fields| {
+        var buf: [4096]u8 = undefined;
+        const cert_der = try insertTbsTailFields(&buf, &fixtures.server_ecdsa_cert_der, fields);
+        try testing.expectError(
+            error.CertificateFieldHasWrongDataType,
+            (Certificate{ .buffer = cert_der, .index = 0 }).parse(),
+        );
+    }
+    var empty_buf: [4096]u8 = undefined;
+    const empty_id_cert = try insertTbsTailFields(
+        &empty_buf,
+        &fixtures.server_ecdsa_cert_der,
+        "\x81\x00", // empty BIT STRING content
+    );
+    try testing.expectError(
+        error.CertificateHasInvalidBitString,
+        (Certificate{ .buffer = empty_id_cert, .index = 0 }).parse(),
+    );
+}
+
+// GIVEN a valid signature whose r or s is one byte shorter than the scalar,
+// appending an extra leading zero is non-minimal DER. std's fromDer accepts
+// it; every std-fallback ECDSA chain verification must reject it as
+// CertificateSignatureInvalid, including mixed curve/hash pairings.
+fn padFirstDerInteger(out: []u8, encoded: []const u8, scalar_length: usize) ?[]const u8 {
+    if (encoded.len < 8 or encoded[0] != 0x30 or encoded[1] != encoded.len - 2) return null;
+    var i: usize = 2;
+    var o: usize = 2;
+    @memcpy(out[0..2], encoded[0..2]);
+    var padded = false;
+    for (0..2) |_| {
+        if (i + 2 > encoded.len or encoded[i] != 0x02) return null;
+        const len: usize = encoded[i + 1];
+        if (len == 0 or i + 2 + len > encoded.len) return null;
+        const body = encoded[i + 2 ..][0..len];
+        if (!padded and len < scalar_length and body[0] & 0x80 == 0) {
+            if (o + 3 + len > out.len) return null;
+            out[o] = 0x02;
+            out[o + 1] = @intCast(len + 1);
+            out[o + 2] = 0x00;
+            @memcpy(out[o + 3 ..][0..len], body);
+            o += 3 + len;
+            padded = true;
+        } else {
+            if (o + 2 + len > out.len) return null;
+            @memcpy(out[o..][0 .. 2 + len], encoded[i..][0 .. 2 + len]);
+            o += 2 + len;
+        }
+        i += 2 + len;
+    }
+    if (i != encoded.len or !padded or o - 2 >= 0x80) return null;
+    out[1] = @intCast(o - 2);
+    return out[0..o];
+}
+
+fn expectPaddedDerRejected(
+    comptime Curve: type,
+    comptime Hash: type,
+    comptime named_curve: NamedCurve,
+    seed_bytes: []const u8,
+) !void {
+    const Ecdsa = crypto.sign.ecdsa.Ecdsa(Curve, Hash);
+    const msg = "strict ECDSA DER test message";
+    const scalar_len = Curve.scalar.encoded_length;
+    if (seed_bytes.len != scalar_len) return error.TestUnexpectedResult;
+    var seed: [scalar_len]u8 = undefined;
+    @memcpy(&seed, seed_bytes);
+    const kp = Ecdsa.KeyPair.generateDeterministic(seed) catch return error.TestUnexpectedResult;
+    const sig = kp.sign(msg, null) catch return error.TestUnexpectedResult;
+    var der_buf: [Ecdsa.Signature.der_encoded_length_max]u8 = undefined;
+    const sig_der = sig.toDer(&der_buf);
+    var padded_buf: [Ecdsa.Signature.der_encoded_length_max + 2]u8 = undefined;
+    const padded = padFirstDerInteger(&padded_buf, sig_der, scalar_len) orelse
+        return error.TestUnexpectedResult;
+
+    const uncompressed = kp.public_key.toUncompressedSec1();
+    const compressed = kp.public_key.toCompressedSec1();
+    for ([_][]const u8{ &uncompressed, &compressed }) |pub_key| {
+        const algo: Parsed.PubKeyAlgo = .{ .X9_62_id_ecPublicKey = named_curve };
+        try verify_ecdsa(Hash, msg, sig_der, algo, pub_key);
+        try testing.expectError(
+            error.CertificateSignatureInvalid,
+            verify_ecdsa(Hash, msg, padded, algo, pub_key),
+        );
+    }
+}
+
+// RFC 3279 §2.2.1 — chain ECDSA signatures on the std fallback are strict
+// DER, matching the backend path for every curve/hash width pairing.
+test "verify_ecdsa: padded DER rejected for matched and mixed curve/hash pairings" {
+    // Deterministic seeds chosen so one signature INTEGER is shorter than the
+    // scalar width, leaving room for a non-minimal leading zero pad.
+    try expectPaddedDerRejected(
+        crypto.ecc.P256,
+        crypto.hash.sha2.Sha256,
+        .X9_62_prime256v1,
+        &.{ 187, 204, 221, 238, 255, 16, 33, 50, 67, 84, 101, 118, 135, 152, 169, 186, 203, 220, 237, 254, 15, 32, 49, 66, 83, 100, 117, 134, 151, 168, 185, 202 },
+    );
+    try expectPaddedDerRejected(
+        crypto.ecc.P256,
+        crypto.hash.sha2.Sha384,
+        .X9_62_prime256v1,
+        &.{ 38, 55, 72, 89, 106, 123, 140, 157, 174, 191, 208, 225, 242, 3, 20, 37, 54, 71, 88, 105, 122, 139, 156, 173, 190, 207, 224, 241, 2, 19, 36, 53 },
+    );
+    try expectPaddedDerRejected(
+        crypto.ecc.P384,
+        crypto.hash.sha2.Sha384,
+        .secp384r1,
+        &.{ 58, 75, 92, 109, 126, 143, 160, 177, 194, 211, 228, 245, 6, 23, 40, 57, 74, 91, 108, 125, 142, 159, 176, 193, 210, 227, 244, 5, 22, 39, 56, 73, 90, 107, 124, 141, 158, 175, 192, 209, 226, 243, 4, 21, 38, 55, 72, 89 },
+    );
+    try expectPaddedDerRejected(
+        crypto.ecc.P384,
+        crypto.hash.sha2.Sha256,
+        .secp384r1,
+        &.{ 128, 145, 162, 179, 196, 213, 230, 247, 8, 25, 42, 59, 76, 93, 110, 127, 144, 161, 178, 195, 212, 229, 246, 7, 24, 41, 58, 75, 92, 109, 126, 143, 160, 177, 194, 211, 228, 245, 6, 23, 40, 57, 74, 91, 108, 125, 142, 159 },
+    );
+}
+
 // RFC 5280 §4.2.1.10 — permitted dNSName subtrees constrain subordinate DNS SANs.
 test "Parsed.verifyNameConstraints: DNS permitted subtree" {
     const constraints = "\x30\x11\xA0\x0F\x30\x0D\x82\x0Bexample.com";
@@ -2079,8 +2364,9 @@ test "Parsed.verifyNameConstraints: zero-length excluded dNSName rejects any DNS
 }
 
 // RFC 5280 §4.2.1.10 — the zero-length exclusion also binds the Common Name
-// used by the SAN-absent hostname fallback (#154).
-test "Parsed.verifyNameConstraints: zero-length excluded dNSName rejects CN fallback" {
+// that name-constraint checking uses when SAN is absent (#154). Hostname
+// verification itself never falls back to Common Name.
+test "Parsed.verifyNameConstraints: zero-length excluded dNSName rejects SAN-absent Common Name" {
     const constraints = "\x30\x06\xA1\x04\x30\x02\x82\x00";
     const common_name = "victim.example";
     const ca = parsedForNameConstraintsTest(
@@ -2209,7 +2495,7 @@ test "Parsed.verifyNameConstraints: wildcard SAN under excluded ancestors" {
         const leaf = parsedForNameConstraintsTest(
             san,
             .empty,
-            .{ .start = 0, .end = san.len },
+            .{ .start = 0, .end = @intCast(san.len) },
             .empty,
             false,
         );
@@ -2326,9 +2612,10 @@ test "Parsed.verifyNameConstraints: mixed DNS SAN violation is rejected" {
     );
 }
 
-// RFC 5280 §4.2.1.10 — when subjectAltName is absent, tls applies DNS
-// constraints to the Common Name used by its TLS hostname fallback.
-test "Parsed.verifyNameConstraints: DNS common name fallback" {
+// RFC 5280 §4.2.1.10 — when subjectAltName is absent, name-constraint
+// checking applies DNS constraints to the subject Common Name. Hostname
+// verification itself never falls back to Common Name.
+test "Parsed.verifyNameConstraints: DNS Common Name when SAN is absent" {
     const constraints = "\x30\x11\xA0\x0F\x30\x0D\x82\x0Bexample.com";
     const common_name = "ok.example.com";
     const ca = parsedForNameConstraintsTest(
@@ -2363,6 +2650,96 @@ test "Parsed.verifyNameConstraints: IP permitted subnet" {
         san,
         .empty,
         .{ .start = 0, .end = san.len },
+        .empty,
+        false,
+    );
+    try ca.verifyNameConstraints(leaf);
+}
+
+const ipv4_excluded_10_8 = "\x30\x0E\xA1\x0C\x30\x0A\x87\x08\x0A\x00\x00\x00\xFF\x00\x00\x00";
+const ipv4_permitted_10_8 = "\x30\x0E\xA0\x0C\x30\x0A\x87\x08\x0A\x00\x00\x00\xFF\x00\x00\x00";
+const ip_san_10_0_0_1 = "\x30\x06\x87\x04\x0A\x00\x00\x01";
+const ip_san_mapped_10_0_0_1 = "\x30\x12\x87\x10\x00\x00\x00\x00\x00\x00\x00\x00" ++
+    "\x00\x00\xFF\xFF\x0A\x00\x00\x01";
+const ip_san_mapped_192_0_2_1 = "\x30\x12\x87\x10\x00\x00\x00\x00\x00\x00\x00\x00" ++
+    "\x00\x00\xFF\xFF\xC0\x00\x02\x01";
+
+// RFC 5280 §4.2.1.10, RFC 4291 §2.2.3 — an IPv4-mapped IPv6 SAN is the IPv4
+// address for a constraint expressed in IPv4 form. An excluded IPv4 subtree
+// must reject the same address spelled as a mapped IPv6 SAN.
+test "Parsed.verifyNameConstraints: excluded IPv4 subtree binds IPv4-mapped SAN" {
+    const ca = parsedForNameConstraintsTest(
+        ipv4_excluded_10_8,
+        .{ .start = 0, .end = ipv4_excluded_10_8.len },
+        .empty,
+        .empty,
+        true,
+    );
+    for ([_][]const u8{ ip_san_10_0_0_1, ip_san_mapped_10_0_0_1 }) |san| {
+        const leaf = parsedForNameConstraintsTest(
+            san,
+            .empty,
+            .{ .start = 0, .end = @intCast(san.len) },
+            .empty,
+            false,
+        );
+        try testing.expectError(
+            error.CertificateNameConstraintViolation,
+            ca.verifyNameConstraints(leaf),
+        );
+    }
+}
+
+// RFC 5280 §4.2.1.10, RFC 4291 §2.2.3 — the same normalization applies to a
+// permitted IPv4 subtree: mapped SANs inside pass, mapped SANs outside fail.
+test "Parsed.verifyNameConstraints: permitted IPv4 subtree binds IPv4-mapped SAN" {
+    const ca = parsedForNameConstraintsTest(
+        ipv4_permitted_10_8,
+        .{ .start = 0, .end = ipv4_permitted_10_8.len },
+        .empty,
+        .empty,
+        true,
+    );
+    for ([_][]const u8{ ip_san_10_0_0_1, ip_san_mapped_10_0_0_1 }) |san| {
+        const leaf = parsedForNameConstraintsTest(
+            san,
+            .empty,
+            .{ .start = 0, .end = @intCast(san.len) },
+            .empty,
+            false,
+        );
+        try ca.verifyNameConstraints(leaf);
+    }
+    const outside = parsedForNameConstraintsTest(
+        ip_san_mapped_192_0_2_1,
+        .empty,
+        .{ .start = 0, .end = ip_san_mapped_192_0_2_1.len },
+        .empty,
+        false,
+    );
+    try testing.expectError(
+        error.CertificateNameConstraintViolation,
+        ca.verifyNameConstraints(outside),
+    );
+}
+
+// RFC 5280 §4.2.1.10, RFC 4291 §2.2.3 — an IPv4-mapped IPv6 constraint also
+// covers the four-octet IPv4 spelling of the same address.
+test "Parsed.verifyNameConstraints: IPv4-mapped IPv6 subtree binds IPv4 SAN" {
+    const constraints = "\x30\x26\xA0\x24\x30\x22\x87\x20" ++
+        "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xFF\xFF\x0A\x00\x00\x00" ++
+        "\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x00\x00\x00";
+    const ca = parsedForNameConstraintsTest(
+        constraints,
+        .{ .start = 0, .end = constraints.len },
+        .empty,
+        .empty,
+        true,
+    );
+    const leaf = parsedForNameConstraintsTest(
+        ip_san_10_0_0_1,
+        .empty,
+        .{ .start = 0, .end = ip_san_10_0_0_1.len },
         .empty,
         false,
     );
@@ -2568,36 +2945,80 @@ fn requireCertificateSequence(element: der.Element) ParseError!void {
         return error.CertificateFieldHasWrongDataType;
 }
 
+fn parseBounded(
+    bytes: []const u8,
+    index: u32,
+    parent_end: u32,
+) ParseError!der.Element {
+    if (index > parent_end) return error.CertificateFieldHasInvalidLength;
+    const element = try der.Element.parse(bytes, index);
+    if (element.slice.end > parent_end) return error.CertificateFieldHasInvalidLength;
+    return element;
+}
+
 pub fn parse(cert: Certificate) ParseError!Parsed {
     const cert_bytes = cert.buffer;
     const certificate = try der.Element.parse(cert_bytes, cert.index);
     try requireCertificateSequence(certificate);
-    const tbs_certificate = try der.Element.parse(cert_bytes, certificate.slice.start);
+    // The outer SEQUENCE must fill the caller's certificate slice: trailing
+    // bytes are unsigned output and would let two DER strings verify as one
+    // certificate.
+    if (certificate.slice.end != cert_bytes.len) return error.CertificateFieldHasInvalidLength;
+    const tbs_certificate = try parseBounded(
+        cert_bytes,
+        certificate.slice.start,
+        certificate.slice.end,
+    );
     try requireCertificateSequence(tbs_certificate);
-    const version_elem = try der.Element.parse(cert_bytes, tbs_certificate.slice.start);
+    const version_elem = try parseBounded(
+        cert_bytes,
+        tbs_certificate.slice.start,
+        tbs_certificate.slice.end,
+    );
     const version = try parseVersion(cert_bytes, version_elem);
     const serial_number = if (@as(u8, @bitCast(version_elem.identifier)) == 0xa0)
-        try der.Element.parse(cert_bytes, version_elem.slice.end)
+        try parseBounded(cert_bytes, version_elem.slice.end, tbs_certificate.slice.end)
     else
         version_elem;
     // RFC 5280, section 4.1.2.3:
     // "This field MUST contain the same algorithm identifier as
     // the signatureAlgorithm field in the sequence Certificate."
-    const tbs_signature = try der.Element.parse(cert_bytes, serial_number.slice.end);
+    const tbs_signature = try parseBounded(
+        cert_bytes,
+        serial_number.slice.end,
+        tbs_certificate.slice.end,
+    );
     try requireCertificateSequence(tbs_signature);
-    const issuer = try der.Element.parse(cert_bytes, tbs_signature.slice.end);
-    const validity = try der.Element.parse(cert_bytes, issuer.slice.end);
-    const not_before = try der.Element.parse(cert_bytes, validity.slice.start);
+    const issuer = try parseBounded(
+        cert_bytes,
+        tbs_signature.slice.end,
+        tbs_certificate.slice.end,
+    );
+    const validity = try parseBounded(cert_bytes, issuer.slice.end, tbs_certificate.slice.end);
+    const not_before = try parseBounded(cert_bytes, validity.slice.start, validity.slice.end);
     const not_before_utc = try parseTime(cert, not_before);
-    const not_after = try der.Element.parse(cert_bytes, not_before.slice.end);
+    const not_after = try parseBounded(cert_bytes, not_before.slice.end, validity.slice.end);
     const not_after_utc = try parseTime(cert, not_after);
-    const subject = try der.Element.parse(cert_bytes, validity.slice.end);
+    const subject = try parseBounded(
+        cert_bytes,
+        validity.slice.end,
+        tbs_certificate.slice.end,
+    );
 
-    const pub_key_info = try der.Element.parse(cert_bytes, subject.slice.end);
-    const pub_key_signature_algorithm = try der.Element.parse(cert_bytes, pub_key_info.slice.start);
-    const pub_key_algo_elem = try der.Element.parse(
+    const pub_key_info = try parseBounded(
+        cert_bytes,
+        subject.slice.end,
+        tbs_certificate.slice.end,
+    );
+    const pub_key_signature_algorithm = try parseBounded(
+        cert_bytes,
+        pub_key_info.slice.start,
+        pub_key_info.slice.end,
+    );
+    const pub_key_algo_elem = try parseBounded(
         cert_bytes,
         pub_key_signature_algorithm.slice.start,
+        pub_key_signature_algorithm.slice.end,
     );
     const pub_key_algo: Parsed.PubKeyAlgo = switch (try parseAlgorithmCategory(
         cert_bytes,
@@ -2629,7 +3050,11 @@ pub fn parse(cert: Certificate) ParseError!Parsed {
             //   -- implicitCurve   NULL
             //   -- specifiedCurve  SpecifiedECDomain
             // }
-            const params_elem = try der.Element.parse(cert_bytes, pub_key_algo_elem.slice.end);
+            const params_elem = try parseBounded(
+                cert_bytes,
+                pub_key_algo_elem.slice.end,
+                pub_key_signature_algorithm.slice.end,
+            );
             const named_curve = try parseNamedCurve(cert_bytes, params_elem);
             break :pub_key_algo .{ .X9_62_id_ecPublicKey = named_curve };
         },
@@ -2652,7 +3077,11 @@ pub fn parse(cert: Certificate) ParseError!Parsed {
             break :ml_dsa_public_key .ml_dsa_87;
         },
     };
-    const pub_key_elem = try der.Element.parse(cert_bytes, pub_key_signature_algorithm.slice.end);
+    const pub_key_elem = try parseBounded(
+        cert_bytes,
+        pub_key_signature_algorithm.slice.end,
+        pub_key_info.slice.end,
+    );
     const pub_key = try parseBitString(cert, pub_key_elem);
 
     // The same walk the public `subjectAttributes` iterator exposes, so the
@@ -2663,10 +3092,59 @@ pub fn parse(cert: Certificate) ParseError!Parsed {
         if (entry.attribute == .commonName) common_name = entry.value;
     }
 
-    const sig_algo = try der.Element.parse(cert_bytes, tbs_certificate.slice.end);
+    const sig_algo = try parseBounded(
+        cert_bytes,
+        tbs_certificate.slice.end,
+        certificate.slice.end,
+    );
+    try requireCertificateSequence(sig_algo);
     const signature_algorithm = try parseSignatureAlgorithmIdentifier(cert_bytes, sig_algo);
-    const sig_elem = try der.Element.parse(cert_bytes, sig_algo.slice.end);
+    const sig_elem = try parseBounded(cert_bytes, sig_algo.slice.end, certificate.slice.end);
     const signature = try parseBitString(cert, sig_elem);
+    if (sig_elem.slice.end != certificate.slice.end)
+        return error.CertificateFieldHasInvalidLength;
+    if (!mem.eql(
+        u8,
+        cert_bytes[tbs_signature.slice.start..tbs_signature.slice.end],
+        cert_bytes[sig_algo.slice.start..sig_algo.slice.end],
+    )) {
+        return error.CertificateFieldHasWrongDataType;
+    }
+
+    // RFC 5280 §4.1.2.8 — the TBS tail is optional issuerUniqueID [1],
+    // subjectUniqueID [2], extensions [3], in that order and at most once.
+    // Anything else (or a duplicate/out-of-order field) is rejected.
+    var extensions_elem: ?der.Element = null;
+    {
+        var tail_pos = pub_key_info.slice.end;
+        var last_tag: u8 = 0;
+        while (tail_pos < tbs_certificate.slice.end) {
+            const field = try parseBounded(cert_bytes, tail_pos, tbs_certificate.slice.end);
+            if (field.identifier.class != .context_specific)
+                return error.CertificateFieldHasWrongDataType;
+            const tag: u8 = @backingInt(field.identifier.tag);
+            if (tag < 1 or tag > 3 or tag <= last_tag)
+                return error.CertificateFieldHasWrongDataType;
+            switch (tag) {
+                1, 2 => {
+                    if (field.identifier.pc != .primitive)
+                        return error.CertificateFieldHasWrongDataType;
+                    if (field.slice.end == field.slice.start)
+                        return error.CertificateHasInvalidBitString;
+                    if (cert_bytes[field.slice.start] > 7)
+                        return error.CertificateHasInvalidBitString;
+                },
+                3 => {
+                    if (field.identifier.pc != .constructed)
+                        return error.CertificateFieldHasWrongDataType;
+                    extensions_elem = field;
+                },
+                else => unreachable,
+            }
+            last_tag = tag;
+            tail_pos = field.slice.end;
+        }
+    }
 
     // Extensions
     var subject_alt_name_slice = der.Element.Slice.empty;
@@ -2676,18 +3154,15 @@ pub fn parse(cert: Certificate) ParseError!Parsed {
     var name_constraints_critical = false;
     var is_ca = false;
     var basic_constraints_path_len: ?u8 = null;
-    ext: {
-        if (version == .v1)
-            break :ext;
-
-        if (pub_key_info.slice.end >= tbs_certificate.slice.end)
-            break :ext;
-
-        const outer_extensions = try der.Element.parse(cert_bytes, pub_key_info.slice.end);
-        if (outer_extensions.identifier.tag != .bitstring)
-            break :ext;
-
-        const extensions = try der.Element.parse(cert_bytes, outer_extensions.slice.start);
+    if (extensions_elem) |outer_extensions| {
+        const extensions = try parseBounded(
+            cert_bytes,
+            outer_extensions.slice.start,
+            outer_extensions.slice.end,
+        );
+        try requireCertificateSequence(extensions);
+        if (extensions.slice.end != outer_extensions.slice.end)
+            return error.CertificateFieldHasInvalidLength;
 
         // Only processed extensions can overwrite parsed policy state. Recognition
         // is semantic for these five: obsolete X.509v1 and modern PKIX OID forms
@@ -2695,10 +3170,19 @@ pub fn parse(cert: Certificate) ParseError!Parsed {
         var seen_extensions: std.EnumSet(ExtensionId) = .empty;
         var ext_i = extensions.slice.start;
         while (ext_i < extensions.slice.end) {
-            const extension = try der.Element.parse(cert_bytes, ext_i);
+            const extension = try parseBounded(cert_bytes, ext_i, extensions.slice.end);
+            try requireCertificateSequence(extension);
             ext_i = extension.slice.end;
-            const oid_elem = try der.Element.parse(cert_bytes, extension.slice.start);
-            const critical_elem = try der.Element.parse(cert_bytes, oid_elem.slice.end);
+            const oid_elem = try parseBounded(
+                cert_bytes,
+                extension.slice.start,
+                extension.slice.end,
+            );
+            const critical_elem = try parseBounded(
+                cert_bytes,
+                oid_elem.slice.end,
+                extension.slice.end,
+            );
             const extension_critical = critical_elem.identifier.tag == .boolean;
             if (extension_critical and critical_elem.slice.end - critical_elem.slice.start != 1)
                 return error.CertificateFieldHasWrongDataType;
@@ -2725,7 +3209,9 @@ pub fn parse(cert: Certificate) ParseError!Parsed {
             const ext_bytes_elem = if (!extension_critical)
                 critical_elem
             else
-                try der.Element.parse(cert_bytes, critical_elem.slice.end);
+                try parseBounded(cert_bytes, critical_elem.slice.end, extension.slice.end);
+            if (ext_bytes_elem.slice.end != extension.slice.end)
+                return error.CertificateFieldHasInvalidLength;
             switch (ext_id) {
                 .subject_alt_name => {
                     // RFC 5280 §4.2.1.6 — SubjectAltName is a GeneralNames
@@ -3235,15 +3721,29 @@ fn parseSignatureAlgorithmIdentifier(
         return error.CertificateFieldHasWrongDataType;
     const oid_bytes = bytes[algo_elem.slice.start..algo_elem.slice.end];
     if (Algorithm.map.get(oid_bytes)) |alg| {
-        // RFC 9881 §2 — the ML-DSA AlgorithmIdentifier parameters field MUST
-        // be absent. A NULL is the encoding an RSA-minded generator reaches
-        // for, and accepting it would admit two spellings of one algorithm.
+        if (algo_elem.slice.end > sig_algo.slice.end)
+            return error.CertificateFieldHasInvalidLength;
         switch (alg) {
-            .ml_dsa_44, .ml_dsa_65, .ml_dsa_87 => {
+            // RFC 9881 §2 and RFC 8410 §4 — ML-DSA and Ed25519
+            // AlgorithmIdentifier parameters MUST be absent.
+            .ml_dsa_44, .ml_dsa_65, .ml_dsa_87, .curveEd25519 => {
                 if (algo_elem.slice.end != sig_algo.slice.end)
                     return error.CertificateFieldHasWrongDataType;
             },
-            else => {},
+            // RFC 3279 / RFC 5480 — the classic RSA and ECDSA signature
+            // algorithms admit no parameter beyond an optional NULL.
+            else => {
+                if (algo_elem.slice.end != sig_algo.slice.end) {
+                    const params = try der.Element.parse(bytes, algo_elem.slice.end);
+                    if (params.slice.end != sig_algo.slice.end)
+                        return error.CertificateFieldHasInvalidLength;
+                    if (params.identifier.class != .universal or
+                        params.identifier.tag != .null or
+                        params.identifier.pc != .primitive or
+                        params.slice.start != params.slice.end)
+                        return error.CertificateFieldHasWrongDataType;
+                }
+            },
         }
         return alg;
     }
@@ -3618,6 +4118,27 @@ fn verify_ecdsa(
     }
 }
 
+/// Strict RFC 3279 DER: SEQUENCE of two positive minimal INTEGERs bounded by
+/// the curve's scalar length. std's `Signature.fromDer` accepts leading zero
+/// padding and missing sign pads, so the std fallback must apply the same
+/// canonicality rule as the backend verifier.
+fn isCanonicalEcdsaDer(comptime scalar_length: usize, encoded: []const u8) bool {
+    if (encoded.len < 8 or encoded.len > 127) return false;
+    if (encoded[0] != 0x30 or encoded[1] != encoded.len - 2) return false;
+    var i: usize = 2;
+    for (0..2) |_| {
+        if (i + 2 > encoded.len or encoded[i] != 0x02) return false;
+        const len: usize = encoded[i + 1];
+        i += 2;
+        if (len == 0 or len > scalar_length + 1 or i + len > encoded.len) return false;
+        const body = encoded[i..][0..len];
+        if (body[0] & 0x80 != 0) return false;
+        if (len > 1 and body[0] == 0 and body[1] & 0x80 == 0) return false;
+        i += len;
+    }
+    return i == encoded.len;
+}
+
 fn verify_ecdsa_std(
     comptime curve: NamedCurve,
     comptime Hash: type,
@@ -3625,6 +4146,13 @@ fn verify_ecdsa_std(
     encoded_sig: []const u8,
     sec1_pub_key: []const u8,
 ) Parsed.VerifyError!void {
+    const scalar_length: usize = switch (curve) {
+        .X9_62_prime256v1 => 32,
+        .secp384r1 => 48,
+        .secp521r1 => 66,
+    };
+    if (!isCanonicalEcdsaDer(scalar_length, encoded_sig))
+        return error.CertificateSignatureInvalid;
     const Ecdsa = crypto.sign.ecdsa.Ecdsa(curve.Curve(), Hash);
     const sig = Ecdsa.Signature.fromDer(encoded_sig) catch |err| switch (err) {
         error.InvalidEncoding => return error.CertificateSignatureInvalid,
@@ -3771,7 +4299,12 @@ pub const der = struct {
             }
 
             const len_size: u7 = @truncate(size_byte);
-            if (len_size > @sizeOf(u32) or i + len_size > bytes.len) {
+            if (len_size == 0 or len_size > @sizeOf(u32) or i + len_size > bytes.len) {
+                return error.CertificateFieldHasInvalidLength;
+            }
+            // X.690 §8.1.3.5 — long-form lengths are minimally encoded: no
+            // leading zero octet and no value that fits the short form.
+            if (len_size > 1 and bytes[i] == 0) {
                 return error.CertificateFieldHasInvalidLength;
             }
 
@@ -3780,6 +4313,7 @@ pub const der = struct {
             while (i < end_i) : (i += 1) {
                 long_form_size = (long_form_size << 8) | bytes[i];
             }
+            if (long_form_size < 0x80) return error.CertificateFieldHasInvalidLength;
 
             const end = i + long_form_size;
             if (end > bytes.len or end > std.math.maxInt(u32)) return error.CertificateFieldHasInvalidLength;

@@ -23,6 +23,7 @@ const buffer = stdx.buffer;
 const capabilities = @import("capabilities.zig");
 const Certificate = @import("certificate_parser.zig");
 const certificate_policy = @import("certificate_policy.zig");
+const der_mod = @import("der.zig");
 const extension_type = @import("extension_type.zig");
 const ExtensionType = extension_type.ExtensionType;
 const fuzz_compat = @import("fuzz_compat.zig");
@@ -214,8 +215,19 @@ pub fn parseClientChain(
         if (list_end - r.end < ext_len) return error.UnexpectedEof;
         try parseCertificateEntryExtensions(r.assumeReadSlice(ext_len));
 
+        if (!der_mod.validCertificate(cert_der))
+            return error.CertificateFieldHasInvalidLength;
         const cert: Certificate = .{ .buffer = cert_der, .index = 0 };
         const parsed = try cert.parse();
+        if (cert_index == 0) {
+            switch (parsed.pub_key_algo) {
+                // RFC 8446 §4.2.3 — rsa_pss_rsae_* requires rsaEncryption.
+                // A leaf with an RSASSA-PSS SPKI cannot use any advertised
+                // CertificateVerify scheme.
+                .rsassa_pss => return error.CertificateSignatureAlgorithmUnsupported,
+                else => {},
+            }
+        }
         chain.append(parsed) catch return error.CertificateChainTooLong;
 
         if (cert_index == 0) {
@@ -244,16 +256,18 @@ pub fn parseClientChain(
     if (r.end != list_end) return error.UnexpectedEof;
 
     if (chain.constSlice().len == 0) return error.EmptyCertificateList;
-    try verifyChainCertificateSignatureAlgorithms(
-        chain.constSlice(),
-        policy.certificate_signature_schemes,
-    );
     if (policy.bundle) |bundle| {
         const anchored = try anchorChain(
             bundle,
             chain.constSlice(),
             policy.now_sec,
             policy.leaf_usage,
+        );
+        try verifyChainCertificateSignatureAlgorithms(
+            chain.constSlice(),
+            policy.certificate_signature_schemes,
+            anchored.anchor,
+            anchored.top,
         );
         try verifyChainPathLength(chain.constSlice(), anchored.anchor, anchored.top);
         try verifyChainNameConstraints(chain.constSlice(), anchored.anchor);
@@ -264,6 +278,12 @@ pub fn parseClientChain(
         // path; a presented self-signed root behaves like an anchor because
         // §6.1.4(l) never charges a self-issued certificate budget while
         // §6.1.4(m) still applies its constraint.
+        try verifyChainCertificateSignatureAlgorithms(
+            chain.constSlice(),
+            policy.certificate_signature_schemes,
+            null,
+            chain.constSlice().len - 1,
+        );
         try verifyChainPathLength(chain.constSlice(), null, chain.constSlice().len - 1);
         try verifyChainNameConstraints(chain.constSlice(), null);
     }
@@ -399,8 +419,19 @@ pub fn parse(msg: []const u8, policy: Policy) ParseError![]const u8 {
         if (list_end - r.end < ext_len) return error.UnexpectedEof;
         try parseCertificateEntryExtensions(r.assumeReadSlice(ext_len));
 
+        if (!der_mod.validCertificate(cert_der))
+            return error.CertificateFieldHasInvalidLength;
         const cert: Certificate = .{ .buffer = cert_der, .index = 0 };
         const parsed = try cert.parse();
+        if (cert_index == 0) {
+            switch (parsed.pub_key_algo) {
+                // RFC 8446 §4.2.3 — rsa_pss_rsae_* requires rsaEncryption.
+                // A leaf with an RSASSA-PSS SPKI cannot use any advertised
+                // CertificateVerify scheme.
+                .rsassa_pss => return error.CertificateSignatureAlgorithmUnsupported,
+                else => {},
+            }
+        }
         chain.append(parsed) catch return error.CertificateChainTooLong;
 
         if (cert_index == 0) {
@@ -428,16 +459,18 @@ pub fn parse(msg: []const u8, policy: Policy) ParseError![]const u8 {
     if (r.end != list_end) return error.UnexpectedEof;
 
     if (chain.constSlice().len == 0) return error.EmptyCertificateList;
-    try verifyChainCertificateSignatureAlgorithms(
-        chain.constSlice(),
-        policy.certificate_signature_schemes,
-    );
     if (policy.bundle) |bundle| {
         const anchored = try anchorChain(
             bundle,
             chain.constSlice(),
             policy.now_sec,
             policy.leaf_usage,
+        );
+        try verifyChainCertificateSignatureAlgorithms(
+            chain.constSlice(),
+            policy.certificate_signature_schemes,
+            anchored.anchor,
+            anchored.top,
         );
         try verifyChainPathLength(chain.constSlice(), anchored.anchor, anchored.top);
         try verifyChainNameConstraints(chain.constSlice(), anchored.anchor);
@@ -448,6 +481,12 @@ pub fn parse(msg: []const u8, policy: Policy) ParseError![]const u8 {
         // path; a presented self-signed root behaves like an anchor because
         // §6.1.4(l) never charges a self-issued certificate budget while
         // §6.1.4(m) still applies its constraint.
+        try verifyChainCertificateSignatureAlgorithms(
+            chain.constSlice(),
+            policy.certificate_signature_schemes,
+            null,
+            chain.constSlice().len - 1,
+        );
         try verifyChainPathLength(chain.constSlice(), null, chain.constSlice().len - 1);
         try verifyChainNameConstraints(chain.constSlice(), null);
     }
@@ -463,10 +502,12 @@ pub const ChainSignatureSchemesError = error{
 
 /// RFC 8446 §4.2.3, §4.4.2.2 — parse a configured certificate chain and return
 /// the set of signature schemes the peer must accept to verify it. The leaf
-/// (index 0) is always included, matching `parse`; subsequent self-signed
-/// certificates (presented trust anchors) are exempt. Malformed DER or
-/// unsupported signature algorithms fail loudly so callers surface bad
-/// credentials at configuration time rather than failing every handshake.
+/// (index 0) is always included, matching `parse`; only an actual self-signed
+/// certificate (subject equals issuer and its own public key verifies its
+/// signature) is exempt as a presented trust anchor. A merely self-issued
+/// intermediate must still satisfy the policy. Malformed DER or unsupported
+/// signature algorithms fail loudly so callers surface bad credentials at
+/// configuration time rather than failing every handshake.
 pub fn chainRequiredSignatureSchemes(
     certs_der: []const []const u8,
 ) ChainSignatureSchemesError!OfferedCertificateSchemes {
@@ -475,13 +516,23 @@ pub fn chainRequiredSignatureSchemes(
     for (certs_der, 0..) |cert_der, index| {
         const cert: Certificate = .{ .buffer = cert_der, .index = 0 };
         const parsed = cert.parse() catch return error.InvalidCertificate;
-        if (index > 0 and mem.eql(u8, parsed.subject(), parsed.issuer())) continue;
+        if (index > 0 and isSelfSigned(parsed)) continue;
         const scheme = certificate_policy.certificateSignatureScheme(
             parsed.signature_algorithm,
         ) orelse return error.UnsupportedCertificateSignatureAlgorithm;
         required.insert(scheme);
     }
     return required;
+}
+
+/// RFC 5280 §6.1 / RFC 8446 §4.4.2.2 — a self-signed certificate is one whose
+/// subject and issuer match *and* whose own public key verifies its signature.
+/// Name equality alone is a self-issued certificate, not a trust anchor.
+fn isSelfSigned(cert: Certificate.Parsed) bool {
+    if (!mem.eql(u8, cert.subject(), cert.issuer())) return false;
+    const now = std.math.cast(i64, cert.validity.not_before) orelse return false;
+    cert.verify(cert, now) catch return false;
+    return true;
 }
 
 /// RFC 8446 §4.2.3, §4.4.2.2 — return true when every validated certificate in
@@ -494,12 +545,26 @@ pub fn chainMatchesSignatureSchemes(
     return offered.containsAll(required);
 }
 
+fn isSameAnchor(cert: Certificate.Parsed, anchor: Certificate.Parsed) bool {
+    return mem.eql(u8, cert.subject(), anchor.subject()) and
+        mem.eql(u8, cert.pubKey(), anchor.pubKey());
+}
+
+/// RFC 8446 §4.4.2.2 to §4.2.3 — check the signature algorithm of every
+/// in-path certificate (indices 0..top). Certificates above `top` are not in
+/// the path, and the selected anchor itself (identified by subject and public
+/// key) is exempt; a merely self-issued in-path certificate is not.
 fn verifyChainCertificateSignatureAlgorithms(
     chain: []const Certificate.Parsed,
     certificate_signature_schemes: []const SignatureScheme,
+    anchor: ?Certificate.Parsed,
+    top: usize,
 ) PolicyError!void {
-    for (chain) |cert| {
-        if (mem.eql(u8, cert.subject(), cert.issuer())) continue;
+    for (chain, 0..) |cert, index| {
+        if (index > top) continue;
+        if (anchor) |selected| {
+            if (isSameAnchor(cert, selected)) continue;
+        }
         try certificate_policy.verifyCertificateSignatureAlgorithm(
             cert.signature_algorithm,
             certificate_signature_schemes,
@@ -1524,6 +1589,247 @@ test "parse: validates leaf-intermediate-root chain" {
         testPolicy(.{ .bundle = &bundle, .now_sec = 1_780_300_000, .host_name = "chain.test" }),
     );
     try testing.expect(pub_key.len > 0);
+}
+
+fn writeTestDerSequence(out: []u8, content: []const u8) ![]const u8 {
+    const header_len: usize = if (content.len < 0x80)
+        2
+    else if (content.len <= 0xff)
+        3
+    else
+        4;
+    if (header_len + content.len > out.len) return error.NoSpaceLeft;
+    out[0] = 0x30;
+    if (content.len < 0x80) {
+        out[1] = @intCast(content.len);
+    } else if (content.len <= 0xff) {
+        out[1] = 0x81;
+        out[2] = @intCast(content.len);
+    } else {
+        out[1] = 0x82;
+        out[2] = @intCast(content.len >> 8);
+        out[3] = @intCast(content.len & 0xff);
+    }
+    @memcpy(out[header_len..][0..content.len], content);
+    return out[0 .. header_len + content.len];
+}
+
+const ValidTimeField = enum { not_before, not_after };
+
+fn patchCertificateTime(
+    out: []u8,
+    cert_der: []const u8,
+    which: ValidTimeField,
+    replacement: *const [13]u8,
+) ![]const u8 {
+    @memcpy(out[0..cert_der.len], cert_der);
+    const cert = out[0..cert_der.len];
+    const outer = try Certificate.der.Element.parse(cert, 0);
+    const tbs = try Certificate.der.Element.parse(cert, outer.slice.start);
+    const version = try Certificate.der.Element.parse(cert, tbs.slice.start);
+    const serial = if (@as(u8, @bitCast(version.identifier)) == 0xa0)
+        try Certificate.der.Element.parse(cert, version.slice.end)
+    else
+        version;
+    const tbs_sig = try Certificate.der.Element.parse(cert, serial.slice.end);
+    const issuer = try Certificate.der.Element.parse(cert, tbs_sig.slice.end);
+    const validity = try Certificate.der.Element.parse(cert, issuer.slice.end);
+    const not_before = try Certificate.der.Element.parse(cert, validity.slice.start);
+    const not_after = try Certificate.der.Element.parse(cert, not_before.slice.end);
+    const target = switch (which) {
+        .not_before => not_before,
+        .not_after => not_after,
+    };
+    if (target.slice.end - target.slice.start != replacement.len) return error.Unexpected;
+    @memcpy(cert[target.slice.start..][0..replacement.len], replacement);
+    return cert;
+}
+
+// RFC 5280 §6.1 / L2 — an anchor loaded while valid must stop authenticating
+// once it expires or before it becomes valid.
+test "findVerifiedIssuerInBundle checks anchor validity against now" {
+    const load_now: i64 = 1_780_300_000;
+    const verify_now: i64 = 1_800_000_000;
+    var copy: [fixtures.chain_root_der.len]u8 = undefined;
+    const expired = try patchCertificateTime(
+        &copy,
+        &fixtures.chain_root_der,
+        .not_after,
+        "270101000000Z",
+    );
+    {
+        var bundle: Certificate.Bundle = empty_bundle;
+        defer bundle.deinit(testing.allocator);
+        try addCertFromFixtureDer(&bundle, expired, load_now);
+        var buf: [4096]u8 = undefined;
+        try testing.expectError(
+            error.CertificateExpired,
+            parse(
+                buildCertChainMsg(&buf, &.{ chainLeafDer(), chainIntermediateDer() }),
+                testPolicy(.{
+                    .bundle = &bundle,
+                    .now_sec = verify_now,
+                    .host_name = "chain.test",
+                }),
+            ),
+        );
+    }
+    const not_yet_valid = try patchCertificateTime(
+        &copy,
+        &fixtures.chain_root_der,
+        .not_before,
+        "280101000000Z",
+    );
+    {
+        var bundle: Certificate.Bundle = empty_bundle;
+        defer bundle.deinit(testing.allocator);
+        try addCertFromFixtureDer(&bundle, not_yet_valid, load_now);
+        var buf: [4096]u8 = undefined;
+        try testing.expectError(
+            error.CertificateNotYetValid,
+            parse(
+                buildCertChainMsg(&buf, &.{ chainLeafDer(), chainIntermediateDer() }),
+                testPolicy(.{
+                    .bundle = &bundle,
+                    .now_sec = verify_now,
+                    .host_name = "chain.test",
+                }),
+            ),
+        );
+    }
+}
+
+// RFC 5280 §4.1 / L3 — the certificate envelope is canonical and fills the
+// supplied cert_data exactly. Trailing bytes, a fourth element, and a
+// non-minimal length are rejected before parsing.
+test "parse: rejects non-canonical certificate envelopes" {
+    const cert_der = fixtureCertDer();
+    const outer = try Certificate.der.Element.parse(cert_der, 0);
+    const outer_content = cert_der[outer.slice.start..outer.slice.end];
+    const policy: Policy = testPolicy(.{
+        .insecure_no_chain_anchor = true,
+        .now_sec = 1_780_300_000,
+        .host_name = "test.local",
+    });
+
+    {
+        var trailing_buf: [2048]u8 = undefined;
+        @memcpy(trailing_buf[0..cert_der.len], cert_der);
+        trailing_buf[cert_der.len] = 0x00;
+        var buf: [4096]u8 = undefined;
+        const msg = buildCertMsg(&buf, trailing_buf[0 .. cert_der.len + 1]);
+        try testing.expectError(error.CertificateFieldHasInvalidLength, parse(msg, policy));
+    }
+    {
+        var content_buf: [2048]u8 = undefined;
+        @memcpy(content_buf[0..outer_content.len], outer_content);
+        content_buf[outer_content.len] = 0x05;
+        content_buf[outer_content.len + 1] = 0x00;
+        var cert_buf: [2048]u8 = undefined;
+        const fourth = try writeTestDerSequence(
+            &cert_buf,
+            content_buf[0 .. outer_content.len + 2],
+        );
+        var buf: [4096]u8 = undefined;
+        const msg = buildCertMsg(&buf, fourth);
+        try testing.expectError(error.CertificateFieldHasInvalidLength, parse(msg, policy));
+    }
+    {
+        // SEQUENCE with a leading zero octet in a three-byte long-form length.
+        var cert_buf: [2048]u8 = undefined;
+        cert_buf[0] = 0x30;
+        cert_buf[1] = 0x83;
+        cert_buf[2] = 0x00;
+        cert_buf[3] = @intCast(outer_content.len >> 8);
+        cert_buf[4] = @intCast(outer_content.len & 0xff);
+        @memcpy(cert_buf[5..][0..outer_content.len], outer_content);
+        var buf: [4096]u8 = undefined;
+        const msg = buildCertMsg(&buf, cert_buf[0 .. 5 + outer_content.len]);
+        try testing.expectError(error.CertificateFieldHasInvalidLength, parse(msg, policy));
+    }
+    {
+        // Re-encode the outer signatureAlgorithm with junk parameters.
+        const tbs = try Certificate.der.Element.parse(cert_der, outer.slice.start);
+        const sig_algo = try Certificate.der.Element.parse(cert_der, tbs.slice.end);
+        const tbs_tlv = cert_der[outer.slice.start..tbs.slice.end];
+        const sig_tlv = cert_der[sig_algo.slice.end..outer.slice.end];
+        const old_alg_content = cert_der[sig_algo.slice.start..sig_algo.slice.end];
+        var alg_content_buf: [256]u8 = undefined;
+        @memcpy(alg_content_buf[0..old_alg_content.len], old_alg_content);
+        alg_content_buf[old_alg_content.len] = 0x04; // OCTET STRING junk params
+        alg_content_buf[old_alg_content.len + 1] = 0x00;
+        var alg_buf: [256]u8 = undefined;
+        const bad_alg = try writeTestDerSequence(
+            &alg_buf,
+            alg_content_buf[0 .. old_alg_content.len + 2],
+        );
+        var content_buf: [2048]u8 = undefined;
+        @memcpy(content_buf[0..tbs_tlv.len], tbs_tlv);
+        @memcpy(content_buf[tbs_tlv.len..][0..bad_alg.len], bad_alg);
+        @memcpy(content_buf[tbs_tlv.len + bad_alg.len ..][0..sig_tlv.len], sig_tlv);
+        var cert_buf: [2048]u8 = undefined;
+        const bad_cert = try writeTestDerSequence(
+            &cert_buf,
+            content_buf[0 .. tbs_tlv.len + bad_alg.len + sig_tlv.len],
+        );
+        var buf: [4096]u8 = undefined;
+        try testing.expectError(
+            error.CertificateFieldHasWrongDataType,
+            parse(buildCertMsg(&buf, bad_cert), policy),
+        );
+    }
+}
+
+// RFC 8446 §4.2.3 — a leaf certificate with an RSASSA-PSS SubjectPublicKeyInfo
+// cannot be used with any rsa_pss_rsae_* CertificateVerify scheme.
+test "parse: rejects RSASSA-PSS SPKI leaves" {
+    var buf: [4096]u8 = undefined;
+    const msg = buildCertMsg(&buf, &fixtures.rsa_pss_spki_cert_der);
+    var policy: Policy = testPolicy(.{
+        .insecure_no_chain_anchor = true,
+        .now_sec = fixtures.public_chain_now_sec,
+        .host_name = "rsa-pss-spki.test",
+    });
+    try testing.expectError(
+        error.CertificateSignatureAlgorithmUnsupported,
+        parse(msg, policy),
+    );
+    policy.leaf_usage = .none;
+    try testing.expectError(
+        error.CertificateSignatureAlgorithmUnsupported,
+        parseClientChain(msg, &.{}, policy),
+    );
+}
+
+// RFC 8446 §4.4.2.2 — a name-only self-issued SHA-1 intermediate is not the
+// anchor and must fail the certificate signature-algorithm policy.
+test "parse: rejects self-issued SHA-1 intermediate" {
+    const now: i64 = 1_800_000_000;
+    var bundle: Certificate.Bundle = empty_bundle;
+    defer bundle.deinit(testing.allocator);
+    try addCertFromFixtureDer(&bundle, &fixtures.self_issued_sha1_root_der, now);
+    var buf: [4096]u8 = undefined;
+    try testing.expectError(
+        error.CertificateSignatureAlgorithmRejected,
+        parse(
+            buildCertChainMsg(&buf, &.{
+                &fixtures.self_issued_sha1_leaf_der,
+                &fixtures.self_issued_sha1_inter_der,
+            }),
+            testPolicy(.{
+                .bundle = &bundle,
+                .now_sec = now,
+                .host_name = "leaf.selfissued.test",
+            }),
+        ),
+    );
+    try testing.expectError(
+        error.UnsupportedCertificateSignatureAlgorithm,
+        chainRequiredSignatureSchemes(&.{
+            &fixtures.self_issued_sha1_leaf_der,
+            &fixtures.self_issued_sha1_inter_der,
+        }),
+    );
 }
 
 // RFC 5280 §6.1, RFC 8446 §4.4.2.2 — every link of a P-384/SHA-384 chain
@@ -2649,13 +2955,14 @@ test "certificate signature policy checks non-self-signed chain certificates" {
     };
     try testing.expectError(
         error.CertificateSignatureAlgorithmRejected,
-        verifyChainCertificateSignatureAlgorithms(&chain, &schemes),
+        verifyChainCertificateSignatureAlgorithms(&chain, &schemes, null, chain.len - 1),
     );
 }
 
-// RFC 8446 §4.4.2.2 — self-signed certificates in the chain are not validated
-// as part of the chain and may use algorithms outside the advertised list.
-test "certificate signature policy skips self-signed chain certificates" {
+// RFC 8446 §4.4.2.2 — a name-only self-issued intermediate is in path and
+// must satisfy the policy. Only the selected anchor itself or certificates
+// above anchored.top are exempt.
+test "certificate signature policy checks self-issued in-path certificates" {
     const schemes = [_]SignatureScheme{.ecdsa_secp256r1_sha256};
     const chain = [_]Certificate.Parsed{
         policyChainCert(
@@ -2671,7 +2978,14 @@ test "certificate signature policy skips self-signed chain certificates" {
             .ecdsa_with_SHA384,
         ),
     };
-    try verifyChainCertificateSignatureAlgorithms(&chain, &schemes);
+    try testing.expectError(
+        error.CertificateSignatureAlgorithmRejected,
+        verifyChainCertificateSignatureAlgorithms(&chain, &schemes, null, chain.len - 1),
+    );
+    // The same self-issued certificate is exempt when it is the selected
+    // anchor (same subject and public key) or above anchored.top.
+    try verifyChainCertificateSignatureAlgorithms(&chain, &schemes, chain[1], 1);
+    try verifyChainCertificateSignatureAlgorithms(&chain, &schemes, null, 0);
 }
 
 // RFC 8446 §4.4.2.2 — chainMatchesSignatureSchemes enforces the leaf and

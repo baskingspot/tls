@@ -3,6 +3,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Io = std.Io;
+const posix = std.posix;
 const testing = std.testing;
 const builtin = @import("builtin");
 
@@ -16,6 +17,8 @@ const anchors = @import("tls_nonblocking").anchors;
 const TransportClient = @import("tls_nonblocking").Client;
 
 const interop_tests = @import("interop_tests.zig");
+
+extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
 
 comptime {
     _ = interop_tests;
@@ -1789,6 +1792,222 @@ test "anchors: random DER never panics" {
     }
 }
 
+fn tempDirPath(tmp: *testing.TmpDir, name: []const u8, buf: []u8) ![]const u8 {
+    return std.mem.print(buf, ".zig-cache/tmp/{s}/{s}", .{ tmp.sub_path[0..], name });
+}
+
+// Audit M6 — ML-DSA roots are unknown to std's Bundle.parseCert; tls must
+// install them itself so an ML-DSA chain can anchor.
+test "anchors: ML-DSA root loads and anchors a chain" {
+    var pem_buf: [32768]u8 = undefined;
+    const pem = try encodePem(&pem_buf, &fixtures.mldsa65_root_der);
+    var bundle = try anchoredBundle(pem, 1_800_000_000);
+    defer bundle.deinit(testing.allocator);
+
+    var msg_buf: [16384]u8 = undefined;
+    const msg = try tls.certificate.encode(&msg_buf, &.{}, &.{
+        &fixtures.mldsa65_leaf_ec_der,
+    });
+    var policy: tls.certificate.Policy = .init;
+    policy.bundle = &bundle;
+    policy.host_name = "localhost";
+    policy.now_sec = 1_800_000_000;
+    const public_key = try tls.certificate.parse(msg, policy);
+    try testing.expect(public_key.len > 0);
+}
+
+// Audit M6 — PSS-signed and PSS-SPKI roots are dropped by std's parser too;
+// tls's parser must recognize both.
+test "anchors: RSASSA-PSS roots load" {
+    const roots = [_][]const u8{
+        &fixtures.rsa_pss_signed_cert_der,
+        &fixtures.rsa_pss_spki_cert_der,
+    };
+    for (roots) |root_der| {
+        var pem_buf: [32768]u8 = undefined;
+        const pem = try encodePem(&pem_buf, root_der);
+        var bundle: Certificate.Bundle = .empty;
+        defer bundle.deinit(testing.allocator);
+        try testing.expectEqual(@as(u32, 1), try anchors.addCertsFromPemBytes(
+            &bundle,
+            testing.allocator,
+            pem,
+            1_800_000_000,
+        ));
+        try testing.expectEqual(@as(usize, 1), bundle.map.count());
+    }
+}
+
+// Audit M6 — a CA root signed with RSASSA-PSS (rsaEncryption SPKI) must anchor
+// a leaf it signed with PSS; std's parser drops the root as an unknown
+// AlgorithmIdentifier.
+test "anchors: RSASSA-PSS-signed CA root anchors a chain" {
+    var pem_buf: [32768]u8 = undefined;
+    const pem = try encodePem(&pem_buf, &fixtures.pss_ca_root_der);
+    var bundle = try anchoredBundle(pem, 1_800_000_000);
+    defer bundle.deinit(testing.allocator);
+
+    var msg_buf: [16384]u8 = undefined;
+    const msg = try tls.certificate.encode(&msg_buf, &.{}, &.{
+        &fixtures.pss_ca_leaf_der,
+    });
+    var policy: tls.certificate.Policy = .init;
+    policy.bundle = &bundle;
+    policy.host_name = "pss-root.test";
+    policy.now_sec = 1_800_000_000;
+    const public_key = try tls.certificate.parse(msg, policy);
+    try testing.expect(public_key.len > 0);
+}
+
+// Audit M5 — two roots sharing one subject must both remain usable. The 87
+// and 65 ML-DSA roots carry the same subject with different keys.
+test "anchors: two same-subject roots both anchor their chains" {
+    var pem87_buf: [32768]u8 = undefined;
+    var pem65_buf: [32768]u8 = undefined;
+    var combined: [65536]u8 = undefined;
+    const pem87 = try encodePem(&pem87_buf, &fixtures.mldsa87_root_der);
+    const pem65 = try encodePem(&pem65_buf, &fixtures.mldsa65_root_der);
+    @memcpy(combined[0..pem87.len], pem87);
+    @memcpy(combined[pem87.len..][0..pem65.len], pem65);
+    const pem = combined[0 .. pem87.len + pem65.len];
+
+    var bundle: Certificate.Bundle = .empty;
+    defer bundle.deinit(testing.allocator);
+    const counts = try anchors.addCertsFromPemBytesCounted(
+        &bundle,
+        testing.allocator,
+        pem,
+        1_800_000_000,
+    );
+    try testing.expectEqual(@as(u32, 2), counts.added);
+    try testing.expectEqual(
+        fixtures.mldsa87_root_der.len + fixtures.mldsa65_root_der.len,
+        bundle.bytes.items.len,
+    );
+    // Both certificates are in bytes; the single-valued std map still has one
+    // subject entry, and tls's policy scanner tries both candidates.
+    try testing.expectEqual(@as(usize, 1), bundle.map.count());
+
+    var msg_buf: [16384]u8 = undefined;
+    const msg = try tls.certificate.encode(&msg_buf, &.{}, &.{
+        &fixtures.mldsa65_leaf_ec_der,
+    });
+    var policy: tls.certificate.Policy = .init;
+    policy.bundle = &bundle;
+    policy.host_name = "localhost";
+    policy.now_sec = 1_800_000_000;
+    const public_key = try tls.certificate.parse(msg, policy);
+    try testing.expect(public_key.len > 0);
+}
+
+// Audit L1 — one well-formed but unsupported certificate must be skipped and
+// counted instead of failing the whole store; malformed DER stays an error.
+test "anchors: well-formed unsupported certificates are skipped and counted" {
+    var good_buf: [32768]u8 = undefined;
+    var bad_buf: [32768]u8 = undefined;
+    var combined: [65536]u8 = undefined;
+    const good = try encodePem(&good_buf, &fixtures.key_capacity_root_der);
+    const unsupported = try encodePem(&bad_buf, &fixtures.extension_critical_der);
+    @memcpy(combined[0..good.len], good);
+    @memcpy(combined[good.len..][0..unsupported.len], unsupported);
+    const pem = combined[0 .. good.len + unsupported.len];
+
+    var bundle: Certificate.Bundle = .empty;
+    defer bundle.deinit(testing.allocator);
+    const counts = try anchors.addCertsFromPemBytesCounted(
+        &bundle,
+        testing.allocator,
+        pem,
+        anchor_time,
+    );
+    try testing.expectEqual(@as(u32, 1), counts.added);
+    try testing.expectEqual(@as(u32, 1), counts.unsupported);
+    try testing.expectEqual(fixtures.key_capacity_root_der.len, bundle.bytes.items.len);
+    try testing.expectEqual(@as(usize, 1), bundle.map.count());
+}
+
+// Audit M3/L1 — SystemOptions overrides work without environment reads, and
+// the file loader skips an unsupported root while loading the good one.
+test "anchors: loadSystem cert_file override skips unsupported roots" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var good_buf: [32768]u8 = undefined;
+    var bad_buf: [32768]u8 = undefined;
+    var combined: [65536]u8 = undefined;
+    const good = try encodePem(&good_buf, &fixtures.key_capacity_root_der);
+    const unsupported = try encodePem(&bad_buf, &fixtures.extension_critical_der);
+    @memcpy(combined[0..good.len], good);
+    @memcpy(combined[good.len..][0..unsupported.len], unsupported);
+    const pem = combined[0 .. good.len + unsupported.len];
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "ca.pem", .data = pem });
+
+    var path_buf: [256]u8 = undefined;
+    const path = try tempDirPath(&tmp, "ca.pem", &path_buf);
+
+    var bundle: Certificate.Bundle = .empty;
+    defer bundle.deinit(testing.allocator);
+    const counts = try anchors.addSystemCerts(
+        &bundle,
+        testing.allocator,
+        anchor_time,
+        .{ .cert_file = path },
+    );
+    try testing.expectEqual(@as(u32, 1), counts.added);
+    try testing.expectEqual(@as(u32, 1), counts.unsupported);
+    try testing.expectEqual(@as(usize, 1), bundle.map.count());
+
+    var loaded = try anchors.loadSystem(
+        testing.allocator,
+        anchor_time,
+        .{ .cert_file = path },
+    );
+    defer loaded.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), loaded.map.count());
+}
+
+// Audit W5/L5 — a FIFO or symlink to a FIFO in a trust directory must not
+// block the loader; regular files and symlinks to regular files still load.
+test "anchors: FIFO and symlink-to-FIFO are skipped without blocking" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var pem_buf: [32768]u8 = undefined;
+    const pem = try encodePem(&pem_buf, &fixtures.key_capacity_root_der);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "ca.pem", .data = pem });
+    try tmp.dir.symLink(testing.io, "ca.pem", "good-link.pem", .{});
+
+    var fifo_path_buf: [256]u8 = undefined;
+    const fifo_path = try tempDirPath(&tmp, "fifo.pem", &fifo_path_buf);
+    const fifo_z = try posix.toPosixPath(fifo_path);
+    try testing.expectEqual(@as(c_int, 0), mkfifo(&fifo_z, 0o600));
+    try tmp.dir.symLink(testing.io, "fifo.pem", "fifo-link.pem", .{});
+
+    var bundle: Certificate.Bundle = .empty;
+    defer bundle.deinit(testing.allocator);
+    try testing.expectError(
+        error.IoFailed,
+        anchors.addCertsFromFile(&bundle, testing.allocator, fifo_path, anchor_time),
+    );
+    try testing.expectEqual(@as(usize, 0), bundle.bytes.items.len);
+
+    var dir_buf: [256]u8 = undefined;
+    const dir_path = try std.mem.print(
+        &dir_buf,
+        ".zig-cache/tmp/{s}",
+        .{tmp.sub_path[0..]},
+    );
+    const counts = try anchors.addSystemCerts(
+        &bundle,
+        testing.allocator,
+        anchor_time,
+        .{ .cert_dir = dir_path },
+    );
+    try testing.expectEqual(@as(u32, 2), counts.added);
+    try testing.expectEqual(@as(usize, 1), bundle.map.count());
+}
+
 // A blocking reader has a finite destination, so it takes a prefix and comes
 // back: a partial consume must keep the tail deliverable, with no copy on the
 // caller's side.
@@ -2845,7 +3064,11 @@ test "anchors: addSystemCerts and loadSystem load host trust store without std.I
     );
 
     // Host OS trust store loads without std.Io on Linux/macOS.
-    var bundle = anchors.loadSystem(testing.allocator, 1_790_000_000) catch |err| switch (err) {
+    var bundle = anchors.loadSystem(
+        testing.allocator,
+        1_790_000_000,
+        .{},
+    ) catch |err| switch (err) {
         error.TrustStoreUnavailable, error.UnsupportedPlatform => return error.SkipZigTest,
         else => return err,
     };

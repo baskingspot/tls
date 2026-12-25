@@ -213,19 +213,56 @@ pub const VerifyAgainstBundleError = PolicyError ||
 // whose emailProtection-only root anchors a serverAuth leaf with error 26
 // "unsuitable certificate purpose" at the anchor's depth (verified locally,
 // tests/fixtures/eku/README.md), and tls matches.
+/// Find an anchor issued to `subject` and verify the link. Every certificate
+/// in the bundle is considered, so two roots sharing one subject name are
+/// both plausible candidates; the first one whose validity, issuer usage, and
+/// signature pass is returned. An anchor that has expired or is not yet valid
+/// at `now_sec` cannot authenticate the chain.
 pub fn findVerifiedIssuerInBundle(
     bundle: *const Certificate.Bundle,
     subject: Certificate.Parsed,
     now_sec: i64,
     role: LeafUsage,
 ) VerifyAgainstBundleError!Certificate.Parsed {
-    const issuer_index = bundle.find(subject.issuer()) orelse
-        return error.CertificateIssuerNotFound;
-    const issuer_cert: Certificate = .{ .buffer = bundle.bytes.items, .index = issuer_index };
-    const issuer = try issuer_cert.parse();
-    try verifyIssuerUsage(issuer, role);
-    try subject.verify(issuer, now_sec);
-    return issuer;
+    const bytes = bundle.bytes.items;
+    var offset: usize = 0;
+    var matched_any = false;
+    var first_error: ?VerifyAgainstBundleError = null;
+    while (offset < bytes.len) {
+        const start = std.math.cast(u32, offset) orelse break;
+        const outer = Certificate.der.Element.parse(bytes, start) catch break;
+        if (outer.identifier.class != .universal or
+            outer.identifier.tag != .sequence or
+            outer.identifier.pc != .constructed)
+            break;
+        const end: usize = outer.slice.end;
+        if (end <= offset) break;
+        const issuer_cert: Certificate = .{ .buffer = bytes[offset..end], .index = 0 };
+        offset = end;
+        const issuer = issuer_cert.parse() catch continue;
+        if (!mem.eql(u8, issuer.subject(), subject.issuer())) continue;
+        matched_any = true;
+
+        if (now_sec < issuer.validity.not_before) {
+            if (first_error == null) first_error = error.CertificateNotYetValid;
+            continue;
+        }
+        if (now_sec > issuer.validity.not_after) {
+            if (first_error == null) first_error = error.CertificateExpired;
+            continue;
+        }
+        verifyIssuerUsage(issuer, role) catch |err| {
+            if (first_error == null) first_error = err;
+            continue;
+        };
+        subject.verify(issuer, now_sec) catch |err| {
+            if (first_error == null) first_error = err;
+            continue;
+        };
+        return issuer;
+    }
+    if (matched_any) return first_error orelse error.CertificateIssuerNotFound;
+    return error.CertificateIssuerNotFound;
 }
 
 pub fn verifyAgainstBundle(

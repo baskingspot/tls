@@ -69,7 +69,10 @@ pub fn validCertificate(der: []const u8) bool {
 /// Parse one TLV at `index`, rejecting anything that does not fit. Children of
 /// a constructed element are checked too, up to a fixed depth.
 fn element(bytes: []const u8, index: usize) ?Element {
-    return elementDepth(bytes, index, 8);
+    // RSA-PSS AlgorithmIdentifier parameters nest several explicit/SEQUENCE
+    // layers (SPKI -> AlgorithmIdentifier -> params -> [1] -> MGF1 -> hash),
+    // so 8 is too shallow for a PSS-SPKI certificate.
+    return elementDepth(bytes, index, 16);
 }
 
 fn elementDepth(bytes: []const u8, index: usize, depth: u8) ?Element {
@@ -86,6 +89,8 @@ fn elementDepth(bytes: []const u8, index: usize, depth: u8) ?Element {
         // Indefinite length, or a length field wider than any real certificate.
         if (count == 0 or count > 4) return null;
         if (body + count > bytes.len) return null;
+        // A leading zero length octet is a non-minimal long-form length.
+        if (count > 1 and bytes[body] == 0) return null;
         for (bytes[body..][0..count]) |byte| length = (length << 8) | byte;
         // Non-minimal long form is malformed DER.
         if (length < 0x80) return null;
@@ -159,6 +164,13 @@ test "der: every truncated prefix of a certificate is rejected" {
 test "der: a non-minimal long-form length is rejected" {
     // 0x81 0x10 encodes a length of 16, which fits the short form.
     try testing.expectEqual(null, element(&.{ 0x30, 0x81, 0x10 }, 0));
+    // 0x82 0x00 0x80 pads a 128-byte length with a leading zero octet.
+    var padded: [0x84]u8 = @splat(0);
+    padded[0] = 0x30;
+    padded[1] = 0x82;
+    padded[2] = 0x00;
+    padded[3] = 0x80;
+    try testing.expectEqual(null, element(&padded, 0));
     // The same length in long form for a value that needs it is fine.
     var long: [0x92]u8 = @splat(0);
     // A primitive OCTET STRING, 0x8f bytes long: past the short form, so the

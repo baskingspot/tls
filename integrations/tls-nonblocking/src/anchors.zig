@@ -47,66 +47,110 @@ pub const SystemError = Error || error{
     UnsupportedPlatform,
 };
 
+/// Counts from loading a PEM source or an OS trust store. `unsupported`
+/// counts well-formed certificates that tls recognizes as DER but cannot
+/// parse because an algorithm, version, or critical extension is unsupported;
+/// malformed DER remains an error.
+pub const LoadCounts = struct {
+    added: u32 = 0,
+    unsupported: u32 = 0,
+};
+
+/// Caller-supplied trust-store path overrides. The loader never reads the
+/// process environment itself: a setuid caller needs a secure getenv, and a
+/// no-libc target has no `std.os.environ`. Callers that honor `SSL_CERT_FILE`
+/// or `SSL_CERT_DIR` read those variables themselves and pass the values
+/// here. `cert_dir` is one directory, not a colon-separated path list.
+pub const SystemOptions = struct {
+    /// When non-null and non-empty, load only this PEM bundle file.
+    cert_file: ?[]const u8 = null,
+    /// When non-null and non-empty and `cert_file` is unset, load only this
+    /// directory of PEM files.
+    cert_dir: ?[]const u8 = null,
+};
+
+fn addCounts(total: *LoadCounts, part: LoadCounts) void {
+    total.added +|= part.added;
+    total.unsupported +|= part.unsupported;
+}
+
 /// Build an owned trust store from the host OS trust store without `std.Io`.
 /// Discards partial state on failure. Call `bundle.deinit(allocator)` on success.
 pub fn loadSystem(
     allocator: Allocator,
     now_sec: i64,
+    options: SystemOptions,
 ) SystemError!Certificate.Bundle {
     var bundle: Certificate.Bundle = .empty;
     errdefer bundle.deinit(allocator);
-    const added = try addSystemCerts(&bundle, allocator, now_sec);
-    if (added == 0) return error.TrustStoreUnavailable;
+    const counts = try addSystemCerts(&bundle, allocator, now_sec, options);
+    if (counts.added == 0) return error.TrustStoreUnavailable;
     bundle.bytes.shrinkAndFree(allocator, bundle.bytes.items.len);
     return bundle;
 }
 
-/// Load the host OS trust store into `bundle` without `std.Io`, returning the
-/// number of usable anchors added. Every PEM block passes `tls.der.validCertificate`
-/// before std parses it.
+/// Load the host OS trust store into `bundle` without `std.Io`. Every PEM
+/// block passes `tls.der.validCertificate` before tls parses it; well-formed
+/// certificates tls cannot support are skipped and counted, while malformed
+/// DER is an error.
 ///
-/// - **Linux:** honors `SSL_CERT_FILE` exclusively when set and non-empty,
-///   then `SSL_CERT_DIR`, then the standard distro PEM bundles, then
+/// - **Linux:** with `options.cert_file` uses that file exclusively, then
+///   `options.cert_dir`, then the standard distro PEM bundles, then
 ///   `/etc/ssl/certs` and `/etc/pki/tls/certs`.
-/// - **macOS:** honors `SSL_CERT_FILE` exclusively when set and non-empty,
-///   then `SSL_CERT_DIR`, then Apple's System Roots PEM bundle at
+/// - **macOS:** with `options.cert_file` uses that file exclusively, then
+///   `options.cert_dir`, then Apple's System Roots PEM bundle at
 ///   `/etc/ssl/cert.pem` (no `Security.framework` linkage required).
+///
+/// Unlike `tls_std.trust_store.loadSystem`, this loader never touches the
+/// macOS keychain and never reads environment variables; callers pass
+/// `SystemOptions` explicitly.
 pub fn addSystemCerts(
     bundle: *Certificate.Bundle,
     gpa: Allocator,
     now_sec: i64,
-) SystemError!u32 {
+    options: SystemOptions,
+) SystemError!LoadCounts {
     switch (builtin.os.tag) {
         .linux, .macos, .maccatalyst => {},
         else => return error.UnsupportedPlatform,
     }
 
-    if (getEnv("SSL_CERT_FILE")) |file| {
+    if (options.cert_file) |file| {
         if (file.len != 0) {
-            const added = addCertsFromFile(bundle, gpa, file, now_sec) catch |err| switch (err) {
+            const counts = addCertsFromFileCounted(
+                bundle,
+                gpa,
+                file,
+                now_sec,
+            ) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.FileNotFound, error.IoFailed => return error.TrustStoreUnavailable,
                 else => |e| return e,
             };
-            if (added == 0) return error.TrustStoreUnavailable;
-            return added;
+            if (counts.added == 0) return error.TrustStoreUnavailable;
+            return counts;
         }
     }
 
-    if (getEnv("SSL_CERT_DIR")) |dir_path| {
+    if (options.cert_dir) |dir_path| {
         if (dir_path.len != 0) {
-            const added = addCertsFromDir(bundle, gpa, dir_path, now_sec) catch |err| switch (err) {
+            const counts = addCertsFromDir(
+                bundle,
+                gpa,
+                dir_path,
+                now_sec,
+            ) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.FileNotFound, error.IoFailed => return error.TrustStoreUnavailable,
                 else => |e| return e,
             };
-            if (added == 0) return error.TrustStoreUnavailable;
-            return added;
+            if (counts.added == 0) return error.TrustStoreUnavailable;
+            return counts;
         }
     }
 
     if (comptime builtin.os.tag == .macos or builtin.os.tag == .maccatalyst) {
-        const added = addCertsFromFile(
+        const counts = addCertsFromFileCounted(
             bundle,
             gpa,
             "/etc/ssl/cert.pem",
@@ -116,8 +160,8 @@ pub fn addSystemCerts(
             error.FileNotFound, error.IoFailed => return error.TrustStoreUnavailable,
             else => |e| return e,
         };
-        if (added == 0) return error.TrustStoreUnavailable;
-        return added;
+        if (counts.added == 0) return error.TrustStoreUnavailable;
+        return counts;
     }
 
     const cert_files = [_][]const u8{
@@ -129,44 +173,60 @@ pub fn addSystemCerts(
         "/etc/ssl/cert.pem", // Alpine
     };
     for (cert_files) |path| {
-        const added = addCertsFromFile(bundle, gpa, path, now_sec) catch |err| switch (err) {
+        const counts = addCertsFromFileCounted(
+            bundle,
+            gpa,
+            path,
+            now_sec,
+        ) catch |err| switch (err) {
             error.FileNotFound => continue,
             error.OutOfMemory => return error.OutOfMemory,
             error.IoFailed => return error.TrustStoreUnavailable,
             else => |e| return e,
         };
-        if (added > 0) return added;
+        if (counts.added > 0) return counts;
     }
 
     const cert_dirs = [_][]const u8{
         "/etc/ssl/certs", // SLES
         "/etc/pki/tls/certs", // Fedora/RHEL
     };
-    var total: u32 = 0;
+    var total: LoadCounts = .{};
     for (cert_dirs) |dir_path| {
-        const added = addCertsFromDir(bundle, gpa, dir_path, now_sec) catch |err| switch (err) {
+        const counts = addCertsFromDir(bundle, gpa, dir_path, now_sec) catch |err| switch (err) {
             error.FileNotFound => continue,
             error.OutOfMemory => return error.OutOfMemory,
             error.IoFailed => return error.TrustStoreUnavailable,
             else => |e| return e,
         };
-        total +|= added;
+        addCounts(&total, counts);
     }
-    if (total == 0) return error.TrustStoreUnavailable;
+    if (total.added == 0) return error.TrustStoreUnavailable;
     return total;
 }
 
 /// Read one PEM file from `path` via POSIX open/read (no `std.Io`) and add its
-/// anchors to `bundle`.
+/// anchors to `bundle`. Only regular files (after following a symlink) are
+/// opened for reading; a FIFO, device, or directory is skipped quickly.
 pub fn addCertsFromFile(
     bundle: *Certificate.Bundle,
     gpa: Allocator,
     path: []const u8,
     now_sec: i64,
 ) FileError!u32 {
+    const counts = try addCertsFromFileCounted(bundle, gpa, path, now_sec);
+    return counts.added;
+}
+
+fn addCertsFromFileCounted(
+    bundle: *Certificate.Bundle,
+    gpa: Allocator,
+    path: []const u8,
+    now_sec: i64,
+) FileError!LoadCounts {
     const pem = try readFileAt(gpa, posix.AT.FDCWD, path);
     defer gpa.free(pem);
-    return addCertsFromPemBytes(bundle, gpa, pem, now_sec);
+    return addCertsFromPemBytesCounted(bundle, gpa, pem, now_sec);
 }
 
 fn addCertsFromDir(
@@ -174,7 +234,7 @@ fn addCertsFromDir(
     gpa: Allocator,
     dir_path: []const u8,
     now_sec: i64,
-) FileError!u32 {
+) FileError!LoadCounts {
     if (comptime builtin.os.tag == .linux) {
         const linux = std.os.linux;
         const dir_fd = posix.openat(
@@ -188,7 +248,7 @@ fn addCertsFromDir(
         };
         defer closeFd(dir_fd);
 
-        var total: u32 = 0;
+        var total: LoadCounts = .{};
         var dent_buf: [4096]u8 align(@alignOf(linux.dirent64)) = undefined;
         while (true) {
             const rc = linux.getdents64(dir_fd, &dent_buf, dent_buf.len);
@@ -213,7 +273,7 @@ fn addCertsFromDir(
                     error.FileNotFound, error.IoFailed => continue,
                 };
                 defer gpa.free(pem);
-                total +|= try addCertsFromPemBytes(bundle, gpa, pem, now_sec);
+                addCounts(&total, try addCertsFromPemBytesCounted(bundle, gpa, pem, now_sec));
             }
         }
         return total;
@@ -235,7 +295,7 @@ fn addCertsFromDir(
         };
         defer _ = std.c.closedir(dir);
 
-        var total: u32 = 0;
+        var total: LoadCounts = .{};
         while (std.c.readdir(dir)) |entry| {
             const name_ptr: [*:0]const u8 = @ptrCast(&entry.name);
             const name = mem.span(name_ptr);
@@ -245,7 +305,7 @@ fn addCertsFromDir(
                 error.FileNotFound, error.IoFailed => continue,
             };
             defer gpa.free(pem);
-            total +|= try addCertsFromPemBytes(bundle, gpa, pem, now_sec);
+            addCounts(&total, try addCertsFromPemBytesCounted(bundle, gpa, pem, now_sec));
         }
         return total;
     }
@@ -258,23 +318,30 @@ fn readFileAt(
     dir_fd: posix.fd_t,
     path: []const u8,
 ) error{ OutOfMemory, FileNotFound, IoFailed }![]u8 {
+    // O_NONBLOCK keeps a symlink or DT_UNKNOWN entry pointing at a FIFO from
+    // blocking in open(); fstat then rejects anything that is not a regular
+    // file. A regular file's reads never return WouldBlock, and a FIFO read
+    // that nevertheless does stops immediately instead of spinning.
     const fd = posix.openat(
         dir_fd,
         path,
-        .{ .ACCMODE = .RDONLY, .CLOEXEC = true },
+        .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NONBLOCK = true },
         0,
     ) catch |err| switch (err) {
         error.FileNotFound, error.NotDir => return error.FileNotFound,
+        error.WouldBlock => return error.IoFailed,
         else => return error.IoFailed,
     };
     defer closeFd(fd);
+    if (!isRegularFile(fd)) return error.IoFailed;
 
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     var chunk: [16 * 1024]u8 = undefined;
     while (true) {
         const n = posix.read(fd, &chunk) catch |err| switch (err) {
-            error.WouldBlock, error.Canceled => continue,
+            error.WouldBlock => break,
+            error.Canceled => continue,
             else => return error.IoFailed,
         };
         if (n == 0) break;
@@ -284,31 +351,34 @@ fn readFileAt(
     return out.toOwnedSlice(gpa);
 }
 
+fn isRegularFile(fd: posix.fd_t) bool {
+    if (comptime builtin.os.tag == .linux) {
+        const linux = std.os.linux;
+        var statx_buf: linux.Statx = undefined;
+        const rc = linux.statx(
+            fd,
+            "",
+            linux.AT.EMPTY_PATH,
+            .{ .TYPE = true },
+            &statx_buf,
+        );
+        if (linux.errno(rc) != .SUCCESS) return false;
+        return linux.S.ISREG(statx_buf.mode);
+    }
+    if (comptime builtin.link_libc) {
+        var stat_buf: std.c.Stat = undefined;
+        if (std.c.fstat(fd, &stat_buf) != 0) return false;
+        return std.c.S.ISREG(stat_buf.mode);
+    }
+    return false;
+}
+
 fn closeFd(fd: posix.fd_t) void {
     if (comptime builtin.os.tag == .linux) {
         _ = std.os.linux.close(fd);
     } else {
         _ = std.c.close(fd);
     }
-}
-
-fn getEnv(name: [:0]const u8) ?[]const u8 {
-    if (comptime builtin.link_libc) {
-        const val = std.c.getenv(name.ptr) orelse return null;
-        return mem.span(val);
-    }
-    if (comptime builtin.os.tag == .linux) {
-        for (std.os.environ) |entry| {
-            const slice = mem.span(entry);
-            if (slice.len > name.len and
-                slice[name.len] == '=' and
-                mem.eql(u8, slice[0..name.len], name))
-            {
-                return slice[name.len + 1 ..];
-            }
-        }
-    }
-    return null;
 }
 
 /// Build an owned trust store from every PEM certificate block.
@@ -328,14 +398,30 @@ pub fn build(
     return bundle;
 }
 
+fn isUnsupportedCertificateError(err: TlsCertificate.ParseError) bool {
+    return switch (err) {
+        error.CertificateHasUnrecognizedObjectId,
+        error.CertificateUnsupportedCriticalExtension,
+        error.UnsupportedCertificateVersion,
+        => true,
+        else => false,
+    };
+}
+
 /// Add every PEM CERTIFICATE block in `pem` to `bundle` and return how many
 /// anchors the bundle gained. Nothing touches the filesystem.
 ///
-/// `parseCert` drops a certificate silently when it is expired at `now_sec` or
-/// carries an object identifier the parser does not recognize, so a zero return
-/// means nothing usable was added rather than a parse failure. A caller that
-/// configured one anchor and got zero back should say so loudly instead of
-/// debugging the verification failure that follows.
+/// An expired certificate and a well-formed certificate tls does not support
+/// (an unrecognized OID, unsupported version, or unsupported critical
+/// extension) are skipped; `addCertsFromPemBytesCounted` reports the latter
+/// count. Malformed DER or PEM framing is an error. A zero return means
+/// nothing usable was added rather than a parse failure, so a caller that
+/// configured one anchor and got zero back should say so loudly.
+///
+/// When two certificates share a subject name, both stay in `bundle.bytes`
+/// and `addCertsFromPemBytesCounted.added` counts both; `bundle.map` keeps
+/// one offset per subject as std's map requires, and the tls policy lookup
+/// scans every entry so either root can anchor a chain.
 ///
 /// Not atomic: a failure on a later block leaves the anchors added before it in
 /// `bundle`. Do not undo that by truncating `bundle.bytes`, because `Bundle.map`
@@ -352,9 +438,20 @@ pub fn addCertsFromPemBytes(
     pem: []const u8,
     now_sec: i64,
 ) Error!u32 {
+    return (try addCertsFromPemBytesCounted(bundle, gpa, pem, now_sec)).added;
+}
+
+/// Same as `addCertsFromPemBytes`, also reporting how many well-formed but
+/// unsupported certificates were skipped.
+pub fn addCertsFromPemBytesCounted(
+    bundle: *Certificate.Bundle,
+    gpa: Allocator,
+    pem: []const u8,
+    now_sec: i64,
+) Error!LoadCounts {
     const begin_marker = "-----BEGIN CERTIFICATE-----";
     const end_marker = "-----END CERTIFICATE-----";
-    var added: u32 = 0;
+    var counts: LoadCounts = .{};
     var pos: usize = 0;
     while (mem.findPos(u8, pem, pos, begin_marker)) |begin| {
         const body_start = begin + begin_marker.len;
@@ -376,24 +473,39 @@ pub fn addCertsFromPemBytes(
             // every decode failure means the body was not valid base64.
             return error.InvalidPemBase64;
         bundle.bytes.items.len += written;
-        if (!der.validCertificate(bundle.bytes.items[start..][0..written])) {
+        const cert_bytes = bundle.bytes.items[start..][0..written];
+        if (!der.validCertificate(cert_bytes)) {
             bundle.bytes.items.len = start;
             return error.InvalidCertificateDer;
         }
-        _ = TlsCertificate.parse(.{
-            .buffer = bundle.bytes.items,
-            .index = start,
+        const parsed = TlsCertificate.parse(.{
+            .buffer = cert_bytes,
+            .index = 0,
         }) catch |err| {
             bundle.bytes.items.len = start;
-            if (err == error.CertificateHasUnrecognizedObjectId) continue;
+            if (isUnsupportedCertificateError(err)) {
+                counts.unsupported +|= 1;
+                continue;
+            }
             return error.InvalidCertificateDer;
         };
-        bundle.parseCert(gpa, start, now_sec) catch |err| {
+        if (now_sec > parsed.validity.not_after) {
+            bundle.bytes.items.len = start;
+            continue;
+        }
+        // Insert from tls's parsed subject and validity rather than std's
+        // parseCert: std does not know ML-DSA and drops RSASSA-PSS-signed
+        // roots as unrecognized.
+        const subject_slice: Certificate.der.Element.Slice = .{
+            .start = start + parsed.subject_slice.start,
+            .end = start + parsed.subject_slice.end,
+        };
+        const gop = bundle.map.getOrPutContext(gpa, subject_slice, .{ .cb = bundle }) catch |err| {
             bundle.bytes.items.len = start;
             return err;
         };
-        // parseCert truncates back to `start` when it skips an anchor.
-        if (bundle.bytes.items.len > start) added += 1;
+        if (!gop.found_existing) gop.value_ptr.* = start;
+        counts.added +|= 1;
     }
-    return added;
+    return counts;
 }

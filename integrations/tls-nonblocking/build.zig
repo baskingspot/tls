@@ -71,7 +71,27 @@ pub fn build(b: *std.Build) void {
     });
     const run_units = b.addRunArtifact(unit_tests);
     run_units.has_side_effects = true;
+    // The unit tests link libc, which hid the `std.os.environ` compile error
+    // in `anchors.loadSystem` on a native no-libc Linux consumer. Compile a
+    // tiny consumer that references the loader without libc.
+    const nolibc_mod = b.createModule(.{
+        .root_source_file = b.path("src/nolibc_compile_check.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "tls_nonblocking", .module = mod }},
+    });
+    const nolibc_check = b.addExecutable(.{
+        .name = "tls-nonblocking-nolibc-check",
+        .root_module = nolibc_mod,
+    });
+    const nolibc_step = b.step(
+        "nolibc-check",
+        "Compile the anchors OS trust-store loader without libc",
+    );
+    nolibc_step.dependOn(&nolibc_check.step);
+
     const test_step = b.step("test", "Run byte-stream and backpressure tests");
     test_step.dependOn(&run.step);
     test_step.dependOn(&run_units.step);
+    if (crypto_backend == .native) test_step.dependOn(&nolibc_check.step);
 }

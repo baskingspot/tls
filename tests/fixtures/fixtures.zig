@@ -78,6 +78,19 @@ pub const key_capacity_leaf_der = decodeSection("key_capacity_leaf_der");
 pub const key_capacity_time: i64 = 1790000000;
 pub const ed25519_cert_der = decodeSection("ed25519_cert_der");
 pub const chain_leaf_der = decodeSection("chain_leaf_der");
+// Self-issued-but-not-self-signed SHA-1 intermediate fixture (audit M4):
+// root and intermediate share CN=self-issued.test with different RSA keys; the
+// intermediate is signed by the root with sha1WithRSAEncryption, the leaf by
+// the intermediate with SHA-256. Provenance: generated with OpenSSL 3.5.9,
+// valid 2026-2036; test time 1_800_000_000.
+pub const self_issued_sha1_root_der = decodeSection("self_issued_sha1_root_der");
+pub const self_issued_sha1_inter_der = decodeSection("self_issued_sha1_inter_der");
+pub const self_issued_sha1_leaf_der = decodeSection("self_issued_sha1_leaf_der");
+// RSASSA-PSS-signed CA root (rsaEncryption SPKI, PSS-SHA256 signature) and
+// an ECDSA leaf it signed with RSA-PSS (audit M6). Generated with OpenSSL
+// 3.5.9; valid 2026-2036, test time 1_800_000_000.
+pub const pss_ca_root_der = decodeSection("pss_ca_root_der");
+pub const pss_ca_leaf_der = decodeSection("pss_ca_leaf_der");
 pub const chain_intermediate_der = decodeSection("chain_intermediate_der");
 pub const chain_root_der = decodeSection("chain_root_der");
 /// P-384/SHA-384 chain: root CA, intermediate CA, and leaf p384.test.

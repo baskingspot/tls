@@ -192,8 +192,8 @@ const classical_provider_verify_schemes: []const SignatureScheme = &.{
 const provider_verify_list = withBackendSchemes(classical_provider_verify_schemes);
 const provider_verify_schemes: []const SignatureScheme = &provider_verify_list;
 
-/// CertificateVerify schemes native signs and verifies in tree: ECDSA and
-/// Ed25519, plus verification-only RSA-PSS at all three hashes.
+/// CertificateVerify schemes native signs and verifies in tree: ECDSA,
+/// Ed25519, and RSA-PSS at all three hashes.
 const classical_native_verify_schemes: []const SignatureScheme = &.{
     .ecdsa_secp256r1_sha256,
     .ecdsa_secp384r1_sha384,
@@ -852,7 +852,7 @@ test "client group capabilities match implemented client key-share plumbing" {
     try testing.expect(supportsGroup(.client, .secp256r1));
 }
 
-test "native capabilities scope RSA to verification" {
+test "native capabilities include RSA-PSS and scope PKCS#1 RSA to verification" {
     if (active_backend != .native) return error.SkipZigTest;
     const pkcs1_schemes = [_]SignatureScheme{
         .rsa_pkcs1_sha256,

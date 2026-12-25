@@ -15,8 +15,10 @@ const builtin = @import("builtin");
 
 const fixtures = @import("fixtures");
 const tls_core = @import("tls");
-const frame = tls_core.frame;
 const tls = @import("tls_std");
+
+extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
+const frame = tls_core.frame;
 
 const test_cert_der: []const u8 = &fixtures.server_ecdsa_cert_der;
 const test_scalar: []const u8 = &fixtures.server_ecdsa_scalar;
@@ -2790,6 +2792,91 @@ test "trust store: a file with no certificate markers adds nothing" {
         fixtures.key_capacity_time,
     );
     try testing.expectEqual(@as(usize, 0), bundle.map.count());
+}
+
+// Audit L1 — a well-formed unsupported root is skipped by the shared decoder,
+// so it no longer aborts loading the rest of the trust store.
+test "trust store: an unsupported certificate does not abort the file" {
+    const io = testIo();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var good_buf: [8192]u8 = undefined;
+    var bad_buf: [8192]u8 = undefined;
+    var combined: [16384]u8 = undefined;
+    const good = try pemOf(&good_buf, &fixtures.key_capacity_root_der);
+    const bad = try pemOf(&bad_buf, &fixtures.extension_critical_der);
+    @memcpy(combined[0..good.len], good);
+    @memcpy(combined[good.len..][0..bad.len], bad);
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "mixed.pem",
+        .data = combined[0 .. good.len + bad.len],
+    });
+
+    var bundle: std.crypto.Certificate.Bundle = .empty;
+    defer bundle.deinit(testing.allocator);
+    try tls.trust_store.addCertsFromFile(
+        &bundle,
+        testing.allocator,
+        io,
+        tmp.dir,
+        "mixed.pem",
+        fixtures.key_capacity_time,
+    );
+    try testing.expectEqual(@as(usize, 1), bundle.map.count());
+}
+
+// Audit W5/L5 — a FIFO (and a symlink to one) in a trust directory must not
+// block readFileAlloc; a symlink to a regular file still loads.
+test "trust store: FIFO and symlink-to-FIFO add nothing without blocking" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const io = testIo();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var pem_buf: [8192]u8 = undefined;
+    const pem = try pemOf(&pem_buf, &fixtures.key_capacity_root_der);
+    try tmp.dir.writeFile(io, .{ .sub_path = "ca.pem", .data = pem });
+    try tmp.dir.symLink(io, "ca.pem", "good-link.pem", .{});
+
+    var fifo_path_buf: [256]u8 = undefined;
+    const fifo_path = try mem.print(
+        &fifo_path_buf,
+        ".zig-cache/tmp/{s}/fifo.pem",
+        .{tmp.sub_path[0..]},
+    );
+    const fifo_z = try posix.toPosixPath(fifo_path);
+    try testing.expectEqual(@as(c_int, 0), mkfifo(&fifo_z, 0o600));
+    try tmp.dir.symLink(io, "fifo.pem", "fifo-link.pem", .{});
+
+    var bundle: std.crypto.Certificate.Bundle = .empty;
+    defer bundle.deinit(testing.allocator);
+    try tls.trust_store.addCertsFromFile(
+        &bundle,
+        testing.allocator,
+        io,
+        tmp.dir,
+        "fifo.pem",
+        fixtures.key_capacity_time,
+    );
+    try tls.trust_store.addCertsFromFile(
+        &bundle,
+        testing.allocator,
+        io,
+        tmp.dir,
+        "fifo-link.pem",
+        fixtures.key_capacity_time,
+    );
+    try testing.expectEqual(@as(usize, 0), bundle.map.count());
+    try tls.trust_store.addCertsFromFile(
+        &bundle,
+        testing.allocator,
+        io,
+        tmp.dir,
+        "good-link.pem",
+        fixtures.key_capacity_time,
+    );
+    try testing.expectEqual(@as(usize, 1), bundle.map.count());
 }
 
 // A BEGIN with no END is a truncated file, which is a load error rather than a
