@@ -133,6 +133,14 @@ pub const Config = struct {
     /// On a server this sizes the worker's `Scratch`, not the connection: the
     /// buffer is gone once the handshake finishes (#169).
     reassembly_storage: ?usize = null,
+    /// Per-connection storage for a post-handshake handshake message split
+    /// across records (KeyUpdate or NewSessionTicket, RFC 8446 §5.1). `null`
+    /// keeps the compact client connection without extra storage and rejects
+    /// a fragmented post-handshake message with `error.TlsProtocolError`
+    /// (read side) or `error.UnexpectedEof` from the core session. Set to a
+    /// few kilobytes to accept arbitrary post-handshake fragmentation.
+    /// Client-side only.
+    post_handshake_reassembly_storage: ?usize = null,
     /// Decrypted-plaintext look-ahead for the read side. This is the reader's
     /// buffer capacity, so it bounds `Io.Reader.peek(n)`, `takeInt`, and
     /// `takeDelimiterInclusive` line length: those return
@@ -946,6 +954,16 @@ pub fn ClientEngine(comptime retain_peer_chain: bool) type {
             self.handshakeEngine().bindStorage(storage);
         }
 
+        /// Bind the extracted session's post-handshake reassembly storage.
+        /// `connect` calls this after extraction so the compact session never
+        /// borrows the worker's handshake scratch.
+        pub fn bindPostHandshakeStorage(self: *Self, storage: []u8) void {
+            switch (self.*) {
+                .handshaking => unreachable,
+                .established => |*c| c.session.bindPostHandshakeStorage(storage),
+            }
+        }
+
         pub fn start(self: *Self, out: []u8) tls.ClientHandshake.StartError![]const u8 {
             return self.handshakeEngine().start(out);
         }
@@ -1169,6 +1187,13 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
     else
         void;
 
+    const retain_post_handshake_reassembly = role == .client and
+        config.post_handshake_reassembly_storage != null;
+    const PostHandshakeReassemblyStorage = if (retain_post_handshake_reassembly)
+        tls.Array(config.post_handshake_reassembly_storage.?)
+    else
+        void;
+
     // A client connection drives `ClientEngine`; a server drives `ServerEngine`.
     const Engine = if (role == .client) ClientEngine(retain_peer_chain) else Hs;
 
@@ -1213,6 +1238,8 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
         read_storage: ReadStorage = .empty,
         peer_chain_storage: PeerChainStorage = if (retain_peer_chain) .empty else {},
         client_identity_storage: ClientIdentityStorage = if (retain_client_identity) .empty else {},
+        post_handshake_reassembly_storage: PostHandshakeReassemblyStorage =
+            if (retain_post_handshake_reassembly) .empty else {},
         /// Decrypted application data from the current record that has not been
         /// handed to the caller yet. Slices into `storage`, which `rb.next()`
         /// and `rb.writable()` invalidate — so the record loop must not run
@@ -1627,6 +1654,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
             s.read_storage.secureZero();
             if (retain_peer_chain) s.peer_chain_storage.secureZero();
             if (retain_client_identity) s.client_identity_storage.secureZero();
+            if (retain_post_handshake_reassembly) s.post_handshake_reassembly_storage.secureZero();
             s.hs.deinit();
         }
 
@@ -2250,6 +2278,11 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     // the connection carries the compact session, not the
                     // handshake engine or its reassembly buffer (#271).
                     s.hs.extractEstablished();
+                    if (retain_post_handshake_reassembly) {
+                        s.hs.bindPostHandshakeStorage(&s.post_handshake_reassembly_storage.data);
+                    } else {
+                        s.hs.bindPostHandshakeStorage(&.{});
+                    }
                     s.configureWriterBuffer();
                 },
                 .server => @compileError("connect is client-only; use accept on tls_std.Server"),
@@ -2572,8 +2605,8 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // Native x86_64 measures 68_160 / 68_096 because crypto's x86_64 AES-GCM
     // key cache is 576 B aligned to 64.
     const client_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .native => if (builtin.cpu.arch == .x86_64) 68_160 else 67_808,
-        else => 68_080,
+        .native => if (builtin.cpu.arch == .x86_64) 68_192 else 67_840,
+        else => 68_112,
     };
     const server_ceiling: usize = switch (tls.capabilities.active_backend) {
         .native => if (builtin.cpu.arch == .x86_64) 68_096 else 67_776,
@@ -2637,6 +2670,7 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
         .record_storage = RecordBuffer.min_storage,
         .reassembly_storage = 2 * frame.max_plaintext_len,
     });
+    const Reassembling = ClientWith(.{ .post_handshake_reassembly_storage = 256 });
 
     comptime {
         assert(@sizeOf(Client) <= client_ceiling);
@@ -2666,6 +2700,7 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
         // connection footprint, and reassembly headroom for worker scratch.
         assert(@sizeOf(Lean) < @sizeOf(Client) - 16_000);
         assert(@sizeOf(Lean.Scratch) < @sizeOf(Client.Scratch) - 32_000);
+        assert(@sizeOf(Reassembling) - @sizeOf(Client) == 256);
         // write_buffer sizes the Writer's slice of `out`; it adds no storage of
         // its own to either stream.
         assert(@sizeOf(Client) == @sizeOf(ClientWith(.{ .write_buffer = 4096 })));

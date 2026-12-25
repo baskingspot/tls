@@ -326,12 +326,12 @@ test "server storage: established slots exclude handshake scratch" {
 // handshake engine and its reassembly buffer live in worker scratch, and the
 // eager SocketClient keeps its handshake scratch on init's stack.
 test "client storage: established slots exclude handshake scratch" {
-    // OpenSSL 368 B, native 1,296 B on aarch64 and 1,664 B on x86_64: the
-    // 144-byte tail over the embedded EstablishedClientSession rounds up to
-    // the slot alignment (192 B on 64-byte-aligned x86_64), mirroring Server.
+    // The client tail over the embedded EstablishedClientSession carries the
+    // borrowed reassembly slice; 160 bytes rounds up to the slot alignment
+    // (192 B on 64-byte-aligned x86_64), mirroring Server.
     const client_slack: usize = comptime std.mem.alignForward(
         usize,
-        144,
+        160,
         @alignOf(TransportClient),
     );
     // #269 removed the inline 2,594-byte leaf public key and phase-scoped the

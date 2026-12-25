@@ -73,7 +73,7 @@ CertificateVerify.
 |---|---|---|
 | TLS 1.3 handshake, client and server | Proven | In-memory handshakes and OpenSSL interop in both directions, in CI |
 | Record layer, framing, alerts, `close_notify` | Proven | RFC 8446 §5 tests, fuzz targets, and tlsfuzzer |
-| Client and server RFC 8449 `record_size_limit` | Partial | ClientHello/EncryptedExtensions boundary tests, inbound/outbound and KeyUpdate enforcement in both roles, 64/512-byte flight fragmentation and retry, resumption-epoch early data, and fragmented client second flight with client auth (`record_size_limit: fragmented client second flight completes with client auth`). The client has no post-handshake handshake-message reassembly: a `NewSessionTicket` or `KeyUpdate` split across records fails with `error.UnexpectedEof`, so a server that fragments a ticket under a small client offer terminates the connection; the server role reassembles `KeyUpdate`. The OpenSSL 3.5.x interop test asserts the negotiated state rather than claiming OpenSSL honors the offer (OpenSSL does not answer the extension); no third-party RFC 8449 peer interop is gated. |
+| Client and server RFC 8449 `record_size_limit` | Partial | ClientHello/EncryptedExtensions boundary tests, inbound/outbound and KeyUpdate enforcement in both roles, 64/512-byte flight fragmentation and retry, resumption-epoch early data, fragmented client second flight with client auth (`record_size_limit: fragmented client second flight completes with client auth`), and client post-handshake reassembly when a caller buffer is bound (`ClientHandshake.Config.reassembly`, `EstablishedClientSession.bindPostHandshakeStorage`, `tls_nonblocking.Buffers.reassembly`, `tls_std.Config.post_handshake_reassembly_storage`). A caller that binds no buffer still rejects a fragmented `NewSessionTicket` or `KeyUpdate` with `error.UnexpectedEof`; the wrappers default to no buffer. The OpenSSL 3.5.x interop test asserts the negotiated state rather than claiming OpenSSL honors the offer (OpenSSL does not answer the extension); no third-party RFC 8449 peer interop is gated. |
 | Certificate chains, hostname verification, leaf policy | Proven | Chain and policy tests, name-constraint fixtures, and TLS-Anvil |
 | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 | Proven | Record tests and OpenSSL interop for each |
 | Default `native` crypto backend | Proven | ECDH, ECDSA, ML-KEM-768, RSA PKCS#1 v1.5 and RSA-PSS chain verification, and RSA-PSS CertificateVerify match libcrypto. Native client/server examples exchange application data in memory and over TCP. The in-memory server loads its P-256 key from a PKCS#8 PEM file. Native loads unencrypted P-256/P-384 (and P-521 where the compiled fastp engine backs it) PKCS#8 and SEC1 keys from PEM and DER, RSA private keys from PEM and DER, and Ed25519 seeds from PKCS#8. Native tests cover verified chains, hostname rejection, untrusted anchors, RSA-signed ECDSA chains, RSA-PSS-signed RSA chains, RSA-PSS CertificateVerify signing and verification with SHA-256/384/512, Ed25519 CertificateVerify in memory and against OpenSSL in both directions, P-384 ECDH, P-384 CertificateVerify, P-521/SHA-512 chain and CertificateVerify, all three RFC 10024 hybrid groups, and both standalone ML-KEM groups. Captured Google, Cloudflare, and example.com chains verify through their RSA issuer roots. All 777 RSA PKCS#1 v1.5 and 428 RSA-PSS Wycheproof cases match the expected results. Captured signatures match libcrypto on acceptance and tamper rejection. Native ECDH and ECDSA reject malformed P-256 and P-384 points. A foreign ServerHello with those points receives an exact `illegal_parameter` alert. Encrypted PEM remains unsupported on every backend. Local end-to-end tests complete a handshake over a `ServerHello` whose `legacy_version` reads 0x0301 while `supported_versions` selects 0x0304, and feed an unknown extension inside a post-handshake `NewSessionTicket` while application data keeps flowing. Native TLS-Anvil client and server runs are workflow-gated with the native backend; the latest workflow runs and the earlier local `7bb2ed1` attribution are recorded in the evidence log. Native compiles vendored fastp/fastpq C and assembly; see the native crypto constraints above. |
@@ -354,12 +354,13 @@ The row is reported on its own.
   direct `handshake_core`/`RecordLayer` callers query `keyUpdateDue()`/
   `txKeyUpdateDue()` and call `sendKeyUpdate()` themselves. This is tighter than
   RFC 8446 §5.5's `2^24.5` AES-GCM bound.
-- **Client post-handshake reassembly.** The client (`ClientHandshake`,
-  `EstablishedClientSession`, and the integrations) does not reassemble a
-  post-handshake handshake message split across records; a fragmented
-  `NewSessionTicket` or `KeyUpdate` returns `error.UnexpectedEof` (surfacing as
-  `TlsProtocolError` in the wrappers). Client second-flight fragmentation under
-  RFC 8449 is implemented. The server role reassembles `KeyUpdate`.
+- **Client post-handshake reassembly.** The client reassembles a fragmented
+  `NewSessionTicket` or `KeyUpdate` from caller-owned storage: the handshake
+  buffer on `ClientHandshake` and its extracted `EstablishedClientSession`,
+  `bindPostHandshakeStorage`, `tls_nonblocking.Buffers.reassembly`, or
+  `tls_std.Config.post_handshake_reassembly_storage`. A caller that binds no
+  buffer still gets `error.UnexpectedEof` for a fragmented post-handshake
+  message; the wrappers default to no buffer.
 - **Trust-store loaders.** `tls_nonblocking.anchors.loadSystem`/`addSystemCerts`
   take explicit `SystemOptions` (`cert_file`, `cert_dir`) and never read the
   environment, so a setuid caller must apply its own secure getenv; `cert_dir`

@@ -424,6 +424,11 @@ key_update_obligation: handshake.KeyUpdateObligation,
 /// TX latch: set when a call hands the caller bytes that must be written
 /// before more engine output is safe. Mirrors ClientHandshake's.
 pending_write: PendingWrite,
+/// Caller-owned storage for a post-handshake handshake message split across
+/// records (KeyUpdate or NewSessionTicket, RFC 8446 §5.1). Empty rejects a
+/// fragmented message with `error.UnexpectedEof`; bind storage with
+/// `bindPostHandshakeStorage` or inherit the handshake buffer on extraction.
+post_handshake_buf: buffer.Slice(u8),
 
 /// A connected client session over the given record layers and
 /// application-secret suite, with no KeyUpdate in flight and nothing pending.
@@ -449,7 +454,17 @@ pub fn init(
         .last_peer_alert = null,
         .key_update_obligation = .none,
         .pending_write = .idle,
+        .post_handshake_buf = .empty,
     };
+}
+
+/// Bind caller-owned storage for reassembling a post-handshake handshake
+/// message split across records. The buffer stays borrowed until the session
+/// is deinited; `error.HandshakeBufferTooShort` is not required here — a
+/// fragment larger than the buffer surfaces as `error.UnexpectedEof` on the
+/// next record, matching the no-allocation handshake path.
+pub fn bindPostHandshakeStorage(self: *EstablishedClientSession, storage: []u8) void {
+    self.post_handshake_buf = .init(storage);
 }
 
 /// Release the backend AEAD contexts and zero every secret this engine owns.

@@ -296,12 +296,13 @@ kTLS paths stay on the handshake engine.
 
 A connected client has the same split through
 `ClientHandshake.extractEstablished()` (#271): the compact
-`EstablishedClientSession` (224 bytes on OpenSSL against the handshake engine's
-1,768 after #274; 1,216 / 3,456 on native at crypto v0.1.0) carries the
+`EstablishedClientSession` (248 bytes on OpenSSL against the handshake engine's
+1,768 after #274; 1,240 / 3,456 on native at crypto v0.1.0) carries the
 directional traffic layers, both
 application traffic secrets plus the RFC 8446 §7.5 resumption master secret,
 negotiated group, post-handshake KeyUpdate and NewSessionTicket flood counters,
-peer alert, response obligation, and TX latch. The client connected record path
+peer alert, response obligation, TX latch, and a caller-bound post-handshake
+reassembly slice. The client connected record path
 is shared code in `handshake.zig`, so KeyUpdate responses, rollback, and ticket
 derivation match the handshake engine. `deriveSessionTicket` takes the SNI
 name and selected ALPN explicitly because the selected ALPN is a slice of the

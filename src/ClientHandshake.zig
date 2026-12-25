@@ -525,7 +525,10 @@ pub const Config = struct {
     /// that pins this list without pinning `advertised_groups` still
     /// advertises every group the keypairs can answer.
     key_share_groups: ?[]const NamedGroup = null,
-    /// Caller-owned storage for handshake messages spanning records.
+    /// Caller-owned storage for handshake messages spanning records. The
+    /// extracted `EstablishedClientSession` keeps this buffer for fragmented
+    /// post-handshake KeyUpdate and NewSessionTicket messages until the caller
+    /// rebinds it with `bindPostHandshakeStorage`.
     reassembly: ?[]u8 = null,
     /// Caller-owned storage for the verified leaf public key between
     /// Certificate and CertificateVerify (`leaf_key_storage_len` bytes).
@@ -903,6 +906,10 @@ pub fn extractEstablished(self: *ClientHandshake) EstablishedClientSession {
         connected.new_session_ticket_count,
     );
     established.last_peer_alert = self.core.lastAlert();
+    // Post-handshake reassembly uses the same caller-owned buffer after the
+    // handshake retires; the husk no longer needs it.
+    established.post_handshake_buf = self.handshake_buf;
+    self.handshake_buf = .empty;
     // The compact session owns copies of the application secrets. Everything
     // else secret is wiped here: the ephemeral keypairs (already consumed at
     // ServerHello but possibly still retained by a direct core caller), the
@@ -3417,6 +3424,22 @@ fn connectedTestClient() !ClientHandshake {
     return hs;
 }
 
+fn connectedTestClientWithReassembly(storage: []u8) !ClientHandshake {
+    var config = try testConfig(rfc8448_client_keypair);
+    config.reassembly = storage;
+    var hs: ClientHandshake = .init(config);
+    errdefer hs.deinit();
+    hs.core.policy.insecure_no_chain_anchor = true;
+    hs.injectClientHello(&rfc8448_client_hello);
+    try hs.processServerHello(&rfc8448_server_hello);
+    var flight_buf: [1024]u8 = undefined;
+    try hs.processFlight(rfc8448Fixture("server_flight.b64", &flight_buf), hs.core.policy);
+    var out: [128]u8 = undefined;
+    _ = try hs.clientFinished(&out);
+    try expectHandshakeSecretsZero(&hs.core.suite);
+    return hs;
+}
+
 test "handleRecord: application data resets both post-handshake flood counters" {
     var hs = try connectedTestClient();
     defer hs.deinit();
@@ -3816,6 +3839,111 @@ test "handleRecord: server KeyUpdate(update_not_requested) surfaces key_update r
         tx_ktls_1.key[0..tx_ktls_1.key_len],
     );
     try testing.expectEqualSlices(u8, &(@as([8]u8, @splat(0))), &rx_ktls_1.rec_seq);
+}
+
+// RFC 8446 §5.1 — a post-handshake KeyUpdate split across two records is
+// reassembled from the caller buffer and ratchets RX only when complete.
+test "receiveRecord: fragmented KeyUpdate reassembles across records" {
+    var storage: [64]u8 = undefined;
+    var hs = try connectedTestClientWithReassembly(&storage);
+    defer hs.deinit();
+    var server_tx = try hs.testPeerLayerFromRx();
+    defer server_tx.deinit();
+
+    const ku = [_]u8{
+        @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_not_requested),
+    };
+    var wire_buf: [128]u8 = undefined;
+    const first = try server_tx.encrypt(.handshake, ku[0..2], &wire_buf);
+    var rec: [128]u8 = undefined;
+    @memcpy(rec[0..first.len], first);
+    const ev1 = try hs.receiveRecord(rec[0..first.len]);
+    try testing.expect(ev1 == .none);
+    try testing.expectEqual(@as(usize, 2), hs.handshake_buf.len);
+
+    const second = try server_tx.encrypt(.handshake, ku[2..], &wire_buf);
+    @memcpy(rec[0..second.len], second);
+    const ev2 = try hs.receiveRecord(rec[0..second.len]);
+    try testing.expectEqual(KeyUpdateRequest.update_not_requested, ev2.key_update);
+    try testing.expectEqual(@as(usize, 0), hs.handshake_buf.len);
+}
+
+// RFC 8446 §5.1 — without reassembly storage a split post-handshake message
+// is rejected, and a partial fragment blocks interleaved application data.
+test "receiveRecord: fragmented post-handshake message needs storage and rejects interleaving" {
+    var hs = try connectedTestClient();
+    defer hs.deinit();
+    var server_tx = try hs.testPeerLayerFromRx();
+    defer server_tx.deinit();
+
+    const ku = [_]u8{
+        @backingInt(HandshakeType.key_update),              0x00, 0x00, 0x01,
+        @backingInt(KeyUpdateRequest.update_not_requested),
+    };
+    var wire_buf: [128]u8 = undefined;
+    const first = try server_tx.encrypt(.handshake, ku[0..2], &wire_buf);
+    var rec: [128]u8 = undefined;
+    @memcpy(rec[0..first.len], first);
+    try testing.expectError(error.UnexpectedEof, hs.receiveRecord(rec[0..first.len]));
+    try testing.expectEqual(@as(u64, 0), hs.rx.seq);
+
+    var storage: [64]u8 = undefined;
+    hs.handshake_buf = .init(&storage);
+    var server_tx2 = try hs.testPeerLayerFromRx();
+    defer server_tx2.deinit();
+    const first2 = try server_tx2.encrypt(.handshake, ku[0..2], &wire_buf);
+    @memcpy(rec[0..first2.len], first2);
+    _ = try hs.receiveRecord(rec[0..first2.len]);
+    try testing.expectEqual(@as(usize, 2), hs.handshake_buf.len);
+
+    const app = try server_tx2.encrypt(.application_data, "no", &wire_buf);
+    @memcpy(rec[0..app.len], app);
+    try testing.expectError(error.UnexpectedMessage, hs.receiveRecord(rec[0..app.len]));
+}
+
+// RFC 8446 §4.6.1, §5.1 — a NewSessionTicket split across records returns the
+// same parsed fields; the extracted session reassembles with its bound buffer.
+test "receiveRecord: fragmented NewSessionTicket reassembles on handshake and extracted session" {
+    var ticket_raw_buf: [64]u8 = undefined;
+    const ticket_raw = try NewSessionTicket.encode(&ticket_raw_buf, .{
+        .ticket_lifetime = 3600,
+        .ticket_age_add = 0xaabbccdd,
+        .ticket_nonce = &.{ 0x01, 0x02 },
+        .ticket = &.{ 0x10, 0x11, 0x12 },
+    });
+    const split = 9;
+    var storage: [64]u8 = undefined;
+    var hs = try connectedTestClientWithReassembly(&storage);
+    defer hs.deinit();
+    var server_tx = try hs.testPeerLayerFromRx();
+    defer server_tx.deinit();
+
+    var wire_buf: [128]u8 = undefined;
+    var rec: [128]u8 = undefined;
+    const first = try server_tx.encrypt(.handshake, ticket_raw[0..split], &wire_buf);
+    @memcpy(rec[0..first.len], first);
+    try testing.expect((try hs.receiveRecord(rec[0..first.len])) == .none);
+    const second = try server_tx.encrypt(.handshake, ticket_raw[split..], &wire_buf);
+    @memcpy(rec[0..second.len], second);
+    const ev = try hs.receiveRecord(rec[0..second.len]);
+    try testing.expectEqual(@as(u32, 3600), ev.new_session_ticket.ticket_lifetime);
+    try testing.expectEqual(@as(u32, 0xaabbccdd), ev.new_session_ticket.ticket_age_add);
+    try testing.expectEqualSlices(u8, &.{ 0x01, 0x02 }, ev.new_session_ticket.ticket_nonce);
+    try testing.expectEqualSlices(u8, &.{ 0x10, 0x11, 0x12 }, ev.new_session_ticket.ticket);
+
+    var session = hs.extractEstablished();
+    defer session.deinit();
+    try testing.expectEqual(@as(usize, 64), session.post_handshake_buf.buffer.len);
+    var server_tx2 = try testPeerLayerFromSessionRx(&session);
+    defer server_tx2.deinit();
+    const s1 = try server_tx2.encrypt(.handshake, ticket_raw[0..split], &wire_buf);
+    @memcpy(rec[0..s1.len], s1);
+    try testing.expect((try session.receive(rec[0..s1.len])) == .none);
+    const s2 = try server_tx2.encrypt(.handshake, ticket_raw[split..], &wire_buf);
+    @memcpy(rec[0..s2.len], s2);
+    const ev2 = try session.receive(rec[0..s2.len]);
+    try testing.expectEqualSlices(u8, &.{ 0x10, 0x11, 0x12 }, ev2.new_session_ticket.ticket);
 }
 
 // RFC 8446 §4.6.3, §7.2 — after a self-initiated sendKeyUpdate(.update_requested),
@@ -5728,11 +5856,12 @@ fn expectSameSessionTicket(expected: SessionTicket, actual: SessionTicket) !void
 
 // #271 — the client established session must stay compact: a client slot keeps
 // one ClientHandshake per worker and one EstablishedClientSession per live
-// connection. 224 B on OpenSSL (vs 4,720 B ClientHandshake before #269, 1,768 B
-// after #274), 1,376 / 3,496 on AWS-LC, 1,360 / 3,464 on BoringSSL, and
-// 1,216 / 3,456 on native aarch64 (with crypto's 496 B in-place unroll8
-// AeadContext; 1,472 / 3,840 on native x86_64, where crypto's AES-GCM key
-// cache is 576 B aligned to 64).
+// connection. 248 B on OpenSSL (vs 4,720 B ClientHandshake before #269, 1,768 B
+// after #274), with a 24 B caller-bound post-handshake reassembly slice;
+// 1,400 / 3,496 on AWS-LC, 1,384 / 3,464 on BoringSSL, and 1,240 / 3,456 on
+// native aarch64 (with crypto's 496 B in-place unroll8 AeadContext; 1,496 /
+// 3,840 on native x86_64, where crypto's AES-GCM key cache is 576 B aligned
+// to 64).
 test "EstablishedClientSession: struct stays compact against the handshake engine" {
     const ratio = switch (backend.active) {
         .openssl, .@"openssl-approved" => 7,
@@ -5742,10 +5871,10 @@ test "EstablishedClientSession: struct stays compact against the handshake engin
     // The #271 OpenSSL target is <= 240 bytes; other lanes track the inline
     // backend AEAD context sizes.
     const ceiling: usize = switch (backend.active) {
-        .openssl, .@"openssl-approved" => 240,
-        .@"aws-lc", .@"aws-lc-approved" => 1392,
-        .boringssl => 1376,
-        .native => if (builtin.cpu.arch == .x86_64) 1472 else 1216,
+        .openssl, .@"openssl-approved" => 264,
+        .@"aws-lc", .@"aws-lc-approved" => 1416,
+        .boringssl => 1400,
+        .native => if (builtin.cpu.arch == .x86_64) 1496 else 1240,
     };
     comptime {
         assert(@sizeOf(EstablishedClientSession) * ratio < @sizeOf(ClientHandshake));

@@ -95,8 +95,9 @@ behavior.
 and server configuration negotiate the extension, connected record paths enforce
 inbound and outbound limits across KeyUpdate epochs, fragmented server flights,
 and fragmented client second flights with client auth cover the boundary
-behavior. The client has no post-handshake reassembly: a `NewSessionTicket` or
-`KeyUpdate` split across records fails with `error.UnexpectedEof`. OpenSSL 3.5.x
+behavior. The client reassembles a post-handshake `NewSessionTicket` or
+`KeyUpdate` split across records when a caller buffer is bound; without one it
+fails with `error.UnexpectedEof`. OpenSSL 3.5.x
 does not answer the extension; the OpenSSL interop test asserts the negotiated
 state rather than claiming the offer is honored, and no third-party RFC 8449
 peer interop is gated. The nonblocking server also accepts sub-16 KiB caller

@@ -31,6 +31,11 @@ const IntrospectingClient = tls.ClientWith(.{
     .peer_chain_storage = tls_core.ClientHandshake.recommended_handshake_storage,
 });
 
+/// A client that reserves storage for fragmented post-handshake records.
+const ReassemblingClient = tls.ClientWith(.{
+    .post_handshake_reassembly_storage = 256,
+});
+
 fn testIo() Io {
     return testing.io;
 }
@@ -1057,6 +1062,30 @@ fn writeRebasedRequest(
 
 // RFC 8446 — full TLS 1.3 handshake, application data both directions, ALPN,
 // and clean close_notify over a socketpair.
+test "post-handshake reassembly storage config completes a handshake" {
+    const io = testIo();
+    const fds = try socketPair();
+    defer _ = std.c.close(fds[0]);
+
+    var sctx: ServerCtx = .{ .fd = fds[1], .steps = &.{ .{ .expect_bytes = 0 }, .close } };
+    const server = try spawnServer(&sctx);
+
+    var conn: ReassemblingClient = undefined;
+    var scratch: ReassemblingClient.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{
+        .host = test_host,
+        .verify = .insecure,
+    }, &scratch);
+    defer conn.deinit();
+    const info = conn.info();
+    try testing.expect(info.group == .x25519_mlkem768 or info.group == .x25519 or
+        info.group == .secp256r1 or info.group == .secp384r1);
+
+    conn.close();
+    server.join();
+    if (sctx.err) |err| return err;
+}
+
 test "round-trip: handshake, both directions, ALPN, close_notify" {
     const io = testIo();
     const fds = try socketPair();

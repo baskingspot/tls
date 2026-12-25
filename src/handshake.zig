@@ -12,6 +12,8 @@ const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
 
+const buffer = @import("stdx").buffer;
+
 const alert = @import("alert.zig");
 const frame = @import("frame.zig");
 const fuzz_compat = @import("fuzz_compat.zig");
@@ -415,6 +417,31 @@ fn requireClientShape(comptime T: type) void {
         @compileError("client connected helpers expect core or a suite field");
 }
 
+/// Post-handshake handshake-message reassembly buffer. The handshake engine
+/// borrows its existing flight buffer; the extracted compact session carries a
+/// caller-bound slice so no allocation is needed after extraction.
+inline fn clientReassemblyBuffer(self: anytype) *buffer.Slice(u8) {
+    if (@hasField(@TypeOf(self.*), "core")) return &self.handshake_buf;
+    return &self.post_handshake_buf;
+}
+
+inline fn clientHasReassemblyFragment(self: anytype) bool {
+    return clientReassemblyBuffer(self).len != 0;
+}
+
+inline fn clientCopyReassemblyBuffer(dst: anytype, src: anytype) void {
+    if (@hasField(@TypeOf(dst.*), "core")) {
+        dst.handshake_buf = src.handshake_buf;
+    } else {
+        dst.post_handshake_buf = src.post_handshake_buf;
+    }
+}
+
+fn clientIsReassemblable(byte: u8) bool {
+    return byte == @backingInt(Type.key_update) or
+        byte == @backingInt(Type.new_session_ticket);
+}
+
 inline fn clientKeyUpdateCount(self: anytype) *u8 {
     if (@hasField(@TypeOf(self.*), "core"))
         return &self.core.phase.connected.key_update_count;
@@ -556,11 +583,13 @@ fn clientReceiveControlInPlace(
     comptime requireClientShape(@TypeOf(self));
     return switch (content_type) {
         .application_data => blk: {
+            if (clientHasReassemblyFragment(self)) return error.UnexpectedMessage;
             clientProvideApplicationData(self, content);
             break :blk .{ .application_data = content };
         },
         .handshake => clientReceiveHandshake(self, content, retired_rx),
         .alert => {
+            if (clientHasReassemblyFragment(self)) return error.UnexpectedMessage;
             const parsed = try alert.parse(content);
             // RFC 8446 §6.1 — close_notify is a clean close, not an error and
             // never replaces the recorded peer alert.
@@ -572,18 +601,39 @@ fn clientReceiveControlInPlace(
     };
 }
 
-fn clientReceiveHandshake(
+const ClientHandshakePayload = struct {
+    event: ReceiveEvent = .none,
+    consumed: usize = 0,
+    incomplete: bool = false,
+};
+
+/// Parse every complete handshake message in `content`, applying their
+/// post-handshake effects. A trailing partial message is reported by
+/// `incomplete` with `consumed` before it; the caller retains that suffix in
+/// the reassembly buffer for the next record (RFC 8446 §5.1).
+fn clientProcessHandshakePayload(
     self: anytype,
     content: []const u8,
     retired_rx: *?RecordLayer.Rx,
-) ClientReceiveError!ReceiveEvent {
+) ClientReceiveError!ClientHandshakePayload {
     comptime requireClientShape(@TypeOf(self));
-    if (content.len == 0) return error.UnexpectedMessage;
+    var outcome: ClientHandshakePayload = .{};
     var response = false;
     var saw_key_update = false;
     var ticket: ?NewSessionTicket = null;
     var reader: Reader = .init(content);
-    while (try reader.next()) |msg| {
+    while (true) {
+        const maybe_msg = reader.next() catch |err| switch (err) {
+            error.UnexpectedEof => {
+                outcome.consumed = reader.r.end;
+                outcome.incomplete = true;
+                break;
+            },
+        };
+        const msg = maybe_msg orelse {
+            outcome.consumed = reader.r.end;
+            break;
+        };
         // RFC 8446 §5.1 — a KeyUpdate must be the last message in its record.
         if (msg.type == .key_update and reader.r.remaining().len != 0)
             return error.UnexpectedMessage;
@@ -615,12 +665,50 @@ fn clientReceiveHandshake(
         }
     }
     if (response) self.key_update_obligation = .response_owed;
-    if (saw_key_update) return .{ .key_update = if (response)
-        .update_requested
-    else
-        .update_not_requested };
-    if (ticket) |parsed| return .{ .new_session_ticket = parsed };
-    return .none;
+    if (saw_key_update) {
+        outcome.event = .{ .key_update = if (response)
+            .update_requested
+        else
+            .update_not_requested };
+    } else if (ticket) |parsed| {
+        outcome.event = .{ .new_session_ticket = parsed };
+    }
+    return outcome;
+}
+
+fn clientReceiveHandshake(
+    self: anytype,
+    content: []const u8,
+    retired_rx: *?RecordLayer.Rx,
+) ClientReceiveError!ReceiveEvent {
+    comptime requireClientShape(@TypeOf(self));
+    if (content.len == 0) return error.UnexpectedMessage;
+    const buf = clientReassemblyBuffer(self);
+    if (buf.len != 0) {
+        buf.appendSlice(content) catch return error.UnexpectedEof;
+        const pending = buf.constSlice();
+        const outcome = try clientProcessHandshakePayload(self, pending, retired_rx);
+        if (outcome.incomplete) {
+            const fragment = pending[outcome.consumed..];
+            if (fragment.len == 0 or !clientIsReassemblable(fragment[0])) {
+                buf.clear();
+                return error.UnexpectedEof;
+            }
+            buf.retainFromAssumeCapacity(fragment);
+        } else {
+            buf.clear();
+        }
+        return outcome.event;
+    }
+    const outcome = try clientProcessHandshakePayload(self, content, retired_rx);
+    if (outcome.incomplete) {
+        const fragment = content[outcome.consumed..];
+        if (fragment.len == 0 or !clientIsReassemblable(fragment[0]))
+            return error.UnexpectedEof;
+        if (buf.remainingCapacity() < fragment.len) return error.UnexpectedEof;
+        buf.appendSliceAssumeCapacity(fragment);
+    }
+    return outcome.event;
 }
 
 /// Transactionally classify one already-decrypted post-handshake control
@@ -658,6 +746,7 @@ noinline fn clientReceiveControl(
         self.rx = staged.rx;
     }
     clientCopyServerSecret(self, &staged);
+    clientCopyReassemblyBuffer(self, &staged);
     clientCommitRxCounters(self, &staged);
     if (staged.key_update_obligation == .response_owed)
         self.key_update_obligation = .response_owed;
@@ -674,6 +763,7 @@ pub fn clientReceivePlaintext(
     comptime requireClientShape(@TypeOf(self));
     assertConnected(self);
     if (content_type == .application_data) {
+        if (clientHasReassemblyFragment(self)) return error.UnexpectedMessage;
         clientProvideApplicationData(self, content);
         return .{ .application_data = content };
     }
@@ -694,6 +784,7 @@ pub fn clientReceiveRecord(
     errdefer self.rx.seq = saved_seq;
     const dec = try decryptProtected(&self.rx, record);
     if (dec.content_type == .application_data) {
+        if (clientHasReassemblyFragment(self)) return error.UnexpectedMessage;
         clientProvideApplicationData(self, dec.content);
         return .{ .application_data = dec.content };
     }
@@ -776,6 +867,7 @@ pub fn clientHandleConnected(
     errdefer self.rx.seq = saved_seq;
     const dec = try decryptProtected(&self.rx, record);
     if (dec.content_type == .application_data) {
+        if (clientHasReassemblyFragment(self)) return error.UnexpectedMessage;
         clientProvideApplicationData(self, dec.content);
         return .{ .application_data = dec.content };
     }

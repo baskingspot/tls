@@ -108,10 +108,12 @@ write permanently poisons TX. The first operation reports the transport cause.
 Later operations report `TxPoisoned`, because the connection cannot determine
 how many encrypted bytes reached the peer.
 
-The client does not reassemble post-handshake handshake messages split across
-records: a fragmented `NewSessionTicket` or `KeyUpdate` fails the read with
-`TlsProtocolError` (underlying `UnexpectedEof`). Client second-flight
-fragmentation under RFC 8449 is implemented.
+The client reassembles a post-handshake handshake message split across records
+when `Config.post_handshake_reassembly_storage` reserves storage; a fragmented
+`NewSessionTicket` or `KeyUpdate` then completes instead of failing the read.
+Without that configuration the read fails with `TlsProtocolError` (underlying
+`UnexpectedEof`). Client second-flight fragmentation under RFC 8449 is
+implemented.
 
 Call `abort()` to wake blocked halves without clearing their state. Do not race
 `abort()` with `close()` or `deinit()`. Join both tasks first. The join and
@@ -189,6 +191,7 @@ chains; anchor `notBefore`/`notAfter` is checked against verification time.
 pub const Config = struct {
     record_storage: usize = tls_core.RecordBuffer.recommended_storage,
     reassembly_storage: ?usize = null, // null = the core's recommendation
+    post_handshake_reassembly_storage: ?usize = null, // client: split tickets/KeyUpdate
     read_buffer: usize = tls_core.frame.max_plaintext_len,
     write_buffer: usize = tls_core.frame.max_plaintext_len,
     peer_chain_storage: ?usize = null, // client: retain the peer chain

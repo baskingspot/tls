@@ -61,6 +61,13 @@ pub const Buffers = struct {
     record: []u8,
     /// At least frame.max_wire_record_len. Holds at most one outbound record.
     out: []u8,
+    /// Optional caller-owned storage for a post-handshake handshake message
+    /// split across records (KeyUpdate or NewSessionTicket, RFC 8446 §5.1).
+    /// Empty leaves the compact session without reassembly storage and a
+    /// fragmented post-handshake message fails with `error.UnexpectedEof`.
+    /// The buffer stays borrowed for the connection's life and must be disjoint
+    /// from `record` and `out`.
+    reassembly: []u8 = &.{},
 };
 
 /// One worker's handshake engine and handshake-message reassembly. Pool
@@ -126,6 +133,8 @@ alpn: ?[]const u8,
 server_name: ?[]const u8,
 records: RecordBuffer,
 out: []u8,
+/// Borrowed from `Buffers.reassembly`; rebound onto the extracted session.
+reassembly: []u8 = &.{},
 pending_send: []const u8,
 pending_application: []const u8,
 resumption: ?Options.Resumption,
@@ -179,6 +188,7 @@ pub fn init(
         .server_name = options.host_name,
         .records = .init(buffers.record),
         .out = buffers.out,
+        .reassembly = buffers.reassembly,
         .pending_send = &.{},
         .pending_application = &.{},
         .resumption = options.resumption,
@@ -506,6 +516,9 @@ fn establish(self: *Client) void {
     const alpn = hs.selectedAlpnProtocol();
     const resumed = hs.isResumed();
     self.session = hs.extractEstablished();
+    // The handshake scratch is released here; never leave the session holding
+    // its buffer. Bind the caller's persistent reassembly slice instead.
+    self.session.bindPostHandshakeStorage(self.reassembly);
     if (scratch.key_log != null) {
         scratch.traffic_secrets.secureZero();
         scratch.key_log = null;

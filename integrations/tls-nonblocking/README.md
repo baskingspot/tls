@@ -140,6 +140,7 @@ The caller supplies these disjoint buffers:
 
 - `Buffers.record`: at least `tls.RecordBuffer.min_limited_storage` bytes for input records and in-place decryption. Use `tls.RecordBuffer.min_storage` to accept every legal record directly; smaller rings can share an `OverflowPool` for larger records.
 - `Buffers.out`: empty when writes use transient scratch, or at least `tls.RecordLayer.overhead + 1` bytes for one outbound application record. An 8,192-byte buffer accepts at most 8,170 plaintext bytes per call.
+- `Buffers.reassembly`: optional caller-owned storage for a fragmented post-handshake `KeyUpdate` or `NewSessionTicket`. Empty rejects such a fragment with `error.UnexpectedEof`; the buffer stays borrowed for the connection's life and must be disjoint from `record` and `out`.
 - `Server.HandshakeScratch`: one server handshake engine, one shared handshake buffer covering fragmented-ClientHello and client-flight reassembly, the ServerHello response, and full-sized handshake flight output, plus the leaf public key storage retained between client Certificate and CertificateVerify. Pool these by concurrent handshakes, not by live connections.
 - `ServerHandshake.Config.client_cert_buffer`: storage for an optional client certificate chain, when the client-auth policy requires it.
 - `Client.HandshakeScratch`: one client handshake engine plus its handshake-message reassembly buffer and leaf public key storage. Pool these by concurrent handshakes, not by live connections; `Client.init()` takes it and releases it at `handshake_complete`.
