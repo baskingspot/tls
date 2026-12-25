@@ -39,12 +39,15 @@ Zig 0.17.1, OpenSSL 3.5.9.
   (1,146 passed, 8 skipped), core root 16 passed, native socket-interop root 27
   tests (26 passed, 1 skipped); `just fuzz-native 1000` passed; `just
   check-approved-builds` passed; `just conformance/ci-native` passed.
-- **v0.11.1 consumer qualification.** `just qualify-candidate d996c36 ...`
-  passed full against handoff `c37657b` and z53 `ae6310c`; the record is
-  `docs/research/CONSUMER_GATE/20261225-launchpad-d996c36/`. The release guard
-  was refined in gh-actions v0.16.1 (`c696197`): release-library requires an
-  existing completed green CI run for the exact release commit instead of
-  running a duplicate CI, avoiding a second macOS runner queue.
+- **v0.11.1 release and consumer qualification.** `just qualify-candidate
+  f8c0e05 ...` passed full against handoff `c37657b` and z53 `ae6310c`; the
+  record is `docs/research/CONSUMER_GATE/20261225-launchpad-f8c0e05/`.
+  `f8c0e05` passed CI run `51833065060` (push, including aarch64 Linux and
+  macOS) and release run `51844076621` verified that green run before tagging
+  v0.11.1. The release guard was refined in gh-actions v0.16.1 (`c696197`):
+  release-library requires an existing completed green CI run for the exact
+  release commit instead of running duplicate CI; callers add `actions: read`
+  for that check.
 
 ## 2026-12-25 crypto v0.1.0 pin, December audit, and fixes
 
