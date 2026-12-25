@@ -13,13 +13,15 @@
 #    deliberately expired/future windows) exactly; it never relaxes any
 #    tls-side validation.
 #
-# The tls-test-framework jar is NO LONGER patched. TLS-Anvil v1.5.3 adopted
-# the #91 chain fix upstream: X509CertificateChainProvider now adds a
-# critical basicConstraints cA=true to every chain signing certificate
-# (RFC 5280 §4.2.1.9), which is exactly what the retired local fork used to
-# do. The v1.5.0-era fork and its patch block were removed with the v1.5.3
-# bump (#146); probe.sh still verifies the installed (upstream) provider
-# carries the fix.
+# 2. tls-test-framework-1.5.3.jar: CertificateDerivation.filterEcdsaPublicKeyGroups
+#    drops every ECDSA leaf chain whose curve is absent from the client's
+#    key-exchange groups. P-521 is a signing credential for TLS 1.3
+#    CertificateVerify, not an ECDHE offer, so the client P-521 TLS-Anvil lane
+#    never selected P-521 chains even when the client advertised
+#    ecdsa_secp521r1_sha512. The patched filter keeps the upstream behavior and
+#    additionally accepts SECP521R1 when ECDSA_SHA512 is offered. TLS-Anvil
+#    v1.5.3 otherwise remains unmodified; X509CertificateChainProvider already
+#    carries the #91 critical basicConstraints cA=true fix.
 #
 # See NOTICE.md for the Apache-2.0 attribution and modification notice.
 #
@@ -92,3 +94,19 @@ package_info_class_sha256=$(sha256_of "$work/$package_info_class")
 package_info_source_sha256=$(sha256_of "$src_dir/package-info.java")
 EOF
 echo "patched DateTimeAdapter (JAXB validity serialization) into $x509_jar"
+
+# --- CertificateDerivation patch: allow P-521 certificate chains when offered ---
+expect_only "tls-test-framework-1.5.3.jar" 'tls-test-framework-*.jar'
+framework_jar="$tools_lib_dir/tls-test-framework-1.5.3.jar"
+cert_derivation_class=de/rub/nds/tlstest/framework/model/derivationParameter/CertificateDerivation.class
+javac -proc:none -cp "$classpath" -d "$work" \
+    "$src_dir/CertificateDerivation.java"
+update_jar "$framework_jar" "$cert_derivation_class"
+framework_jar_sha256=$(sha256_of "$framework_jar")
+cat >"$framework_jar.provenance" <<EOF
+patched=true
+jar_sha256=$framework_jar_sha256
+class_sha256=$(sha256_of "$work/$cert_derivation_class")
+source_sha256=$(sha256_of "$src_dir/CertificateDerivation.java")
+EOF
+echo "patched CertificateDerivation (P-521 certificate chains) into $framework_jar"
