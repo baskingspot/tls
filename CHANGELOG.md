@@ -5,6 +5,8 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-26
+
 ### Added
 
 - Client post-handshake reassembly for a `NewSessionTicket` or `KeyUpdate` split across records: `ClientHandshake.Config.reassembly`, `EstablishedClientSession.bindPostHandshakeStorage`, `tls_nonblocking.Buffers.reassembly` (default empty), or `tls_std.Config.post_handshake_reassembly_storage` (default null). `ClientHandshake.extractEstablished()` clears the session's buffer instead of borrowing worker scratch; callers bind persistent storage explicitly.

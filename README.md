@@ -70,7 +70,7 @@ Not implemented:
 ## Install
 
 ```sh
-zig fetch --save https://baskingspot.dev/tls/v0.11.1.tar.gz
+zig fetch --save https://baskingspot.dev/tls/v0.12.0.tar.gz
 ```
 
 Add the module to your build:
