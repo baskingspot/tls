@@ -2,26 +2,29 @@
 
 This page answers one question: what does tls actually do, and what proves it?
 
-It is not a release note and not a roadmap. Tags through v0.11.1 exist, but the
+It is not a release note and not a roadmap. Tags through v0.12.0 exist, but the
 API is not frozen. The claims below bind to the commits that produced their
 evidence; a later commit inherits nothing automatically.
 
 ## The claim
 
-`tls` is in production use as a Sans-I/O TLS 1.3 engine. The current full
-qualification for the repository gate set is
-`404ec40a1ce86ee46b0277edfd28f8725c016ae5`. It passed CI run `51862683236`
-(x86_64, aarch64 native, macOS, BoringSSL, integrations, and distribution),
-the consumer gate against handoff `c37657b` and z53 `ae6310c`
-(`docs/research/CONSUMER_GATE/20261225-launchpad-404ec40/`), tlsfuzzer and the
-chain fixture in CI, native TLS-Anvil client run `51863209990` and server run
-`51863212595` with the `p521` credential, and fuzz run `51863216017` including
-the native differential X.509 oracle binary. The September 2026 `8814f1e`
-record additionally ran a bounded private handoff resource/recovery profile;
-that profile was not repeated for `404ec40`, and its limits remain in the
-limits below. The v0.11.0 and v0.11.1 consumer records remain at
-`docs/research/CONSUMER_GATE/20261225-launchpad-de4fb15/` and
-`docs/research/CONSUMER_GATE/20261225-launchpad-f8c0e05/`. No committed
+`tls` is in production use as a Sans-I/O TLS 1.3 engine. The current release
+is v0.12.0 at `f0bbe477248bb005025458ff8aeea9eb0f07b6b8`. It passed CI run
+`51994895300` (x86_64, aarch64 native, BoringSSL, integrations, and
+distribution; macOS runs in the advisory workflow) and the consumer gate
+against handoff `c37657b` and z53 `ae6310c`
+(`docs/research/CONSUMER_GATE/20261226-launchpad-f0bbe47/`), and it pins stdx
+v0.11.0 and crypto v0.1.1. The gap-closure code is qualified at `404ec40`:
+CI run `51862683236`, native TLS-Anvil client run `51863209990`, native
+TLS-Anvil server run `51863212595` with the `p521` credential, and fuzz run
+`51863216017` including the native differential X.509 oracle binary; v0.12.0
+adds the dependency pins and release metadata on top of that code. The
+September 2026 `8814f1e` record additionally ran a bounded private handoff
+resource/recovery profile; that profile was not repeated, and its limits
+remain in the limits below. The v0.11.0, v0.11.1, and gap-closure consumer
+records remain at `docs/research/CONSUMER_GATE/20261225-launchpad-de4fb15/`,
+`docs/research/CONSUMER_GATE/20261225-launchpad-f8c0e05/`, and
+`docs/research/CONSUMER_GATE/20261225-launchpad-404ec40/`. No committed
 consumer record exists for v0.7.0 through v0.10.0. Features added after
 `8814f1e` and verified for `404ec40` include the October 2026 audit fixes
 (#153-#163), ML-DSA (#245), standalone ML-KEM groups (#258), P-521/SHA-512

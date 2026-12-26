@@ -5,6 +5,24 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+## 2026-12-26 dependency bump and v0.12.0 release
+
+- **stdx v0.11.0.** Tag `v0.11.0` at `ff82e83`; `update-deps.py --dep stdx
+  --ref v0.11.0` aligned all 15 consumers (including `shed` `72992c9` with its
+  dirty `justfile` left untouched). `crypto` and `shed` and `ziglint` needed
+  `zon2nix` regeneration (`7097c72`, `0cad7b1`, `4c0c61d`). `grpc` also pinned
+  `http` to `99ecd94` because http v0.8.2 still carried stdx v0.10.0.
+- **crypto v0.1.1.** Release tag `v0.1.1` at `bbe6b1c`; release workflow
+  `51994495033`/CI `51990681820` green. CI/site metadata uses Linux-only
+  `ci.yml` with advisory `macos.yml` after gh-actions v0.17.0.
+- **tls v0.12.0.** Pin `stdx` v0.11.0 (`f54d7cb`) and `crypto` v0.1.1
+  (`cb9a84e`), then release-prep `f0bbe47`; CI run `51994895300` green,
+  consumer gate green against handoff `c37657b` and z53 `ae6310c`, record
+  `docs/research/CONSUMER_GATE/20261226-launchpad-f0bbe47/`; release workflow
+  tagged `v0.12.0` at `f0bbe47`.
+- **quic.** `85ae8f4` pins tls v0.12.0 and `dbfc6ce` pins crypto v0.1.1 on
+  top of stdx v0.11.0 (`89ef649`). kiba was notified to update its pins.
+
 ## 2026-12-25 gap closure (candidate 404ec40, Opus 5.6 reviewed)
 
 Scope: the remaining tls/native readiness gaps after v0.11.1 — client
