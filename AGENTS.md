@@ -363,7 +363,7 @@ load, not a publishable capture. Remaining limits are documented in
 X.509 chain fuzz oracle runs in the libcrypto root. `-Dcrypto=auto` remains
 selectable for libcrypto header detection.
 
-Native uses `std.crypto`, in-tree code, and crypto v0.1.0's vendored `fastp`
+Native uses `std.crypto`, in-tree code, and crypto v0.1.1's vendored `fastp`
 and `fastpq` C/assembly engines on supported targets, with support limited to
 its capability table. It verifies RSA PKCS#1 v1.5 and RSA-PSS chain signatures,
 RSA-PSS CertificateVerify, Ed25519, ECDSA P-256/P-384/P-521 (where fastp

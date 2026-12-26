@@ -51,7 +51,7 @@ pool obligations below. Production builds may select `native`, `openssl`,
 `aws-lc`, or `boringssl`.
 
 Native compiles the vendored `fastp` and `fastpq` C and assembly from
-`baskingspot/crypto` v0.1.0 on supported targets (`fastp` also compiles into
+`baskingspot/crypto` v0.1.1 on supported targets (`fastp` also compiles into
 libcrypto builds for P-521 signing). Native ML-DSA signing can reach about
 170 KiB of stack and `fastp` up to 56 KiB; reserve 192 KiB per thread that may
 run fastpq signing, or keep ML-DSA off small-stack fibers. Both engines
@@ -61,10 +61,10 @@ callers must disable speculative store bypass process-wide; this library does
 not provide that call. `fastp` keeps a process-global pool of eight work slots
 and falls back to `std.heap.page_allocator` for a work area of about 70 KiB when
 all slots are busy, so not every native primitive buffer is caller-owned. The
-crypto package's Valgrind constant-time suite (unreleased after v0.1.0) covers
-fastp P-384/P-521 generic NEON signing on aarch64 and portable C plus forced
-MULX/AVX2 assembly fields on x86_64 (IFMA/AVX-512 variants are outside it);
-fastpq remains outside that suite. That package's
+crypto package's Valgrind constant-time suite in v0.1.1 covers fastp P-384/P-521
+generic NEON signing on aarch64 and portable C plus forced MULX/AVX2 assembly
+fields on x86_64 (IFMA/AVX-512 variants are outside it); fastpq remains outside
+that suite. That package's
 readiness page lists the limits. Choosing a libcrypto backend does
 not move ECDSA P-256/P-384 or Ed25519 signing, RSA or Ed25519 verification, or
 P-521 signing (fastp) out of tree.
@@ -396,10 +396,10 @@ The row is reported on its own.
   OpenSSL interop in both roles, a tlsfuzzer server handshake, native TLS-Anvil
   server coverage with the `p521` credential, and client TLS-Anvil coverage
   through the patched certificate derivation. The crypto package's Memcheck
-  suite (unreleased after v0.1.0) runs fastp P-384/P-521 signing on aarch64
-  generic NEON and on x86_64 portable C plus forced MULX/AVX2 fields;
-  IFMA/AVX-512 assembly variants are outside it. This tls commit pins crypto v0.1.0, so those crypto changes are
-  not inherited until the pin moves. P-521 tests run under x86_64 Memcheck and
+  suite in v0.1.1 runs fastp P-384/P-521 signing on aarch64 generic NEON and on
+  x86_64 portable C plus forced MULX/AVX2 fields; IFMA/AVX-512 assembly
+  variants are outside it. This tls commit pins crypto v0.1.1, so those crypto
+  changes are inherited. P-521 tests run under x86_64 Memcheck and
   are skipped under Linux arm64 Memcheck (`--skip=P-521`) because Valgrind
   cannot translate fastp's NEON engine at the tls layer.
 - **The hardware matrix.** AMD, Graviton4, and Intel Macs are not measured. The

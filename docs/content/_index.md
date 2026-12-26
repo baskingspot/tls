@@ -187,7 +187,7 @@ and [`PRODUCTION_READINESS.md`](https://github.com/baskingspot/tls/blob/main/PRO
 The engine never calls an allocator. You hand it buffers, it uses those buffers,
 and that is all the memory its own code touches. Explicit libcrypto backends
 allocate during setup and inside their own routines. The default native backend
-also leaves not every primitive buffer caller-owned: crypto v0.1.0's fastp
+also leaves not every primitive buffer caller-owned: crypto v0.1.1's fastp
 engine keeps a process-global pool of eight work slots and falls back to
 `page_allocator` for about 70 KiB when all slots are busy. The engine's own code,
 the parsing, framing, transcript, and record sequencing, allocates nothing on
@@ -204,7 +204,7 @@ in-tree on every backend. ECDSA P-256/P-384 signing runs in-tree (std.crypto on
 libcrypto builds; std.crypto/p256_nistz for P-256 and fastp for P-384 on
 native); P-521 signing uses fastp on every backend; Ed25519 signs in-tree.
 ML-DSA verification and signing use the selected backend's implementation. The
-library also compiles vendored C and assembly from `baskingspot/crypto` v0.1.0
+library also compiles vendored C and assembly from `baskingspot/crypto` v0.1.1
 (`fastp` for P-384/P-521 and `fastpq` for ML-KEM/ML-DSA on supported targets);
 the partial C ABI and its example are not the only C source in a build.
 

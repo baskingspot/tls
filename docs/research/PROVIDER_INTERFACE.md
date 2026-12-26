@@ -276,7 +276,7 @@ identity.
 - **Allocation-free per-op** on AWS-LC/BoringSSL: `EVP_AEAD_CTX_seal/open` after
   init, `X25519`, `HKDF_extract/expand`. This is the no-alloc win that makes
   AWS-LC the clean second backend.
-- **Native fastp work pool and vendored engines.** crypto v0.1.0 compiles
+- **Native fastp work pool and vendored engines.** crypto v0.1.1 compiles
   vendored `fastp`/`fastpq` C and assembly on supported targets (fastp also on
   libcrypto builds for P-521 signing). `fastp` keeps a process-global pool of
   eight work slots and falls back to `std.heap.page_allocator` for about 70 KiB

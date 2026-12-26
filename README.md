@@ -130,7 +130,7 @@ CertificateVerify with SHA-256, SHA-384, and SHA-512, signs RSA-PSS
 CertificateVerify, and supports P-521/SHA-512 where the compiled fastp engine
 backs it. It loads unencrypted P-256/P-384 PKCS#8 and SEC1 keys, RSA private
 keys, Ed25519 keys, and ML-DSA seeds from PEM and DER. The library also
-compiles vendored C and assembly from `baskingspot/crypto` v0.1.0 (`fastp` for
+compiles vendored C and assembly from `baskingspot/crypto` v0.1.1 (`fastp` for
 P-384/P-521 and `fastpq` for ML-KEM/ML-DSA on supported targets), so the partial
 C ABI is not the only C source in a build.
 

@@ -12,6 +12,10 @@ All notable changes to tls are recorded here. The format follows
 - A current native-vs-OpenSSL AEAD capture at `346a8cd` in `docs/research/perf/20261225-214140-launchpad-aead-backends/`.
 - The TLS-Anvil client suite derives P-521 leaf certificate chains when the client offers `ECDSA_SHA512`; the framework patch is documented in `conformance/scripts/anvil-chain-provider-patch/NOTICE.md`.
 
+### Changed
+
+- Dependencies: `stdx` v0.11.0 and `crypto` v0.1.1.
+
 ## [0.11.1] - 2026-12-25
 
 ### Changed
