@@ -263,6 +263,14 @@ libcrypto-free. Fuzz run `51811806187` at `ccdabfd` passed the libcrypto and
 native jobs at 10,000 iterations; `just fuzz-native-oracle 100` passed locally
 with the oracle target.
 
+The scheduled run `52099541057` at `cb02376` passed both jobs. A local run of
+the same target on that commit then failed with `expected .connected, found
+.closed`: the oracle closed a connection on `close_notify`, but the engine does
+not latch closure. The caller owns that rule, and the `tls_std`,
+`tls_nonblocking`, and `tls_ktls` integrations apply it. The oracle no longer
+has a closed state, the corpus holds the case, and 641,378 runs of the stateful
+target alone found no other failure.
+
 **The consumer gate** replaces the dependency pins in two downstream consumers
 and runs their suites against one fixed tls commit. It proves the package works
 outside this repository, which no amount of in-tree testing does. The procedure

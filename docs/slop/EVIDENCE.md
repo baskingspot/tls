@@ -5,6 +5,22 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+## 2026-12-27 stateful fuzz oracle: scheduled failures and close_notify
+
+- **Scheduled failures.** Crash inputs from runs `47655253577`,
+  `49150861513`, and `50611469262` all reproduce `expected 4, found 0` at
+  `68db931` and all pass at `cb02376`. Removing the `ticket_burst` reset that
+  `68f926d` added makes all three fail again. Oracle error, not an engine error.
+- **Second oracle error.** `just fuzz 10000` at `cb02376` on aarch64-linux
+  failed with `expected .connected, found .closed`: the server sent
+  `close_notify`, then application data, and the client engine delivered it.
+  RFC 8446 §6.1 data-after-closure handling is caller-owned (R006-006b). The
+  oracle dropped its `.closed` phase. The `after_close_ops` corpus entry fails
+  against the old oracle and passes against the new one. The public docs and the
+  C header now state the caller rule.
+- **Depth.** The stateful target alone (temporary test filter) ran 641,378
+  iterations in 25 minutes with no failure.
+
 ## 2026-12-26 dependency bump and v0.12.0 release
 
 - **stdx v0.11.0.** Tag `v0.11.0` at `ff82e83`; `update-deps.py --dep stdx

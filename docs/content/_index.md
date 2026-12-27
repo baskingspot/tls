@@ -539,6 +539,8 @@ engine.completeWrite();
 
 When the peer sends `close_notify`, `handleRecord` returns `.closed`. Receiving `.closed` does not automatically send a `close_notify` back — the caller decides whether to half-close, reply in kind, or drop the connection.
 
+The engine does not record that either side closed. After `.closed`, give it no more records: RFC 8446 §6.1 requires that you ignore data received after a closure alert. After you send `close_notify`, send no more application data. The `tls_std`, `tls_nonblocking`, and `tls_ktls` integrations enforce both rules.
+
 Fatal alerts (`decode_error`, `unexpected_message`, etc.) are sent the same way but always at fatal level:
 
 ```zig

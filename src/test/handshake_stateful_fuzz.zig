@@ -187,7 +187,6 @@ const Oracle = struct {
         wait_server_flight,
         wait_client_flight,
         connected,
-        closed,
     };
 
     fn init(scenario: Scenario) Oracle {
@@ -378,13 +377,6 @@ const Oracle = struct {
         self.ticket_burst += 1;
     }
 
-    fn closed(self: *Oracle, direction: Direction) void {
-        if (direction == .client_to_server)
-            self.server_phase = .closed
-        else
-            self.client_phase = .closed;
-    }
-
     fn check(self: *Oracle, harness: *const Harness) !void {
         try self.checkStates(harness);
         try self.checkPending(harness);
@@ -395,12 +387,8 @@ const Oracle = struct {
     }
 
     fn checkStates(self: *const Oracle, harness: *const Harness) !void {
-        const client_connected =
-            self.client_phase == .connected or self.client_phase == .closed;
-        const server_connected =
-            self.server_phase == .connected or self.server_phase == .closed;
-        try testing.expectEqual(client_connected, harness.client.isConnected());
-        try testing.expectEqual(server_connected, harness.server.isConnected());
+        try testing.expectEqual(self.client_phase == .connected, harness.client.isConnected());
+        try testing.expectEqual(self.server_phase == .connected, harness.server.isConnected());
         if (self.client_phase == .pre_handshake)
             try testing.expectEqual(ClientHandshake.State.start, harness.client.state());
         if (self.client_phase == .hrr_pending)
@@ -449,7 +437,7 @@ const Oracle = struct {
         }
         if (self.client_phase == .hrr_pending)
             try testing.expect(harness.client.early_tx == null);
-        if (self.client_phase == .connected or self.client_phase == .closed) {
+        if (self.client_phase == .connected) {
             try testing.expect(harness.client.early_tx == null);
             try testing.expectEqual(
                 self.early == .accepted,
@@ -1228,7 +1216,10 @@ fn processEvent(harness: *Harness, direction: Direction, kind: RecordKind, event
             }
         },
         .new_session_ticket => try harness.oracle.ticket(),
-        .closed => harness.oracle.closed(direction),
+        // RFC 8446 §6.1 — close_notify ends one direction, and the engine does
+        // not latch it: the caller ignores what follows. Both engines stay
+        // connected, so data after close_notify still arrives.
+        .closed => try testing.expectEqual(RecordKind.alert, kind),
         .none => {},
     }
 }
@@ -1830,6 +1821,19 @@ const post_reset_ops = handshake_ops ++ [_]Op{
     .key_update_flood,
 };
 
+// Found by a local fuzz run of this target: application data sent after
+// close_notify, in each direction.
+const after_close_ops = handshake_ops ++ [_]Op{
+    .send_server_close,
+    .deliver_server,
+    .send_server_app,
+    .deliver_server,
+    .send_client_close,
+    .deliver_client,
+    .send_client_app,
+    .deliver_client,
+};
+
 const corpus = [_][]const u8{
     makeCorpus(.full, &(handshake_ops ++ [_]Op{ .send_client_close, .deliver_client })),
     makeCorpus(.hrr, &hrr_ops),
@@ -1841,6 +1845,7 @@ const corpus = [_][]const u8{
     makeCorpus(.error_retry, &error_retry_ops),
     makeCorpus(.post_handshake, &post_ops),
     makeCorpus(.post_handshake, &post_reset_ops),
+    makeCorpus(.full, &after_close_ops),
 };
 
 fn fuzzTarget(_: void, smith: *Smith) anyerror!void {

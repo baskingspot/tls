@@ -210,7 +210,8 @@ baskingspot_tls_result baskingspot_tls_client_start(
  *                     event.data
  *   BASKINGSPOT_TLS_EVENT_WRITE — a record to send (in event.data); call
  *                     complete_write after
- *   BASKINGSPOT_TLS_EVENT_CLOSED — peer sent close_notify
+ *   BASKINGSPOT_TLS_EVENT_CLOSED — peer sent close_notify. The engine does
+ *                     not latch this: feed it no more records.
  *   BASKINGSPOT_TLS_EVENT_NONE — handled internally (e.g. CCS,
  *                     NewSessionTicket, or a KeyUpdate that does not
  *                     require a response)
