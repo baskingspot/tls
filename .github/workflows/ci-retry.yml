@@ -9,7 +9,9 @@ on:
   # metadata and reruns a zero-step cancelled job; it never checks out or
   # runs code from the triggering run.
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: [ci]
+    # Watch the advisory macos workflow too: a hosted macOS job cancelled
+    # during runner acquisition leaves that run failed, with zero steps.
+    workflows: [ci, macos]
     types: [completed]
 
 permissions: {}
