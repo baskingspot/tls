@@ -26,6 +26,7 @@
         "LICENSE",
         "LICENSE-ZIG",
         "build.zig",
+        "include",
         "build.zig.zon",
         "src",
         "tests/fixtures",
