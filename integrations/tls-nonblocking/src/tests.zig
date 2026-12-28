@@ -28,6 +28,12 @@ const frame = tls.frame;
 const cert = &fixtures.server_ecdsa_cert_der;
 const scalar = &fixtures.server_ecdsa_scalar;
 
+fn expectedFingerprint(der: []const u8) tls.certificate.Fingerprint {
+    var fingerprint: tls.certificate.Fingerprint = undefined;
+    std.crypto.hash.sha2.Sha256.hash(der, &fingerprint, .{});
+    return fingerprint;
+}
+
 const Pair = struct {
     server: Server,
     client: tls.ClientHandshake,
@@ -288,8 +294,9 @@ test "server storage: established slots exclude handshake scratch" {
     // flag set: OpenSSL 312 B, BoringSSL 1,448 B, AWS-LC 1,464 B, native
     // 1,248 B on aarch64 and 1,600 B on x86_64. The tail over the embedded
     // EstablishedSession is at most 144 B rounded up to the slot alignment:
-    // native x86_64's 64-byte alignment rounds it to 192 B.
-    const server_slack: usize = comptime std.mem.alignForward(usize, 144, @alignOf(Server));
+    // native x86_64's 64-byte alignment rounds it to 192 B. #280 adds an
+    // optional leaf fingerprint, so the backstop grows by 64 B.
+    const server_slack: usize = comptime std.mem.alignForward(usize, 208, @alignOf(Server));
     // #270 shrank ServerHandshake below its old 4x headroom; the live slot is
     // still less than half the handshake engine on every backend. #269 removed
     // the inline 2,594-byte leaf public key: ServerHandshake 4,760 -> 2,416
@@ -328,10 +335,11 @@ test "server storage: established slots exclude handshake scratch" {
 test "client storage: established slots exclude handshake scratch" {
     // The client tail over the embedded EstablishedClientSession carries the
     // borrowed reassembly slice; 160 bytes rounds up to the slot alignment
-    // (192 B on 64-byte-aligned x86_64), mirroring Server.
+    // (192 B on 64-byte-aligned x86_64), mirroring Server. #280 adds an
+    // optional leaf fingerprint, so the backstop grows by 64 B.
     const client_slack: usize = comptime std.mem.alignForward(
         usize,
-        160,
+        224,
         @alignOf(TransportClient),
     );
     // #269 removed the inline 2,594-byte leaf public key and phase-scoped the
@@ -380,6 +388,39 @@ test "handshake: one-byte reads and writes, each cipher suite, and coalesced app
             try testing.expectEqual(.need_input, try pair.server.next());
         }
     }
+}
+
+// RFC 8446 §4.4.2-§4.4.4 — the caller-driven server authenticates a required
+// self-signed client leaf and keeps its fingerprint after extraction.
+test "handshake: mutual self-signed fingerprints need no CA bundle" {
+    var pair: Pair = undefined;
+    try pair.init(&.{.aes_128_gcm_sha256});
+    defer pair.deinit();
+    var client_key: PrivateKey = try .fromP256Scalar(&fixtures.client_ecdsa_scalar);
+    defer client_key.deinit();
+    pair.client.core.policy.insecure_no_chain_anchor = false;
+    pair.client.core.policy.identity = .leaf_fingerprint;
+    pair.client.core.credentials = try .init(
+        .init(&.{&fixtures.client_ecdsa_cert_der}),
+        client_key.signer(),
+    );
+    pair.server.deinit();
+    try pair.initServer(.{
+        .supported_suites = &.{.aes_128_gcm_sha256},
+        .alpn_protocols = &.{"h2"},
+        .client_auth = .required,
+        .client_certificate_identity = .leaf_fingerprint,
+    }, .{
+        .keypairs = try .init(try .generate()),
+        .random = .init(@splat(0x72)),
+    });
+
+    try pair.handshake(7, null);
+    try testing.expectEqual(expectedFingerprint(cert), pair.client.peerCertificateFingerprint().?);
+    try testing.expectEqual(
+        expectedFingerprint(&fixtures.client_ecdsa_cert_der),
+        pair.server.clientCertificateFingerprint().?,
+    );
 }
 
 // RFC 8446 §4.1, §4.4.4. Static listener policy never carries connection state,
@@ -1585,10 +1626,15 @@ const Wire = struct {
     client_scratch: TransportClient.HandshakeScratch,
 
     fn init(self: *Wire) !void {
+        return self.initWithIdentity(null);
+    }
+
+    fn initWithIdentity(self: *Wire, identity: ?tls.certificate.IdentityPolicy) !void {
         self.key = try .fromP256Scalar(scalar);
         errdefer self.key.deinit();
         try self.client.init(&.{
-            .insecure_no_chain_anchor = true,
+            .insecure_no_chain_anchor = identity == null,
+            .certificate_identity = identity orelse .certificate_authority,
             .host_name = "ztls.server.test",
             .now_sec = 1_790_000_000,
             .alpn = &.{"h2"},
@@ -1683,6 +1729,23 @@ const Wire = struct {
         return error.ServerStuck;
     }
 };
+
+// RFC 8446 §4.4.2-§4.4.4 — the caller-driven client exposes the authenticated
+// self-signed leaf fingerprint after it releases its handshake scratch.
+test "client transport: self-signed fingerprint survives extraction" {
+    var w: Wire = undefined;
+    try w.initWithIdentity(.leaf_fingerprint);
+    defer w.deinit();
+    try w.handshake();
+    try testing.expectEqual(
+        expectedFingerprint(cert),
+        w.client.peerCertificateFingerprint().?,
+    );
+    try testing.expectEqual(
+        @as(?tls.certificate.Fingerprint, null),
+        w.server.clientCertificateFingerprint(),
+    );
+}
 
 // RFC 8446 §4.4.4, §3.1 — a caller-driven client completes the handshake with
 // the caller-driven server and both report the ALPN protocol.

@@ -5,6 +5,45 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+## 2026-12-28 self-signed leaf identity (#280)
+
+Scope: `certificate.IdentityPolicy.leaf_fingerprint` in both roles, the
+authenticated DER-leaf SHA-256 accessors, wrapper propagation, and PSK negative
+space. Base revision `78b956e`; host launchpad Linux aarch64, Zig 0.17.1,
+OpenSSL 3.5.9. The tests use the existing OpenSSL-produced ECDSA fixtures,
+including `server_ecdsa_cert_der` and `server_ecdsa_ip_cert_der` over one key.
+No new crypto package API or fixture generator was needed.
+
+- **Focused suites.** `zig build test -Dcrypto=openssl` passed 1,275 tests with
+  9 skipped. `zig build test -Dcrypto=native` passed 1,161 tests with 8 skipped,
+  plus the native core and socket-interop roots. The ten tests in
+  `src/test/certificate_identity.zig` cover mutual self-signed authentication
+  with no insecure override, distinct fingerprints for two certificates over
+  one key, absent required certificates, invalid CertificateVerify in both
+  roles, unchanged CA defaults, external PSK, and resumption. The PSK tests
+  require null fingerprints in both roles. `tls_std` and `tls_nonblocking`
+  tests prove that the fingerprints survive compact-session extraction.
+- **Mutation checks.** Hashing an empty slice failed the mutual and
+  same-key/distinct-leaf tests. Forcing CA mode separately in the client and
+  server parse paths failed the mutual test with `MissingTrustAnchor` in the
+  corresponding role. Removing the required-client-certificate check failed
+  with `expected error.ClientCertificateRequired, found void`. Ignoring
+  CertificateVerify errors failed both invalid-signature tests. Replacing the
+  connected fingerprints with a non-null zero digest failed the external-PSK
+  and resumption tests with `expected null`. Changing the public config
+  defaults to fingerprint mode failed both default-CA tests. Restoring the
+  implementation returned all ten focused tests to green.
+- **Review.** An independent Opus 5.6 security review of the policy, core
+  state transitions, and tests found no findings. It confirmed that identity
+  is exposed only in `connected`, PSK cannot inherit it, CA defaults stay
+  unchanged, and the application authorizes the fingerprint.
+- **Full gate.** `just ci` exited 0 in 26m12s. This included the OpenSSL,
+  AWS-LC, BoringSSL, native, approved-only, integration, distribution,
+  Memcheck, and conformance gates. `zig build footprint` reports native
+  `Client` 1,440 B and `SocketClient` 35,008 B; OpenSSL reports 448 B and
+  34,016 B. `tls_std` measures native `Client` 67,872 B and OpenSSL `Client`
+  66,864 B after retaining the fingerprint across extraction.
+
 ## 2026-12-27 stateful fuzz oracle: scheduled failures and close_notify
 
 - **Scheduled failures.** Crash inputs from runs `47655253577`,

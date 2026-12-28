@@ -5,6 +5,7 @@
 test {
     _ = @import("aead.zig");
     _ = @import("certificate.zig");
+    _ = @import("test/certificate_identity.zig");
     _ = @import("ClientHandshake.zig");
     _ = @import("capabilities.zig");
     _ = @import("ec_kex.zig");

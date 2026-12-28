@@ -449,6 +449,7 @@ const AuthServerCtx = struct {
     /// cross the join). Empty means no identity was retained.
     identity_buf: [1024]u8 = undefined,
     identity_len: usize = 0,
+    client_fingerprint: ?tls_core.certificate.Fingerprint = null,
     /// Set after teardown: the wrapper zeroed its identity storage.
     identity_zeroed: bool = false,
     err: ?anyerror = null,
@@ -508,6 +509,7 @@ fn authServerExchange(comptime Server: type, ctx: *AuthServerCtx) !void {
         @memcpy(ctx.identity_buf[0..der.len], der);
         ctx.identity_len = der.len;
     }
+    ctx.client_fingerprint = conn.info().client_fingerprint;
 
     const r = conn.reader();
     const w = conn.writer();
@@ -2774,6 +2776,55 @@ test "client auth: required insecure mTLS retains the exact client leaf DER" {
     try testing.expectEqualSlices(u8, client_cert_der, sctx.identity().?);
     // And teardown zeroed the wrapper-owned storage that held it.
     try testing.expect(sctx.identity_zeroed);
+}
+
+// RFC 8446 §4.4.2-§4.4.4 — self-signed fingerprint policy needs no CA bundle
+// or insecure override, and both identities survive compact-session extraction.
+test "client auth: self-signed fingerprint identities survive extraction" {
+    const io = testIo();
+    const fds = try socketPair();
+    defer _ = std.c.close(fds[0]);
+
+    var sctx: AuthServerCtx = .{
+        .fd = fds[1],
+        .client_auth = .{ .required = .leaf_fingerprint },
+        .steps = &.{ .{ .expect_bytes = 4 }, .{ .send = "pong" }, .close },
+    };
+    const server: std.Thread = try .spawn(.{}, authServerRun(IdentityServer), .{&sctx});
+
+    var client_key = try clientCredentials();
+    defer client_key.deinit();
+    var conn: tls.Client = undefined;
+    var scratch: tls.Client.Scratch = .init;
+    try conn.connect(io, streamFor(fds[0]), .{
+        .host = test_host,
+        .verify = .leaf_fingerprint,
+        .client_credentials = .{
+            .cert_chain = &.{client_cert_der},
+            .signer = client_key.signer(),
+        },
+    }, &scratch);
+    defer conn.deinit();
+
+    var expected_server: tls_core.certificate.Fingerprint = undefined;
+    std.crypto.hash.sha2.Sha256.hash(test_cert_der, &expected_server, .{});
+    try testing.expectEqual(expected_server, conn.info().peer_fingerprint.?);
+
+    const w = conn.writer();
+    try w.writeAll("ping");
+    try w.flush();
+    const r = conn.reader();
+    var buf: [4]u8 = undefined;
+    try r.readSliceAll(&buf);
+    try testing.expectEqualStrings("pong", &buf);
+    conn.close();
+
+    server.join();
+    if (sctx.err) |err| return err;
+    var expected_client: tls_core.certificate.Fingerprint = undefined;
+    std.crypto.hash.sha2.Sha256.hash(client_cert_der, &expected_client, .{});
+    try testing.expectEqual(expected_client, sctx.client_fingerprint.?);
+    try testing.expectEqualSlices(u8, client_cert_der, sctx.identity().?);
 }
 
 // RFC 8446 §4.4.2 — optional client auth accepts an empty client

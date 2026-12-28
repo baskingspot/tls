@@ -5,6 +5,12 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `certificate.IdentityPolicy.leaf_fingerprint` authenticates self-signed peers without a CA bundle through `ClientHandshake.Config.certificate_identity` and `ServerHandshake.ServerConfig.client_certificate_identity`.
+- `peerCertificateFingerprint()` and `clientCertificateFingerprint()` expose the authenticated leaf's SHA-256 digest after a certificate handshake and null after PSK authentication.
+- `tls_std.Verify`/`ClientTrust` and `tls_nonblocking.Client.Options`/`SocketClient.Options` expose the same policy and preserve fingerprints after extraction.
+
 ## [0.12.0] - 2026-12-26
 
 ### Added

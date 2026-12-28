@@ -37,6 +37,9 @@ pub const Options = struct {
     ca: ?*const Certificate.Bundle = null,
     /// Test/demo opt-out from chain verification. Never set in production.
     insecure_no_chain_anchor: bool = false,
+    /// Server certificate identity mode. `.leaf_fingerprint` needs no CA
+    /// bundle and leaves fingerprint authorization to the application.
+    certificate_identity: tls.certificate.IdentityPolicy = .certificate_authority,
     /// ASCII name for SNI and the identity check: a DNS name matches DNS-ID
     /// SANs, an IPv4 or IPv6 literal matches iPAddress SANs (RFC 9525
     /// §6.2.1) and sends no SNI (RFC 6066 §3). null disables both.
@@ -128,6 +131,8 @@ scratch: ?*HandshakeScratch,
 session: tls.EstablishedClientSession,
 /// Selected ALPN protocol, borrowed from the caller's offered list.
 alpn: ?[]const u8,
+/// SHA-256 of the authenticated server leaf, captured before extraction.
+peer_fingerprint: ?tls.certificate.Fingerprint,
 /// Full reference identity from `Options.host_name` (literals included),
 /// captured for ticket binding after extraction. Borrowed from the caller.
 server_name: ?[]const u8,
@@ -163,6 +168,7 @@ pub fn init(
     var resolved = config;
     resolved.bundle = options.ca;
     resolved.insecure_no_chain_anchor = options.insecure_no_chain_anchor;
+    resolved.certificate_identity = options.certificate_identity;
     resolved.host_name = options.host_name;
     resolved.now_sec = options.now_sec;
     resolved.alpn_protocols = options.alpn;
@@ -185,6 +191,7 @@ pub fn init(
         .scratch = scratch,
         .session = undefined,
         .alpn = null,
+        .peer_fingerprint = null,
         .server_name = options.host_name,
         .records = .init(buffers.record),
         .out = buffers.out,
@@ -351,6 +358,12 @@ pub fn selectedAlpn(self: *const Client) ?[]const u8 {
     return if (self.isConnected()) self.alpn else null;
 }
 
+/// SHA-256 of the authenticated server leaf DER. Null before connection and
+/// after PSK authentication. The application authorizes this identity.
+pub fn peerCertificateFingerprint(self: *const Client) ?tls.certificate.Fingerprint {
+    return if (self.isConnected()) self.peer_fingerprint else null;
+}
+
 /// Exact peer alert behind PeerAlert. Read it the moment next() returns that
 /// error; it is null once the transport reaches .closed.
 pub fn lastPeerAlert(self: *const Client) ?alert.Alert {
@@ -515,6 +528,7 @@ fn establish(self: *Client) void {
     assert(hs.isConnected());
     const alpn = hs.selectedAlpnProtocol();
     const resumed = hs.isResumed();
+    const fingerprint = hs.peerCertificateFingerprint();
     self.session = hs.extractEstablished();
     // The handshake scratch is released here; never leave the session holding
     // its buffer. Bind the caller's persistent reassembly slice instead.
@@ -527,6 +541,7 @@ fn establish(self: *Client) void {
     hs.deinit();
     self.scratch = null;
     self.alpn = alpn;
+    self.peer_fingerprint = fingerprint;
     if (resumed) self.flags.insert(.resumed);
     self.state = .connected;
 }

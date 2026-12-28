@@ -49,7 +49,10 @@ const writer = connection.writer();
 
 `trust` is one decision: `.pem` is parsed into a bundle the connection owns and
 frees, `.bundle` borrows a store the caller loaded and keeps until the
-connection is deinitialized, and `.none` needs `insecure_no_chain_anchor`.
+connection is deinitialized, and `.none` needs `insecure_no_chain_anchor` or
+`certificate_identity = .leaf_fingerprint`. The fingerprint policy authenticates
+the exact self-signed leaf without a CA bundle. `peerCertificateFingerprint()`
+returns its SHA-256 digest after the handshake; the application authorizes it.
 `host_name`, the ALPN slice and entries, and their bytes are borrowed until
 `deinit`. `selectedAlpn` reports the authenticated choice; callers decide which
 protocols to accept.
@@ -245,11 +248,11 @@ established sessions, handshake scratches, and socket-client slots on your
 target. The report excludes shared credentials, trust anchors, optional
 client-certificate storage, and backend allocations. The engine owns no
 allocations. Libcrypto can allocate internally, and native fastp can allocate
-through its work-pool fallback. On aarch64-linux native at the current HEAD,
-the report measures `Server` 1,312 bytes, `Client` 1,408,
-`EstablishedSession` 1,168, `EstablishedClientSession` 1,248, `ClientHandshake`
-3,456, `Server.HandshakeScratch` 40,832, `Client.HandshakeScratch` 71,904, and
-`SocketClient` 34,976.
+through its work-pool fallback. On aarch64-linux native, the report measures
+`Server` 1,344 bytes, `Client` 1,440, `EstablishedSession` 1,168,
+`EstablishedClientSession` 1,248, `ClientHandshake` 3,456,
+`Server.HandshakeScratch` 40,832, `Client.HandshakeScratch` 71,904, and
+`SocketClient` 35,008.
 
 ## Readiness loop
 

@@ -43,6 +43,7 @@ test {
     _ = @import("RecordBuffer.zig");
     _ = @import("test/backend_native_hybrid_tests.zig");
     _ = @import("test/certificate_differential_tests.zig");
+    _ = @import("test/certificate_identity.zig");
     _ = @import("test/x509_chain_differential_fuzz.zig");
     _ = @import("test/hkdf_differential_tests.zig");
     _ = @import("test/wycheproof.zig");

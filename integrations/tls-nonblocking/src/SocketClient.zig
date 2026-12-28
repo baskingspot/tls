@@ -29,6 +29,9 @@ pub const Options = struct {
     /// Test-only chain-anchor opt-out. Hostname verification still runs.
     /// Ignored when `trust` is not `.none`.
     insecure_no_chain_anchor: bool = false,
+    /// Server certificate identity mode. `.leaf_fingerprint` needs no CA
+    /// bundle and leaves fingerprint authorization to the application.
+    certificate_identity: tls.certificate.IdentityPolicy = .certificate_authority,
     /// Name for SNI and hostname verification: a DNS name or an address
     /// literal (RFC 9525 §6.2.1), which sends no SNI (RFC 6066 §3). Borrowed
     /// until `deinit`.
@@ -173,6 +176,7 @@ pub fn init(
     try self.client.init(&.{
         .ca = ca,
         .insecure_no_chain_anchor = options.insecure_no_chain_anchor,
+        .certificate_identity = options.certificate_identity,
         .host_name = options.host_name,
         .now_sec = options.now_sec,
         .alpn = options.alpn,
@@ -233,6 +237,11 @@ pub fn writer(self: *SocketClient) *Io.Writer {
 /// particular protocol is caller policy.
 pub fn selectedAlpn(self: *const SocketClient) ?[]const u8 {
     return self.client.selectedAlpn();
+}
+
+/// SHA-256 of the authenticated server leaf DER. Null after PSK authentication.
+pub fn peerCertificateFingerprint(self: *const SocketClient) ?tls.certificate.Fingerprint {
+    return self.client.peerCertificateFingerprint();
 }
 
 /// The exact peer alert after `error.PeerAlert`, including a failed handshake.

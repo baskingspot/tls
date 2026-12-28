@@ -208,6 +208,8 @@ const control_record_storage = frame.header_len + 5 + 1 + 16;
 scratch: ?*HandshakeScratch,
 session: tls.EstablishedSession,
 alpn: ?[]const u8,
+/// SHA-256 of the authenticated client leaf, captured before extraction.
+client_fingerprint: ?tls.certificate.Fingerprint,
 records: RecordBuffer,
 out: []u8,
 control_out: [control_record_storage]u8,
@@ -251,6 +253,7 @@ pub fn init(
         .scratch = scratch,
         .session = undefined,
         .alpn = null,
+        .client_fingerprint = null,
         .records = .initLimited(buffers.record),
         .out = buffers.out,
         .control_out = undefined,
@@ -490,6 +493,12 @@ pub fn selectedAlpn(self: *const Server) ?[]const u8 {
     return if (self.isConnected()) self.alpn else null;
 }
 
+/// SHA-256 of the authenticated client leaf DER. Null before connection,
+/// after an empty optional client Certificate, and after PSK authentication.
+pub fn clientCertificateFingerprint(self: *const Server) ?tls.certificate.Fingerprint {
+    return if (self.isConnected()) self.client_fingerprint else null;
+}
+
 /// Exact peer alert behind PeerAlert. No response alert is sent to that peer.
 pub fn lastPeerAlert(self: *const Server) ?alert.Alert {
     if (self.state == .closed) return null;
@@ -683,6 +692,7 @@ fn establish(self: *Server) void {
     assert(scratch.pending_ticket == null);
     const alpn = hs.selectedAlpnProtocol();
     const resumed = hs.isResumed();
+    const fingerprint = hs.clientCertificateFingerprint();
     // The authenticated husk must not retain the caller's trust bundle or a
     // credential generation after the compact session has moved the keys out.
     hs.core.client_auth.verification.bundle = null;
@@ -691,6 +701,7 @@ fn establish(self: *Server) void {
     scratch.tickets_remaining = 0;
     self.scratch = null;
     self.alpn = alpn;
+    self.client_fingerprint = fingerprint;
     if (resumed) self.flags.insert(.resumed);
     self.state = .connected;
 }

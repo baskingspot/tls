@@ -163,6 +163,9 @@ pub const ServerConfig = struct {
     client_auth: ClientAuthPolicy = .none,
     client_auth_bundle: ?*const crypto.Certificate.Bundle = null,
     insecure_no_client_chain_anchor: bool = false,
+    /// Client certificate identity mode. `.leaf_fingerprint` needs no CA
+    /// bundle and leaves fingerprint authorization to the application.
+    client_certificate_identity: certificate.IdentityPolicy = .certificate_authority,
     client_auth_now_sec: i64 = 0,
     psk_lookup: ?PskLookup = null,
     /// draft-ietf-tls-mlkem §4 standalone groups accepted before every hybrid.
@@ -283,6 +286,7 @@ pub fn init(server_config: ServerConfig, config: Config) ServerHandshake {
     var client_cert_policy: certificate.Policy = .init;
     client_cert_policy.bundle = server_config.client_auth_bundle;
     client_cert_policy.insecure_no_chain_anchor = server_config.insecure_no_client_chain_anchor;
+    client_cert_policy.identity = server_config.client_certificate_identity;
     client_cert_policy.now_sec = server_config.client_auth_now_sec;
     client_cert_policy.leaf_usage = .client_auth;
 
@@ -476,6 +480,13 @@ pub fn clientServerName(self: *const ServerHandshake) ?[]const u8 {
 
 pub fn clientCertificateDer(self: *const ServerHandshake) ?[]const u8 {
     return self.core.clientCertificateDer();
+}
+
+/// SHA-256 of the authenticated client leaf DER. Null before connection,
+/// after an empty optional client Certificate, and after PSK authentication.
+/// The application authorizes this identity.
+pub fn clientCertificateFingerprint(self: *const ServerHandshake) ?certificate.Fingerprint {
+    return self.core.clientCertificateFingerprint();
 }
 
 pub fn clientCertificate(self: *const ServerHandshake) ?Certificate.Parsed {

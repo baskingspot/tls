@@ -66,6 +66,9 @@ pub const Verify = union(enum) {
     /// Skip chain-anchor verification (sets tls `insecure_no_chain_anchor`).
     /// Hostname verification still runs unless `host` is null. Demo/test only.
     insecure,
+    /// Identify the exact server leaf by SHA-256 without a CA bundle.
+    /// Read `info().peer_fingerprint` after `connect` and authorize it in the application.
+    leaf_fingerprint,
 };
 
 // ───────────────────────────────
@@ -98,6 +101,9 @@ pub const ClientTrust = union(enum) {
     /// Skip chain-anchor verification. The client CertificateVerify signature
     /// still proves possession of the private key. Demo/test only.
     insecure,
+    /// Identify the exact client leaf by SHA-256 without a CA bundle.
+    /// Read `info().client_fingerprint` after `accept` and authorize it in the application.
+    leaf_fingerprint,
 };
 
 /// Server-side client-certificate policy. RFC 8446 §4.4.2. Default `.none`.
@@ -315,6 +321,10 @@ pub const Info = struct {
     /// `Config.client_identity_storage` was set. Null otherwise — including
     /// on a client Stream and after an optional client sent no certificate.
     client_identity: ?[]const u8,
+    /// SHA-256 of the authenticated server leaf DER, client-side only.
+    peer_fingerprint: ?tls.certificate.Fingerprint = null,
+    /// SHA-256 of the authenticated client leaf DER, server-side only.
+    client_fingerprint: ?tls.certificate.Fingerprint = null,
 };
 
 // ───────────────────────────────
@@ -713,6 +723,7 @@ pub const ServerEngine = union(enum) {
         cipher_suite: tls.CipherSuite,
         /// Borrowed from the connection's identity storage, which outlives it.
         client_identity: ?[]const u8,
+        client_fingerprint: ?tls.certificate.Fingerprint = null,
     };
 
     pub const OutBuffer = tls.ServerHandshake.OutBuffer;
@@ -871,6 +882,13 @@ pub const ServerEngine = union(enum) {
         };
     }
 
+    pub fn clientCertificateFingerprint(self: *const ServerEngine) ?tls.certificate.Fingerprint {
+        return switch (self.*) {
+            .handshaking => |hs| hs.clientCertificateFingerprint(),
+            .established => |c| c.client_fingerprint,
+        };
+    }
+
     /// Swap the handshake engine for the compact session. Called once, by
     /// `accept`, after the handshake completes and after ticket policy is
     /// settled: `EstablishedSession` cannot issue NewSessionTickets, so a
@@ -887,11 +905,13 @@ pub const ServerEngine = union(enum) {
         const alpn = hs.selectedAlpnProtocol();
         const suite = hs.cipherSuite();
         const identity = hs.clientCertificateDer();
+        const fingerprint = hs.clientCertificateFingerprint();
         self.* = .{ .established = .{
             .session = hs.extractEstablished(),
             .alpn = alpn,
             .cipher_suite = suite,
             .client_identity = identity,
+            .client_fingerprint = fingerprint,
         } };
     }
 
@@ -933,6 +953,7 @@ pub fn ClientEngine(comptime retain_peer_chain: bool) type {
             /// connection's peer-chain storage, empty unless
             /// `Config.peer_chain_storage` was set.
             peer_chain: if (retain_peer_chain) tls.ClientHandshake.PeerChain else void,
+            peer_fingerprint: ?tls.certificate.Fingerprint = null,
         };
 
         pub const OutBuffer = tls.ClientHandshake.OutBuffer;
@@ -1088,6 +1109,13 @@ pub fn ClientEngine(comptime retain_peer_chain: bool) type {
             };
         }
 
+        pub fn peerCertificateFingerprint(self: *const Self) ?tls.certificate.Fingerprint {
+            return switch (self.*) {
+                .handshaking => |hs| hs.peerCertificateFingerprint(),
+                .established => |c| c.peer_fingerprint,
+            };
+        }
+
         /// Swap the handshake engine for the compact session. Called once, by
         /// `connect`, after the client Finished authenticated the server.
         pub fn extractEstablished(self: *Self) void {
@@ -1100,6 +1128,7 @@ pub fn ClientEngine(comptime retain_peer_chain: bool) type {
                 .alpn = hs.selectedAlpnProtocol(),
                 .cipher_suite = hs.cipherSuite(),
                 .peer_chain = if (retain_peer_chain) .empty else {},
+                .peer_fingerprint = hs.peerCertificateFingerprint(),
             };
             // The union assignment copies this staging local into `self`;
             // wipe the local copy so live traffic secrets and inline AEAD key
@@ -1536,6 +1565,14 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                 // connected state, and only into storage `finishInit` lent it.
                 .client_identity = if (retain_client_identity)
                     s.hs.clientCertificateDer()
+                else
+                    null,
+                .peer_fingerprint = if (role == .client)
+                    s.hs.peerCertificateFingerprint()
+                else
+                    null,
+                .client_fingerprint = if (role == .server)
+                    s.hs.clientCertificateFingerprint()
                 else
                     null,
             };
@@ -2082,6 +2119,9 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                     switch (trust) {
                         .bundle => |bundle| server_policy.client_auth_bundle = bundle,
                         .insecure => server_policy.insecure_no_client_chain_anchor = true,
+                        .leaf_fingerprint => {
+                            server_policy.client_certificate_identity = .leaf_fingerprint;
+                        },
                     }
                 },
             }
@@ -2271,6 +2311,7 @@ fn StreamImpl(comptime Hs: type, comptime role: Role, comptime config: Config) t
                         },
                         .bundle => |b| scratch.hs.core.policy.bundle = b,
                         .insecure => scratch.hs.core.policy.insecure_no_chain_anchor = true,
+                        .leaf_fingerprint => scratch.hs.core.policy.identity = .leaf_fingerprint,
                     }
 
                     try s.driveClientHandshake();
@@ -2604,14 +2645,15 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // AWS-LC 67_952 / 67_920, BoringSSL 67_936 / 67_904, and native
     // 67_808 / 67_776 (with crypto's 496 B in-place unroll8 AeadContext).
     // Native x86_64 measures 68_160 / 68_096 because crypto's x86_64 AES-GCM
-    // key cache is 576 B aligned to 64.
+    // key cache is 576 B aligned to 64. #280 adds an optional 32-byte leaf
+    // fingerprint to each connected engine, so the ceilings move by 64 B.
     const client_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .native => if (builtin.cpu.arch == .x86_64) 68_192 else 67_840,
-        else => 68_112,
+        .native => if (builtin.cpu.arch == .x86_64) 68_256 else 67_904,
+        else => 68_176,
     };
     const server_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .native => if (builtin.cpu.arch == .x86_64) 68_096 else 67_776,
-        else => 68_048,
+        .native => if (builtin.cpu.arch == .x86_64) 68_160 else 67_840,
+        else => 68_112,
     };
 
     // #169 — a finished server connection carries the compact session, not the

@@ -415,6 +415,9 @@ pub const Client = struct {
         certificate_request: ?CertificateRequest = null,
         early_data: EarlyData = .not_accepted,
         application_transcript: TranscriptHash = .init(),
+        /// Set only by a Certificate accepted in this handshake. PSK flights
+        /// leave it null, so resumption cannot inherit a leaf identity.
+        certificate_fingerprint: ?certificate.Fingerprint = null,
     };
 
     const CertificateVerify = struct {
@@ -435,6 +438,7 @@ pub const Client = struct {
         /// the caller's offered list, so it survives connection teardown of
         /// the record buffer that carried the message.
         selected_alpn: ?[]const u8,
+        certificate_fingerprint: ?certificate.Fingerprint = null,
     };
 
     pub const State = enum {
@@ -603,6 +607,13 @@ pub const Client = struct {
 
     pub fn peerExtensions(self: *const Client) []const extension_type.ExtraExtension {
         return self.extension_sink.slice();
+    }
+
+    /// SHA-256 of the authenticated server leaf DER. Null before connection
+    /// and after PSK authentication, which sends no Certificate.
+    pub fn peerCertificateFingerprint(self: *const Client) ?certificate.Fingerprint {
+        if (self.phase != .connected) return null;
+        return self.phase.connected.certificate_fingerprint;
     }
 
     pub fn serverRecordSizeLimit(self: *const Client) ?u16 {
@@ -1111,9 +1122,10 @@ pub const Client = struct {
                 self.policy.certificate_signature_schemes,
                 &effective_schemes,
             );
-        const leaf = try certificate.parse(msg, effective_policy);
-        const leaf_len = try retainPubKey(self.leaf_key_storage, leaf);
+        const verified = try certificate.parseVerified(msg, effective_policy);
+        const leaf_len = try retainPubKey(self.leaf_key_storage, verified.pub_key);
         self.suite.update(msg);
+        flight.certificate_fingerprint = verified.fingerprint;
         const saved_flight = flight.*;
         self.phase = .{ .wait_certificate_verify = .{
             .flight = saved_flight,
@@ -1714,6 +1726,7 @@ pub const Client = struct {
             .ticket = null,
             .ku_response = undefined,
             .selected_alpn = flight.selected_alpn,
+            .certificate_fingerprint = flight.certificate_fingerprint,
         } };
         self.captureApplicationSecrets();
         return msg;
@@ -2533,6 +2546,8 @@ pub const Server = struct {
         selected_group: ?kex.NamedGroup,
         selected_psk: ?SelectedPsk,
         early_data: EarlyDataState,
+        /// Set only by a client Certificate accepted in this handshake.
+        certificate_fingerprint: ?certificate.Fingerprint = null,
 
         fn fromNegotiation(negotiation: Negotiation) ClientFlight {
             return .{
@@ -2541,6 +2556,7 @@ pub const Server = struct {
                 .selected_group = negotiation.selected_group,
                 .selected_psk = negotiation.selected_psk,
                 .early_data = negotiation.early_data,
+                .certificate_fingerprint = null,
             };
         }
     };
@@ -2556,6 +2572,7 @@ pub const Server = struct {
         selected_alpn: []const u8,
         ticket_compatibility: TicketCompatibility,
         client_certificate: []const u8,
+        client_certificate_fingerprint: ?certificate.Fingerprint = null,
         early_data_end: EndOfEarlyData,
         /// The group this connection settled on. Retained so a connected
         /// server can still report it, and so extraction can carry it.
@@ -2762,6 +2779,13 @@ pub const Server = struct {
         if (self.phase != .connected) return null;
         const der = self.phase.connected.client_certificate;
         return if (der.len == 0) null else der;
+    }
+
+    /// SHA-256 of the authenticated client leaf DER. Null before connection,
+    /// after an empty optional client Certificate, and after PSK authentication.
+    pub fn clientCertificateFingerprint(self: *const Server) ?certificate.Fingerprint {
+        if (self.phase != .connected) return null;
+        return self.phase.connected.client_certificate_fingerprint;
     }
 
     pub fn peerExtensions(self: *const Server) []const extension_type.ExtraExtension {
@@ -4066,6 +4090,7 @@ pub const Server = struct {
                     self.client_auth.certificate_storage.retainFrom(
                         verified.leaf_der,
                     ) catch unreachable;
+                flight.certificate_fingerprint = verified.fingerprint;
                 self.suite.update(msg);
                 const saved_flight = flight.*;
                 self.phase = .{ .wait_client_verify = .{
@@ -4132,6 +4157,7 @@ pub const Server = struct {
             .selected_alpn = saved.selected_alpn,
             .ticket_compatibility = saved.ticket_compatibility,
             .client_certificate = self.client_auth.certificate_storage.constSlice(),
+            .client_certificate_fingerprint = saved.certificate_fingerprint,
             .early_data_end = early_data_end,
             .group = selected_group,
         } };

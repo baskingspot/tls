@@ -30,16 +30,31 @@ pub const LeafUsage = enum {
     client_auth,
 };
 
+/// The way a peer leaf certificate becomes an authenticated identity.
+pub const IdentityPolicy = enum {
+    /// Build a certification path to a caller-provided trust anchor.
+    certificate_authority,
+    /// Identify the exact leaf DER by its SHA-256 fingerprint without a CA path.
+    /// CertificateVerify proves possession of the leaf key. The application
+    /// authorizes the fingerprint separately. A lone leaf's validity period
+    /// is not checked, matching the existing no-anchor path.
+    leaf_fingerprint,
+};
+
 /// Certificate validation policy.
 pub const Policy = struct {
-    /// Trust anchors for chain validation. If null, certificate parsing fails
-    /// unless insecure_no_chain_anchor is set. That opt-in still extracts the
-    /// leaf public key and lets CertificateVerify prove key possession, but it
-    /// does not authenticate the chain to any trust root.
+    /// Trust anchors for chain validation under `.certificate_authority`.
+    /// If null, certificate parsing fails unless `insecure_no_chain_anchor`
+    /// is set. That opt-in still extracts the leaf public key and lets
+    /// CertificateVerify prove key possession, but it does not authenticate
+    /// the chain to any trust root. `.leaf_fingerprint` does not read this field.
     bundle: ?*const Certificate.Bundle,
     /// Explicit test/demo escape hatch for self-signed fixtures. Production
-    /// clients should leave this false and provide bundle.
+    /// clients must leave this false and provide a bundle or select
+    /// `.leaf_fingerprint`.
     insecure_no_chain_anchor: bool,
+    /// Certificate identity mode. The default keeps CA path validation.
+    identity: IdentityPolicy,
     /// Current time in seconds since the Unix epoch, for validity checks.
     now_sec: i64,
     /// This ASCII reference identifies the expected subjectAltName entry: a
@@ -65,6 +80,7 @@ pub const Policy = struct {
     pub const init: Policy = .{
         .bundle = null,
         .insecure_no_chain_anchor = false,
+        .identity = .certificate_authority,
         .now_sec = 0,
         .host_name = null,
         .leaf_usage = .server_auth,

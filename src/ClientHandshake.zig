@@ -496,6 +496,9 @@ pub const Config = struct {
     random: Random,
     bundle: ?*const crypto.Certificate.Bundle = null,
     insecure_no_chain_anchor: bool = false,
+    /// Server certificate identity mode. `.leaf_fingerprint` needs no CA
+    /// bundle and leaves fingerprint authorization to the application.
+    certificate_identity: certificate.IdentityPolicy = .certificate_authority,
     /// Caller-owned ALPN names, retained through a possible retry and for
     /// `selectedAlpnProtocol()`: the selected protocol is a slice of this
     /// list, not a copy.
@@ -730,6 +733,7 @@ pub fn init(config: Config) ClientHandshake {
     var policy: certificate.Policy = .init;
     policy.bundle = config.bundle;
     policy.insecure_no_chain_anchor = config.insecure_no_chain_anchor;
+    policy.identity = config.certificate_identity;
     policy.now_sec = config.now_sec;
     policy.host_name = config.host_name;
     var core: Core = .init(&.{}, policy);
@@ -865,6 +869,12 @@ pub fn missingExtension(self: *const ClientHandshake) u16 {
 pub fn peerCertificateChain(self: *const ClientHandshake) []const []const u8 {
     if (!self.isConnected()) return &.{};
     return self.peer_chain.constSlice();
+}
+
+/// SHA-256 of the authenticated server leaf DER. Null before connection and
+/// after PSK authentication. The application authorizes this identity.
+pub fn peerCertificateFingerprint(self: *const ClientHandshake) ?certificate.Fingerprint {
+    return self.core.peerCertificateFingerprint();
 }
 
 pub fn selectedAlpnProtocol(self: *const ClientHandshake) ?[]const u8 {

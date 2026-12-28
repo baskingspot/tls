@@ -33,10 +33,13 @@ const signature_scheme = @import("signature_scheme.zig");
 const OfferedCertificateSchemes = signature_scheme.OfferedCertificateSchemes;
 const wire = @import("wire.zig");
 
+pub const IdentityPolicy = certificate_policy.IdentityPolicy;
 pub const LeafUsage = certificate_policy.LeafUsage;
 pub const Policy = certificate_policy.Policy;
 pub const PolicyError = certificate_policy.PolicyError;
 pub const SignatureScheme = signature_scheme.SignatureScheme;
+
+pub const Fingerprint = [backend.sha2.Sha256.digest_length]u8;
 
 /// Test-only overrides for the fields a certificate test varies.
 const PolicyOverrides = struct {
@@ -86,11 +89,21 @@ pub const ClientCertificateStatus = enum {
     present,
 };
 
-/// Verified client leaf material borrowed from the Certificate message.
-pub const VerifiedClientChain = struct {
+/// Verified leaf material borrowed from the Certificate message, plus its
+/// SHA-256 fingerprint. The fingerprint identifies the complete DER encoding.
+pub const VerifiedChain = struct {
     pub_key: []const u8,
     leaf_der: []const u8,
+    fingerprint: Fingerprint,
 };
+
+pub const VerifiedClientChain = VerifiedChain;
+
+fn fingerprintLeaf(leaf_der: []const u8) Fingerprint {
+    var fingerprint: Fingerprint = undefined;
+    backend.sha2.Sha256.hash(leaf_der, &fingerprint, .{});
+    return fingerprint;
+}
 
 /// Encoded size of a TLS 1.3 Certificate message carrying `certs_der` and the
 /// `request_context` that `encode` will echo. Both functions take the context
@@ -256,7 +269,9 @@ pub fn parseClientChain(
     if (r.end != list_end) return error.UnexpectedEof;
 
     if (chain.constSlice().len == 0) return error.EmptyCertificateList;
-    if (policy.bundle) |bundle| {
+    if (policy.identity == .leaf_fingerprint) {
+        try verifyUnanchoredChain(chain.constSlice(), policy);
+    } else if (policy.bundle) |bundle| {
         const anchored = try anchorChain(
             bundle,
             chain.constSlice(),
@@ -274,23 +289,14 @@ pub fn parseClientChain(
     } else if (!policy.insecure_no_chain_anchor) {
         return error.MissingTrustAnchor;
     } else {
-        // RFC 5280 §6.1 — with no anchor, the whole presented chain is the
-        // path; a presented self-signed root behaves like an anchor because
-        // §6.1.4(l) never charges a self-issued certificate budget while
-        // §6.1.4(m) still applies its constraint.
-        try verifyChainCertificateSignatureAlgorithms(
-            chain.constSlice(),
-            policy.certificate_signature_schemes,
-            null,
-            chain.constSlice().len - 1,
-        );
-        try verifyChainPathLength(chain.constSlice(), null, chain.constSlice().len - 1);
-        try verifyChainNameConstraints(chain.constSlice(), null);
+        try verifyUnanchoredChain(chain.constSlice(), policy);
     }
 
+    const der = leaf_der orelse return error.EmptyCertificateList;
     return .{
         .pub_key = leaf_pub_key orelse return error.EmptyCertificateList,
-        .leaf_der = leaf_der orelse return error.EmptyCertificateList,
+        .leaf_der = der,
+        .fingerprint = fingerprintLeaf(der),
     };
 }
 
@@ -390,11 +396,19 @@ fn verifyChainPathLength(
 
 /// Parse a Certificate handshake message and extract the leaf certificate
 /// public key as a slice into `msg`. The caller must keep `msg` alive until
-/// verifySignature has been called. Chain anchoring requires a trust bundle or
-/// the explicit insecure_no_chain_anchor test/demo opt-in.
+/// verifySignature has been called. Chain anchoring requires a trust bundle,
+/// the explicit insecure_no_chain_anchor test/demo opt-in, or the
+/// `.leaf_fingerprint` identity policy.
 ///
 /// RFC 8446 §4.4.2
 pub fn parse(msg: []const u8, policy: Policy) ParseError![]const u8 {
+    const verified = try parseVerified(msg, policy);
+    return verified.pub_key;
+}
+
+/// Parse a server Certificate and return its leaf key, DER, and fingerprint.
+/// The returned slices borrow `msg`. The fingerprint covers the exact DER leaf.
+pub fn parseVerified(msg: []const u8, policy: Policy) ParseError!VerifiedChain {
     if (msg.len < 4 + 1 + 3) return error.UnexpectedEof;
     var r: wire.Reader = .init(msg);
 
@@ -414,6 +428,7 @@ pub fn parse(msg: []const u8, policy: Policy) ParseError![]const u8 {
     const list_end = r.end + list_len;
     var cert_index: usize = 0;
     var leaf_pub_key: ?[]const u8 = null;
+    var leaf_der: ?[]const u8 = null;
     var subject_to_verify: ?Certificate.Parsed = null;
     var chain: buffer.Array(Certificate.Parsed, 8) = .empty;
 
@@ -443,6 +458,7 @@ pub fn parse(msg: []const u8, policy: Policy) ParseError![]const u8 {
 
         if (cert_index == 0) {
             leaf_pub_key = parsed.pubKey();
+            leaf_der = cert_der;
             switch (policy.leaf_usage) {
                 .none => {},
                 .server_auth => try certificate_policy.verifyServerAuthWithSignatureSchemes(
@@ -466,7 +482,9 @@ pub fn parse(msg: []const u8, policy: Policy) ParseError![]const u8 {
     if (r.end != list_end) return error.UnexpectedEof;
 
     if (chain.constSlice().len == 0) return error.EmptyCertificateList;
-    if (policy.bundle) |bundle| {
+    if (policy.identity == .leaf_fingerprint) {
+        try verifyUnanchoredChain(chain.constSlice(), policy);
+    } else if (policy.bundle) |bundle| {
         const anchored = try anchorChain(
             bundle,
             chain.constSlice(),
@@ -484,21 +502,33 @@ pub fn parse(msg: []const u8, policy: Policy) ParseError![]const u8 {
     } else if (!policy.insecure_no_chain_anchor) {
         return error.MissingTrustAnchor;
     } else {
-        // RFC 5280 §6.1 — with no anchor, the whole presented chain is the
-        // path; a presented self-signed root behaves like an anchor because
-        // §6.1.4(l) never charges a self-issued certificate budget while
-        // §6.1.4(m) still applies its constraint.
-        try verifyChainCertificateSignatureAlgorithms(
-            chain.constSlice(),
-            policy.certificate_signature_schemes,
-            null,
-            chain.constSlice().len - 1,
-        );
-        try verifyChainPathLength(chain.constSlice(), null, chain.constSlice().len - 1);
-        try verifyChainNameConstraints(chain.constSlice(), null);
+        try verifyUnanchoredChain(chain.constSlice(), policy);
     }
 
-    return leaf_pub_key orelse error.EmptyCertificateList;
+    const der = leaf_der orelse return error.EmptyCertificateList;
+    return .{
+        .pub_key = leaf_pub_key orelse return error.EmptyCertificateList,
+        .leaf_der = der,
+        .fingerprint = fingerprintLeaf(der),
+    };
+}
+
+/// Check the presented path without asserting a trust anchor. Fingerprint
+/// identity authenticates only the leaf. These residual checks keep the
+/// presented chain's algorithms and constraints inside the caller's policy.
+fn verifyUnanchoredChain(
+    chain: []const Certificate.Parsed,
+    policy: Policy,
+) (PolicyError || Certificate.Parsed.NameConstraintError)!void {
+    // RFC 5280 §6.1 — with no anchor, the whole presented chain is the path.
+    try verifyChainCertificateSignatureAlgorithms(
+        chain,
+        policy.certificate_signature_schemes,
+        null,
+        chain.len - 1,
+    );
+    try verifyChainPathLength(chain, null, chain.len - 1);
+    try verifyChainNameConstraints(chain, null);
 }
 
 pub const ChainSignatureSchemesError = error{

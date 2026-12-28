@@ -227,9 +227,9 @@ is not coming.
 | Key exchange: X25519, P-256              | Supported    | ECDHE                                                                                                               |
 | Key exchange: P-384                      | Supported    | Opt-in; bidirectional OpenSSL 3.6 interop on every non-FIPS backend                                                 |
 | Post-quantum: RFC 10024 hybrid groups    | Supported    | X25519MLKEM768 by default on both roles, plus SecP256r1MLKEM768 and SecP384r1MLKEM1024; OpenSSL-interoperable, upstream tlsfuzzer matrix |
-| Server certificate auth                  | Supported    | Hostname verification, chain validation, leaf policy                                                                |
+| Server certificate auth                  | Supported    | Hostname verification, chain validation, leaf policy, and self-signed leaf fingerprints                             |
 | Certificate signatures                   | Supported    | ECDSA P-256/P-384 (P-521 where the compiled fastp engine backs it), RSA PKCS#1 v1.5, RSA-PSS, Ed25519, and ML-DSA-44/65/87; ML-DSA verification and signing use the selected backend; trust-store loaders install ML-DSA and RSASSA-PSS-signed roots   |
-| Client certificate auth                  | Supported    | Both roles, EKU and KU enforcement, OpenSSL interop                                                                 |
+| Client certificate auth                  | Supported    | Both roles, EKU and KU enforcement, self-signed leaf fingerprints, OpenSSL interop                                 |
 | Record size limit (RFC 8449)             | Partial      | ClientHello/EncryptedExtensions negotiation, inbound/outbound limits, server-flight and client second-flight fragmentation, and client post-handshake reassembly when the caller binds a buffer; no third-party RFC 8449 peer interop is gated |
 | External PSK                             | Supported    | `startWithExternalPsk`, `psk_dhe_ke`, no certificates or early data; provisioning is a caller obligation           |
 | Session resumption (PSK)                 | Partial      | Ticket persistence, expiry, rotation, replay rejection, and SNI partitioning are caller obligations; a ticket binds to the full configured reference identity including address literals, and a ticket split across records needs caller-backed reassembly storage |
@@ -635,8 +635,8 @@ NVMe/TCP uses this shape: TLS 1.3, an external PSK, identity version 0, no certi
 
 The client validates the server certificate chain against a caller-owned policy.
 The `Config` struct seeds the policy at init time from `host_name`, `now_sec`,
-`bundle`, and `insecure_no_chain_anchor`; `core.policy` remains public for
-advanced overrides after init:
+`bundle`, `certificate_identity`, and `insecure_no_chain_anchor`; `core.policy`
+remains public for advanced overrides after init:
 
 ```zig
 var hs: tls.ClientHandshake = .init(.{
@@ -657,6 +657,23 @@ the trust anchors appropriate for your application and keep it caller-owned for
 the connection lifetime. The insecure fixture mode still verifies
 CertificateVerify key possession, but it does not authenticate the chain to any
 trust root.
+
+Set `certificate_identity = .leaf_fingerprint` to authenticate a self-signed
+server without a CA bundle or the insecure override. After `connect`,
+`peerCertificateFingerprint()` returns the SHA-256 digest of the exact DER leaf.
+The application must authorize that digest. CertificateVerify still proves
+possession of the leaf key and authenticates the handshake transcript.
+
+Set `ServerConfig.client_certificate_identity = .leaf_fingerprint` for the
+server role. After `accept`, `clientCertificateFingerprint()` returns the
+client leaf digest. Both accessors return null before the handshake completes,
+after an empty optional client Certificate, and after external-PSK or resumption
+authentication. A PSK handshake sends no Certificate, so it has no leaf identity.
+
+The fingerprint path enforces leaf KeyUsage, EKU, signature algorithms, and
+`host_name` when configured. It does not check a lone leaf's validity period,
+matching the existing no-anchor path. It does not build a certification path or
+check an issuer signature for that leaf.
 
 The two integration trust-store loaders have different OS policies.
 `tls_nonblocking.anchors.loadSystem`/`addSystemCerts` take explicit

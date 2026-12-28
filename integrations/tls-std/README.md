@@ -139,6 +139,8 @@ pub const Verify = union(enum) {
     /// Skip chain-anchor verification (sets tls `insecure_no_chain_anchor`).
     /// Hostname verification still runs unless `host` is null. Demo/test only.
     insecure,
+    /// Authenticate the exact self-signed leaf by SHA-256, without a CA bundle.
+    leaf_fingerprint,
 };
 ```
 
@@ -403,6 +405,8 @@ pub const Info = struct {
     alpn: ?[]const u8,
     peer_chain: []const []const u8, // client-side verified DER; see Config
     client_identity: ?[]const u8,   // server-side verified client leaf DER
+    peer_fingerprint: ?tls_core.certificate.Fingerprint,   // client: server leaf SHA-256
+    client_fingerprint: ?tls_core.certificate.Fingerprint, // server: client leaf SHA-256
 };
 ```
 
@@ -421,6 +425,7 @@ pub const ClientCredentials = struct {
 pub const ClientTrust = union(enum) {
     bundle: *const std.crypto.Certificate.Bundle, // caller-owned anchors
     insecure,                                     // demo/test opt-out
+    leaf_fingerprint,                             // exact self-signed leaf SHA-256
 };
 
 pub const ClientAuth = union(enum) {
@@ -435,6 +440,11 @@ A client passes `Options.client_credentials`; a server passes
 and no separate `insecure` bool — a server authenticating clients pins its own
 CA, which is the normal mTLS deployment shape. A non-none server mode uses the
 real `Io.Timestamp` clock for client-certificate validity.
+
+With `.leaf_fingerprint`, read `info().peer_fingerprint` after `connect` or
+`info().client_fingerprint` after `accept`. The application must authorize the
+digest. CertificateVerify still proves possession of the leaf key. Both fields
+are null after PSK authentication, which sends no Certificate.
 
 Two wrapper-side classification details are pinned by tests: a client signer
 whose scheme the server's CertificateRequest cannot carry, and a client chain
