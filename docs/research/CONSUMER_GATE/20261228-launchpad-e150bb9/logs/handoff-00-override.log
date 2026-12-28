@@ -1,0 +1,7 @@
+Executing uvVenvShellHook
+Creating new uv venv environment in path: '.venv'
+Using CPython 3.14.11 interpreter at: /nix/store/hx7126sihp5cwj1fk5p4yklh493qsayd-python3-3.14.11/bin/python3
+Creating virtual environment at: .venv
+Activate with: source .venv/bin/activate
+Finished executing uvVenvShellHook
+warning: overwriting existing dependency named "tls"

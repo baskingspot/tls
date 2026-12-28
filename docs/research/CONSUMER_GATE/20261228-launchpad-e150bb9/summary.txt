@@ -1,0 +1,5 @@
+tls consumer gate: green
+candidate: e150bb99f20b46e1bba15f11c44d8d8b870f734b/tls-0.13.0-nf2MKLJVPgCEYQGOtsLGPL0uAFJo6aq1TmnQaFOyK3P_
+record: /Users/matt/code/.worktrees/tls/t280/docs/research/CONSUMER_GATE/20261228-launchpad-e150bb9/run.json
+handoff: green (5e76ffbb513c6fe9a52c105bcda4187d71a26134)
+z53: green (b42969b2af28b997154f14c38fe5d3e8ec2b0049)

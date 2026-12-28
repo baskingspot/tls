@@ -43,6 +43,12 @@ No new crypto package API or fixture generator was needed.
   `Client` 1,440 B and `SocketClient` 35,008 B; OpenSSL reports 448 B and
   34,016 B. `tls_std` measures native `Client` 67,872 B and OpenSSL `Client`
   66,864 B after retaining the fingerprint across extraction.
+- **Release qualification.** Release-prep commit `e150bb9` passed CI run
+  `52273833930`. `just qualify-candidate` passed against handoff `5e76ffb` and
+  z53 `b42969b`; the record is
+  `docs/research/CONSUMER_GATE/20261228-launchpad-e150bb9/`. Release workflow
+  `52281040283` tagged v0.13.0 at `e150bb9`. The site URL returned the tag
+  archive, and `include/baskingspot_tls.h` is present in that archive.
 
 ## 2026-12-27 stateful fuzz oracle: scheduled failures and close_notify
 

@@ -2,19 +2,20 @@
 
 This page answers one question: what does tls actually do, and what proves it?
 
-It is not a release note and not a roadmap. Tags through v0.12.0 exist, but the
+It is not a release note and not a roadmap. Tags through v0.13.0 exist, but the
 API is not frozen. The claims below bind to the commits that produced their
 evidence; a later commit inherits nothing automatically.
 
 ## The claim
 
 `tls` is in production use as a Sans-I/O TLS 1.3 engine. The current release
-is v0.12.0 at `f0bbe477248bb005025458ff8aeea9eb0f07b6b8`. It passed CI run
-`51994895300` (x86_64, aarch64 native, BoringSSL, integrations, and
+is v0.13.0 at `e150bb99f20b46e1bba15f11c44d8d8b870f734b`. It passed CI run
+`52273833930` (x86_64, aarch64 native, BoringSSL, integrations, and
 distribution; macOS runs in the advisory workflow) and the consumer gate
-against handoff `c37657b` and z53 `ae6310c`
-(`docs/research/CONSUMER_GATE/20261226-launchpad-f0bbe47/`), and it pins stdx
-v0.11.0 and crypto v0.1.1. The gap-closure code is qualified at `404ec40`:
+against handoff `5e76ffb` and z53 `b42969b`
+(`docs/research/CONSUMER_GATE/20261228-launchpad-e150bb9/`). It adds self-signed
+leaf identity in both roles and ships `include/baskingspot_tls.h` in the release
+archive. It pins stdx v0.11.0 and crypto v0.1.1. The gap-closure code is qualified at `404ec40`:
 CI run `51862683236`, native TLS-Anvil client run `51863209990`, native
 TLS-Anvil server run `51863212595` with the `p521` credential, and fuzz run
 `51863216017` including the native differential X.509 oracle binary; v0.12.0

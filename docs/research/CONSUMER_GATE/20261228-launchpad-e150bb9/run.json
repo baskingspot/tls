@@ -1,0 +1,86 @@
+{
+  "schema": "tls.consumer-gate/1",
+  "generated_at": "2026-12-28T10:21:23Z",
+  "host": "Linux launchpad 7.3.7 #1-NixOS SMP PREEMPT @1796039807 aarch64 GNU/Linux",
+  "invocation": "--require-fixed-revisions --tls-rev e150bb99f20b46e1bba15f11c44d8d8b870f734b --handoff-rev 5e76ffbb513c6fe9a52c105bcda4187d71a26134 --z53-rev b42969b2af28b997154f14c38fe5d3e8ec2b0049 --out-dir docs/research/CONSUMER_GATE/20261228-launchpad-e150bb9",
+  "nix_version": "nix (Nix) 2.36.1",
+  "candidate": {
+    "repo": "/Users/matt/code/.worktrees/tls/t280",
+    "revision": "e150bb99f20b46e1bba15f11c44d8d8b870f734b",
+    "requested_revision": "e150bb99f20b46e1bba15f11c44d8d8b870f734b",
+    "subject": "release: v0.13.0",
+    "worktree_dirty": "no",
+    "archive": "file:///tmp/tls-consumer-gate.sz2fdE/candidate.tar.gz",
+    "archive_command": "git archive --format=tar.gz --prefix=tls/ -o candidate.tar.gz e150bb99f20b46e1bba15f11c44d8d8b870f734b",
+    "archive_sha256": "ebac521f2bae3ca77b95121b38d4efa84c859968145806588e87fc97accc6bec",
+    "package_hash": "tls-0.13.0-nf2MKLJVPgCEYQGOtsLGPL0uAFJo6aq1TmnQaFOyK3P_",
+    "id": "e150bb99f20b46e1bba15f11c44d8d8b870f734b/tls-0.13.0-nf2MKLJVPgCEYQGOtsLGPL0uAFJo6aq1TmnQaFOyK3P_"
+  },
+  "consumers": [
+{
+  "name": "handoff",
+  "source": "/Users/matt/code/handoff",
+  "source_kind": "path",
+  "source_dirty": "no",
+  "requested_revision": "5e76ffbb513c6fe9a52c105bcda4187d71a26134",
+  "revision": "5e76ffbb513c6fe9a52c105bcda4187d71a26134",
+  "subject": "tls: cover a multi-record chunk crossing the AEAD limit",
+  "devshell": "default",
+  "rollback_pin": {
+    "url": "https://baskingspot.dev/tls/v0.12.0.tar.gz",
+    "hash": "tls-0.12.0-nf2MKDuSPQD1si030EMv1B3HM4O9i0svP6gXGxKy5-3S"
+  },
+  "candidate_pin": {
+    "url": "file:///tmp/tls-consumer-gate.sz2fdE/candidate.tar.gz",
+    "hash": "tls-0.13.0-nf2MKLJVPgCEYQGOtsLGPL0uAFJo6aq1TmnQaFOyK3P_"
+  },
+  "candidate_changed_pin": "yes",
+  "toolchain": {
+    "zig": "0.17.1",
+    "libcrypto_version": "unknown",
+    "libcrypto_libdir": "unknown",
+    "os": "Linux",
+    "arch": "aarch64",
+    "kernel": "7.3.7"
+  },
+  "commands": [{"command":"just test","status":"passed","exit":0,"seconds":90,"log":"logs/handoff-02-cmd.log"},{"command":"zig build && zig build -Doptimize=ReleaseFast && zig build -Dmode=plaintext && zig build -Doptimize=ReleaseFast -Dmode=plaintext","status":"passed","exit":0,"seconds":66,"log":"logs/handoff-03-cmd.log"}],
+  "evidence": "Skipping venv creation, '.venv' already exists|Finished executing uvVenvShellHook",
+  "status": "green"
+}
+,
+{
+  "name": "z53",
+  "source": "/Users/matt/code/z53",
+  "source_kind": "path",
+  "source_dirty": "no",
+  "requested_revision": "b42969b2af28b997154f14c38fe5d3e8ec2b0049",
+  "revision": "b42969b2af28b997154f14c38fe5d3e8ec2b0049",
+  "subject": "nix: generate zon-deps for Zig 0.17",
+  "devshell": "default",
+  "rollback_pin": {
+    "url": "https://baskingspot.dev/tls/v0.12.0.tar.gz",
+    "hash": "tls-0.12.0-nf2MKDuSPQD1si030EMv1B3HM4O9i0svP6gXGxKy5-3S"
+  },
+  "candidate_pin": {
+    "url": "file:///tmp/tls-consumer-gate.sz2fdE/candidate.tar.gz",
+    "hash": "tls-0.13.0-nf2MKLJVPgCEYQGOtsLGPL0uAFJo6aq1TmnQaFOyK3P_"
+  },
+  "candidate_changed_pin": "yes",
+  "toolchain": {
+    "zig": "0.17.1",
+    "libcrypto_version": "3.5.9",
+    "libcrypto_libdir": "/nix/store/k822qzi5p9i1x1wbx3rqvh6wqc70fqlm-openssl-3.5.9/lib",
+    "os": "Linux",
+    "arch": "aarch64",
+    "kernel": "7.3.7"
+  },
+  "commands": [{"command":"just test","status":"passed","exit":0,"seconds":76,"log":"logs/z53-02-cmd.log"}],
+  "evidence": "testingx: 4 passed, 0 failed, 0 skipped (of 4 total) in 1ms (seed: 0x41b90c3e)|testingx: 100 passed, 0 failed, 1 skipped (of 101 total) in 14452ms (seed: 0xb8db8a3d)",
+  "status": "green"
+}
+
+  ],
+  "result": "green",
+  "qualification": "full",
+  "qualification_gaps": []
+}

@@ -1,0 +1,30 @@
+{
+  "name": "handoff",
+  "source": "/Users/matt/code/handoff",
+  "source_kind": "path",
+  "source_dirty": "no",
+  "requested_revision": "5e76ffbb513c6fe9a52c105bcda4187d71a26134",
+  "revision": "5e76ffbb513c6fe9a52c105bcda4187d71a26134",
+  "subject": "tls: cover a multi-record chunk crossing the AEAD limit",
+  "devshell": "default",
+  "rollback_pin": {
+    "url": "https://baskingspot.dev/tls/v0.12.0.tar.gz",
+    "hash": "tls-0.12.0-nf2MKDuSPQD1si030EMv1B3HM4O9i0svP6gXGxKy5-3S"
+  },
+  "candidate_pin": {
+    "url": "file:///tmp/tls-consumer-gate.sz2fdE/candidate.tar.gz",
+    "hash": "tls-0.13.0-nf2MKLJVPgCEYQGOtsLGPL0uAFJo6aq1TmnQaFOyK3P_"
+  },
+  "candidate_changed_pin": "yes",
+  "toolchain": {
+    "zig": "0.17.1",
+    "libcrypto_version": "unknown",
+    "libcrypto_libdir": "unknown",
+    "os": "Linux",
+    "arch": "aarch64",
+    "kernel": "7.3.7"
+  },
+  "commands": [{"command":"just test","status":"passed","exit":0,"seconds":90,"log":"logs/handoff-02-cmd.log"},{"command":"zig build && zig build -Doptimize=ReleaseFast && zig build -Dmode=plaintext && zig build -Doptimize=ReleaseFast -Dmode=plaintext","status":"passed","exit":0,"seconds":66,"log":"logs/handoff-03-cmd.log"}],
+  "evidence": "Skipping venv creation, '.venv' already exists|Finished executing uvVenvShellHook",
+  "status": "green"
+}
