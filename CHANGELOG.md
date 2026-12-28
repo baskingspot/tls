@@ -5,6 +5,8 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-28
+
 ### Added
 
 - `certificate.IdentityPolicy.leaf_fingerprint` authenticates self-signed peers without a CA bundle through `ClientHandshake.Config.certificate_identity` and `ServerHandshake.ServerConfig.client_certificate_identity`.
