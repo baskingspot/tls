@@ -15,9 +15,11 @@ const buffer = stdx.buffer;
 
 const aead = @import("aead.zig");
 const alert = @import("alert.zig");
+const alpn = @import("alpn.zig");
 const capabilities = @import("capabilities.zig");
 const certificate = @import("certificate.zig");
 const Certificate = @import("certificate_parser.zig");
+const CipherSuite = @import("cipher_suite.zig").CipherSuite;
 const client_hello = @import("client_hello.zig");
 const encrypted_extensions = @import("encrypted_extensions.zig");
 const EstablishedSession = @import("EstablishedSession.zig");
@@ -34,9 +36,8 @@ const NamedGroup = @import("kex.zig").NamedGroup;
 const level = @import("level.zig");
 const NewSessionTicket = @import("NewSessionTicket.zig");
 const PendingWrite = @import("pending_write.zig").PendingWrite;
+const Random = @import("random.zig").Random;
 const RecordLayer = @import("RecordLayer.zig");
-const root = @import("root.zig");
-const CipherSuite = root.CipherSuite;
 const signature = @import("signature.zig");
 const Suite = @import("suite_state.zig").Suite;
 const traffic_secrets = @import("traffic_secrets.zig");
@@ -44,7 +45,6 @@ const traffic_secrets = @import("traffic_secrets.zig");
 const HandshakeBuffer = buffer.Slice(u8);
 const HandshakeReader = handshake.Reader;
 const HandshakeType = handshake.Type;
-const Random = root.Random;
 
 const ServerHandshake = @This();
 
@@ -158,7 +158,7 @@ pub const ServerConfig = struct {
         error{ NoKeyExchangeGroups, InvalidRecordSizeLimit } || CredentialError;
 
     supported_suites: []const CipherSuite = default_supported_suites,
-    alpn_protocols: root.AlpnProtocols = &.{},
+    alpn_protocols: alpn.Protocols = &.{},
     credentials: ConfiguredCredentials = .none,
     client_auth: ClientAuthPolicy = .none,
     client_auth_bundle: ?*const crypto.Certificate.Bundle = null,

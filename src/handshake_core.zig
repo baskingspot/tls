@@ -45,7 +45,7 @@ const kex = @import("kex.zig");
 const level = @import("level.zig");
 const memx = @import("memx.zig");
 const NewSessionTicket = @import("NewSessionTicket.zig");
-const root = @import("root.zig");
+const Random = @import("random.zig").Random;
 const server_hello = @import("server_hello.zig");
 const signature = @import("signature.zig");
 const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
@@ -145,7 +145,7 @@ const testing = std.testing;
 const crypto = std.crypto;
 const mem = std.mem;
 const meta = std.meta;
-const Random = root.Random;
+
 const p256 = ec_kex.p256;
 const p384 = ec_kex.p384;
 const assert = std.debug.assert;
@@ -2227,13 +2227,13 @@ const rfc8448_server_hs_secret = [_]u8{
 /// The classical group the server falls back to: X25519 by default, P-256 in
 /// an approved-only build, which does not implement X25519.
 fn classicalGroupForTest() kex.NamedGroup {
-    return if (comptime root.capabilities.supportsGroup(.server, .x25519)) .x25519 else .secp256r1;
+    return if (comptime capabilities.supportsGroup(.server, .x25519)) .x25519 else .secp256r1;
 }
 
 /// The ServerHello key share for the group the client's first flight carried:
 /// X25519 by default, P-256 in an approved-only build, which has no X25519.
 fn serverShareForTest(kp: *const KeyPairs) server_hello.KeyShare {
-    if (comptime root.capabilities.supportsGroup(.client, .x25519))
+    if (comptime capabilities.supportsGroup(.client, .x25519))
         return .{ .x25519 = &kp.x25519.public_key.data };
     return .{ .secp256r1 = &kp.p256.public_key.data };
 }
@@ -4925,10 +4925,10 @@ test "client hybrid: the core retains the KEM key and decapsulates the server sh
     defer client.deinit();
     // This profile advertises no hybrid group, so a hybrid policy is refused
     // when a flight is built.
-    if (comptime !root.capabilities.supportsHybridGroup(.client, .x25519_mlkem768)) {
+    if (comptime !capabilities.supportsHybridGroup(.client, .x25519_mlkem768)) {
         try testing.expectError(
             error.HybridGroupUnavailable,
-            root.capabilities.validateHybridGroups(.client, &.{.x25519_mlkem768}),
+            capabilities.validateHybridGroups(.client, &.{.x25519_mlkem768}),
         );
         return;
     }
@@ -5062,10 +5062,10 @@ test "client hybrid: policy and group mismatches are caught" {
         defer client.deinit();
         // This profile advertises no hybrid group, so a hybrid policy is
         // refused when a flight is built.
-        if (comptime !root.capabilities.supportsHybridGroup(.client, .x25519_mlkem768)) {
+        if (comptime !capabilities.supportsHybridGroup(.client, .x25519_mlkem768)) {
             try testing.expectError(
                 error.HybridGroupUnavailable,
-                root.capabilities.validateHybridGroups(.client, &.{.x25519_mlkem768}),
+                capabilities.validateHybridGroups(.client, &.{.x25519_mlkem768}),
             );
             return;
         }
@@ -5303,10 +5303,10 @@ test "server: a hybrid offer is skipped, and short storage is a named error" {
     var client: Client = .init(&slots, policy);
     client.useLeafKeyStorage(&test_client_leaf_key_storage);
     defer client.deinit();
-    if (comptime !root.capabilities.supportsHybridGroup(.client, .x25519_mlkem768)) {
+    if (comptime !capabilities.supportsHybridGroup(.client, .x25519_mlkem768)) {
         try testing.expectError(
             error.HybridGroupUnavailable,
-            root.capabilities.validateHybridGroups(.client, &.{.x25519_mlkem768}),
+            capabilities.validateHybridGroups(.client, &.{.x25519_mlkem768}),
         );
         return;
     }
@@ -5631,6 +5631,7 @@ test "server: selectedGroup follows group_preference, not the client's order" {
 // The keypair type the core's entry points take has a public name, so a
 // consumer can build one and call `useKeypairs` and `startEncoded`.
 test "core: KeyPairs is exported from the package root" {
+    const root = @import("root.zig");
     try testing.expect(root.KeyPairs == KeyPairs);
 }
 

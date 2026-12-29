@@ -23,13 +23,16 @@ const build_options = @import("build_options");
 
 const fixtures = @import("fixtures");
 
-const fuzz_compat = @import("fuzz_compat.zig");
-const tls = @import("root.zig");
-const alert = tls.alert;
-const ClientHandshake = tls.ClientHandshake;
+const alert = @import("alert.zig");
+const client_hello_mod = @import("client_hello.zig");
+const ClientHandshake = @import("ClientHandshake.zig");
 const Config = ClientHandshake.Config;
-const frame = tls.frame;
-const ServerHandshake = tls.ServerHandshake;
+const frame = @import("frame.zig");
+const fuzz_compat = @import("fuzz_compat.zig");
+const Random = @import("random.zig").Random;
+const ServerHandshake = @import("ServerHandshake.zig");
+const signature = @import("signature.zig");
+const x25519 = @import("x25519.zig");
 
 const CApi = @This();
 
@@ -120,7 +123,7 @@ fn clientAlignImpl() callconv(.c) usize {
 /// this wrapper's size; the layout stays opaque to C.
 const CapiClient = struct {
     handshake: ClientHandshake,
-    host_name_buf: [tls.client_hello.max_server_name_len]u8,
+    host_name_buf: [client_hello_mod.max_server_name_len]u8,
     /// Retained leaf public key between Certificate and CertificateVerify.
     leaf_key: [ClientHandshake.leaf_key_storage_len]u8,
 };
@@ -234,11 +237,11 @@ pub fn clientInitInsecureImpl(
     const host: ?[]const u8 = if (host_name) |hn| std.mem.span(hn) else null;
     const host_to_use: ?[]const u8 = if (host) |h| blk: {
         if (h.len == 0) break :blk null;
-        if (h.len > tls.client_hello.max_server_name_len) return .err_handshake_failure;
+        if (h.len > client_hello_mod.max_server_name_len) return .err_handshake_failure;
         break :blk h;
     } else null;
 
-    var keypair: tls.x25519.KeyPair = .{
+    var keypair: x25519.KeyPair = .{
         .public_key = .{ .data = pub_key },
         .secret_key = .{ .data = sec_key },
     };
@@ -504,8 +507,8 @@ test "capi: size and alignment are non-zero and sane" {
 // C ABI invariant: a second start is a lifecycle error, not a Zig assertion.
 test "capi: start twice returns invalid state" {
     var storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
-    const keypair: tls.x25519.KeyPair = try .generate();
-    const random: tls.Random = .{ .data = @splat(0x42) };
+    const keypair: x25519.KeyPair = try .generate();
+    const random: Random = .{ .data = @splat(0x42) };
     try testing.expectEqual(.ok, clientInitInsecureImpl(
         &storage,
         &keypair.public_key.data,
@@ -559,15 +562,15 @@ test "capi: full client handshake through the C ABI" {
     const cert_der: []const u8 = &fixtures.server_ecdsa_cert_der;
     const scalar: []const u8 = &fixtures.server_ecdsa_scalar;
 
-    var signer: tls.signature.PrivateKey = try .fromP256Scalar(scalar[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(scalar[0..32]);
     defer signer.deinit();
     const signer_api = signer.signer();
 
-    const server_keypair: tls.x25519.KeyPair = try .generate();
-    const client_keypair: tls.x25519.KeyPair = try .generate();
+    const server_keypair: x25519.KeyPair = try .generate();
+    const client_keypair: x25519.KeyPair = try .generate();
 
-    const client_random: tls.Random = .{ .data = @splat(0x42) };
-    const server_random: tls.Random = .{ .data = @splat(0x37) };
+    const client_random: Random = .{ .data = @splat(0x42) };
+    const server_random: Random = .{ .data = @splat(0x37) };
 
     // Client setup via C ABI
     var client_storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
@@ -742,8 +745,8 @@ test "capi: full client handshake through the C ABI" {
 
 test "capi: send_application_data before connected fails" {
     var client_storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
-    const kp: tls.x25519.KeyPair = try .generate();
-    var rand: tls.Random = .{ .data = @splat(0x55) };
+    const kp: x25519.KeyPair = try .generate();
+    var rand: Random = .{ .data = @splat(0x55) };
 
     _ = clientInitInsecureImpl(
         &client_storage,
@@ -773,13 +776,13 @@ fn connectClientAndServerForTest(
     client_storage: *[@sizeOf(CapiClient)]u8,
     server: *ServerHandshake,
 ) !void {
-    var signer: tls.signature.PrivateKey = try .fromP256Scalar(
+    var signer: signature.PrivateKey = try .fromP256Scalar(
         fixtures.server_ecdsa_scalar[0..32],
     );
     defer signer.deinit();
 
-    const client_keypair: tls.x25519.KeyPair = try .generate();
-    const client_random: tls.Random = .{ .data = @splat(0x42) };
+    const client_keypair: x25519.KeyPair = try .generate();
+    const client_random: Random = .{ .data = @splat(0x42) };
     const init_result = clientInitInsecureImpl(
         client_storage,
         &client_keypair.public_key.data,
@@ -793,7 +796,7 @@ fn connectClientAndServerForTest(
     server.* = .init(
         .{},
         .{
-            .keypairs = try .init(try tls.x25519.KeyPair.generate()),
+            .keypairs = try .init(try x25519.KeyPair.generate()),
             .random = .{ .data = @splat(0x37) },
         },
     );
@@ -1057,7 +1060,7 @@ fn expectCapiClientConnects(client_storage: anytype) !void {
     const cert_der: []const u8 = &fixtures.server_ecdsa_cert_der;
     const scalar: []const u8 = &fixtures.server_ecdsa_scalar;
 
-    var signer: tls.signature.PrivateKey = try .fromP256Scalar(scalar[0..32]);
+    var signer: signature.PrivateKey = try .fromP256Scalar(scalar[0..32]);
     defer signer.deinit();
 
     var server: ServerHandshake = .init(
@@ -1122,8 +1125,8 @@ fn expectCapiClientConnects(client_storage: anytype) !void {
 // hostname verification. The pre-fix engine kept the borrowed pointer, so the
 // overwritten bytes ("X...") failed verifyHostName against the fixture SAN.
 test "capi: host_name is copied at init; caller storage may be overwritten" {
-    const client_keypair: tls.x25519.KeyPair = try .generate();
-    const client_random: tls.Random = .{ .data = @splat(0x42) };
+    const client_keypair: x25519.KeyPair = try .generate();
+    const client_random: Random = .{ .data = @splat(0x42) };
 
     var host_buf: [64]u8 = @splat(0);
     const name: [:0]const u8 = "ztls.server.test";
@@ -1149,8 +1152,8 @@ test "capi: host_name is copied at init; caller storage may be overwritten" {
 // #159 — an empty host_name disables SNI and hostname verification (the
 // header's documented behavior); the handshake completes without SNI.
 test "capi: empty host_name disables SNI and still connects" {
-    const client_keypair: tls.x25519.KeyPair = try .generate();
-    const client_random: tls.Random = .{ .data = @splat(0x42) };
+    const client_keypair: x25519.KeyPair = try .generate();
+    const client_random: Random = .{ .data = @splat(0x42) };
 
     var client_storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
     try testing.expectEqual(.ok, clientInitInsecureImpl(
@@ -1166,11 +1169,11 @@ test "capi: empty host_name disables SNI and still connects" {
     try expectCapiClientConnects(&client_storage);
 }
 
-// #159 — host_name is bounded by client_hello.max_server_name_len (253);
+// #159 — host_name is bounded by client_hello_mod.max_server_name_len (253);
 // longer names are rejected at init.
 test "capi: host_name longer than 253 bytes is rejected" {
-    const client_keypair: tls.x25519.KeyPair = try .generate();
-    const client_random: tls.Random = .{ .data = @splat(0x42) };
+    const client_keypair: x25519.KeyPair = try .generate();
+    const client_random: Random = .{ .data = @splat(0x42) };
 
     var host_buf: [300]u8 = @splat('a');
     host_buf[254] = 0; // 254-byte name: one over the limit
@@ -1292,8 +1295,8 @@ test "fuzz: C ABI input boundaries and call order" {
 // which a C caller cannot inspect from the header.
 test "capi: init installs the caller's clock and keeps the leaf purpose policy" {
     var storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
-    const keypair: tls.x25519.KeyPair = try .generate();
-    const random: tls.Random = .{ .data = @splat(0x42) };
+    const keypair: x25519.KeyPair = try .generate();
+    const random: Random = .{ .data = @splat(0x42) };
     const now_sec = 1_800_000_000;
     try testing.expectEqual(.ok, clientInitInsecureImpl(
         &storage,
@@ -1327,8 +1330,8 @@ test "capi: baskingspot_tls_alert mirrors alert.Description" {
 // body, plaintext before the handshake keys exist.
 test "capi: send_alert writes a plaintext alert record before the handshake" {
     var storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
-    const keypair: tls.x25519.KeyPair = try .generate();
-    const random: tls.Random = .{ .data = @splat(0x42) };
+    const keypair: x25519.KeyPair = try .generate();
+    const random: Random = .{ .data = @splat(0x42) };
     try testing.expectEqual(.ok, clientInitInsecureImpl(
         &storage,
         &keypair.public_key.data,
@@ -1373,8 +1376,8 @@ test "capi: send_alert writes a plaintext alert record before the handshake" {
 // send nothing; every other engine failure names its own alert.
 test "capi: a failed handle_record carries the alert to send" {
     var storage: [@sizeOf(CapiClient)]u8 align(@alignOf(CapiClient)) = undefined;
-    const keypair: tls.x25519.KeyPair = try .generate();
-    const random: tls.Random = .{ .data = @splat(0x42) };
+    const keypair: x25519.KeyPair = try .generate();
+    const random: Random = .{ .data = @splat(0x42) };
     try testing.expectEqual(.ok, clientInitInsecureImpl(
         &storage,
         &keypair.public_key.data,

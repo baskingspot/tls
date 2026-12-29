@@ -19,11 +19,14 @@ const buffer = stdx.buffer;
 
 const aead = @import("aead.zig");
 const alert = @import("alert.zig");
+const alpn = @import("alpn.zig");
+const AlpnProtocols = alpn.Protocols;
 const capabilities = @import("capabilities.zig");
 const certificate = @import("certificate.zig");
 const certificate_chain = @import("certificate_chain.zig");
 const Certificate = @import("certificate_parser.zig");
 const certificate_request = @import("certificate_request.zig");
+const CipherSuite = @import("cipher_suite.zig").CipherSuite;
 const client_hello = @import("client_hello.zig");
 const ec_kex = @import("ec_kex.zig");
 const p256 = ec_kex.p256;
@@ -53,12 +56,8 @@ const NamedGroup = @import("kex.zig").NamedGroup;
 const level = @import("level.zig");
 const memx = @import("memx.zig");
 const PendingWrite = @import("pending_write.zig").PendingWrite;
+const Random = @import("random.zig").Random;
 const RecordLayer = @import("RecordLayer.zig");
-const root = @import("root.zig");
-const AlpnError = root.AlpnError;
-const AlpnProtocols = root.AlpnProtocols;
-const CipherSuite = root.CipherSuite;
-const Random = root.Random;
 const server_hello = @import("server_hello.zig");
 const signature = @import("signature.zig");
 const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
@@ -98,7 +97,7 @@ var test_p256_server_keypair: p256.KeyPair = undefined;
 /// The ServerHello share for the group the first flight carried: X25519 by
 /// default, P-256 in an approved-only build.
 fn serverShareForTest(server_kp: *const x25519.KeyPair) server_hello.KeyShare {
-    if (comptime root.capabilities.supportsGroup(.client, .x25519))
+    if (comptime capabilities.supportsGroup(.client, .x25519))
         return .{ .x25519 = &server_kp.public_key.data };
     test_p256_server_keypair =
         p256.KeyPair.generateDeterministic(.init(@splat(0x5c))) catch unreachable;
@@ -114,7 +113,7 @@ fn encodeClientHelloForTest(buf: []u8, key: x25519.PublicKey) ![]u8 {
 
 /// Params for `encodeClientHelloForTest`.
 fn clientHelloParamsForTest(key: x25519.PublicKey) !client_hello.EncodeParams {
-    if (comptime root.capabilities.supportsGroup(.client, .x25519))
+    if (comptime capabilities.supportsGroup(.client, .x25519))
         return .{ .random = .zero, .public_key = key };
     const seed: [32]u8 = @splat(0x5a);
     const p256_key = try p256.KeyPair.generateDeterministic(.init(seed));
@@ -129,7 +128,7 @@ fn clientHelloParamsForTest(key: x25519.PublicKey) !client_hello.EncodeParams {
 /// transcript, which an approved-only build does not produce. Their subject is
 /// the default profile, so they do not apply there.
 fn skipOutsideDefaultFirstFlight() error{SkipZigTest}!void {
-    if (!root.capabilities.supportsGroup(.client, .x25519)) return error.SkipZigTest;
+    if (!capabilities.supportsGroup(.client, .x25519)) return error.SkipZigTest;
 }
 
 test "traffic secrets: retained only when requested" {
@@ -2194,7 +2193,7 @@ test "processServerHello: rejects unoffered secp256r1 key_share" {
     var sh_buf: [192]u8 = undefined;
     // A group the client did not offer: X25519 in an approved-only build,
     // P-256 in the default one.
-    const offers_x25519 = comptime root.capabilities.supportsGroup(.client, .x25519);
+    const offers_x25519 = comptime capabilities.supportsGroup(.client, .x25519);
     const dummy_x25519: x25519.PublicKey = .init(@splat(0x11));
     const server_ks: server_hello.KeyShare = if (offers_x25519)
         .{ .secp256r1 = &server_p256.public_key.data }
@@ -4289,7 +4288,7 @@ fn advanceZeroRttClientToEe(
     suite: CipherSuite,
 ) !void {
     // The ServerHello repeats the group the client's first flight carried.
-    const offers_x25519 = comptime root.capabilities.supportsGroup(.client, .x25519);
+    const offers_x25519 = comptime capabilities.supportsGroup(.client, .x25519);
     var p256_key: p256.KeyPair = undefined;
     const key_share: server_hello.KeyShare = if (offers_x25519)
         .{ .x25519 = &server_keypair.public_key.data }
@@ -4426,7 +4425,7 @@ test "processServerHello rejects selected PSK with incompatible cipher suite has
     } });
 
     // The ServerHello repeats the group the client's first flight carried.
-    const offers_x25519 = comptime root.capabilities.supportsGroup(.client, .x25519);
+    const offers_x25519 = comptime capabilities.supportsGroup(.client, .x25519);
     var p256_key: p256.KeyPair = undefined;
     const key_share: server_hello.KeyShare = if (offers_x25519)
         .{ .x25519 = &server_keypair.public_key.data }
@@ -4991,7 +4990,7 @@ fn setupZeroRttClientForFuzz(
     // Omitting the P-256 share keeps a HelloRetryRequest that selects
     // secp256r1 valid. An approved-only build has no X25519 share, so P-256
     // has to carry the flight there and the HRR scenario does not apply.
-    const offers_x25519 = comptime root.capabilities.supportsGroup(.client, .x25519);
+    const offers_x25519 = comptime capabilities.supportsGroup(.client, .x25519);
     const p256_share: ?p256.PublicKey = if (offers_x25519)
         null
     else
@@ -5211,7 +5210,7 @@ fn removeP256KeyShareForTest(buf: []u8, len: usize) ![]u8 {
 /// An approved-only build carries P-256 and nothing else, so there is no second
 /// group for the HRR to select; the tests that use this skip there.
 fn encodeClientHelloMissingP256ShareForTest(out: []u8, hs: *const ClientHandshake) ![]u8 {
-    if (comptime !root.capabilities.supportsGroup(.client, .x25519)) return error.SkipZigTest;
+    if (comptime !capabilities.supportsGroup(.client, .x25519)) return error.SkipZigTest;
     const full = try client_hello.encode(out, .{
         .random = hs.random,
         .public_key = hs.core.keypairs.?.x25519.public_key,
@@ -5253,7 +5252,7 @@ test "processHelloRetryRequest: rejects already-offered key_share group" {
     var hrr_buf: [128]u8 = undefined;
     // The first flight carries X25519 by default and P-256 in an approved-only
     // build; either way the selected group is one the client already offered.
-    const offers_x25519 = comptime root.capabilities.supportsGroup(.client, .x25519);
+    const offers_x25519 = comptime capabilities.supportsGroup(.client, .x25519);
     const offered_group: NamedGroup = if (offers_x25519) .x25519 else .secp256r1;
     const hrr = try encodeHrrForTest(&hrr_buf, &.{}, .aes_128_gcm_sha256, offered_group);
 
@@ -5508,7 +5507,7 @@ test "processServerHello: post-HRR accepts matching ServerHello" {
     var sh_buf: [192]u8 = undefined;
     // A group the client did not offer: X25519 in an approved-only build,
     // P-256 in the default one.
-    const offers_x25519 = comptime root.capabilities.supportsGroup(.client, .x25519);
+    const offers_x25519 = comptime capabilities.supportsGroup(.client, .x25519);
     const dummy_x25519: x25519.PublicKey = .init(@splat(0x11));
     const server_ks: server_hello.KeyShare = if (offers_x25519)
         .{ .secp256r1 = &server_p256.public_key.data }
@@ -5723,7 +5722,7 @@ test "processServerHello: failed key exchange rolls back the transcript union" {
     var bad_buf: [256]u8 = undefined;
     // A share for the advertised group with an all-zero key, which fails the
     // key-exchange step rather than the group check.
-    const offers_x25519 = comptime root.capabilities.supportsGroup(.client, .x25519);
+    const offers_x25519 = comptime capabilities.supportsGroup(.client, .x25519);
     const zero_x25519: x25519.PublicKey = .zero;
     const zero_p256: p256.PublicKey = .init(@splat(0));
     const zero_share: server_hello.KeyShare = if (offers_x25519)

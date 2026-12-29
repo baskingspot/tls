@@ -30,6 +30,7 @@ const stdx = @import("stdx");
 const buffer = stdx.buffer;
 
 const alert = @import("alert.zig");
+const CipherSuite = @import("cipher_suite.zig").CipherSuite;
 const frame = @import("frame.zig");
 const handshake = @import("handshake.zig");
 const NewSessionTicket = handshake.NewSessionTicket;
@@ -37,8 +38,6 @@ const hkdf = @import("hkdf.zig");
 const NamedGroup = @import("kex.zig").NamedGroup;
 const PendingWrite = @import("pending_write.zig").PendingWrite;
 const RecordLayer = @import("RecordLayer.zig");
-const root = @import("root.zig");
-const CipherSuite = root.CipherSuite;
 const ClientAppSecrets = @import("suite_state.zig").ClientAppSecrets;
 const wire = @import("wire.zig");
 

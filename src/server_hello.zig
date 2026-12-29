@@ -7,6 +7,7 @@ const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
 
+const CipherSuite = @import("cipher_suite.zig").CipherSuite;
 const CompressionMethod = @import("compression_method.zig").CompressionMethod;
 const ec_kex = @import("ec_kex.zig");
 const p256 = ec_kex.p256;
@@ -17,7 +18,6 @@ const fuzz_compat = @import("fuzz_compat.zig");
 const handshake = @import("handshake.zig");
 const NamedGroup = @import("kex.zig").NamedGroup;
 const ProtocolVersion = @import("protocol_version.zig").ProtocolVersion;
-const CipherSuite = @import("root.zig").CipherSuite;
 const wire = @import("wire.zig");
 const x25519 = @import("x25519.zig");
 

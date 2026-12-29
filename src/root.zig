@@ -55,6 +55,8 @@ pub const level = @import("level.zig");
 pub const mlkem = @import("mlkem.zig");
 pub const Outbox = @import("Outbox.zig");
 pub const ProtocolVersion = @import("protocol_version.zig").ProtocolVersion;
+/// RFC 8446 §4.1.2 — ClientHello random bytes.
+pub const Random = @import("random.zig").Random;
 pub const RecordBuffer = @import("RecordBuffer.zig");
 pub const RecordLayer = @import("RecordLayer.zig");
 pub const server_hello = @import("server_hello.zig");
@@ -66,6 +68,3 @@ pub const ticket = @import("ticket.zig");
 /// Optional retention of TLS 1.3 traffic secrets (RFC 8446 §7.1).
 pub const traffic_secrets = @import("traffic_secrets.zig");
 pub const x25519 = @import("x25519.zig");
-
-/// RFC 8446 §4.1.2 — ClientHello random bytes.
-pub const Random = Array(32);
