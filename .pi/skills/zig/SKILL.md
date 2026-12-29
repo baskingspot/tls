@@ -29,4 +29,4 @@ capability, and 0.17 moved more.
 - `ziglint fmt` prefers `std.mem.print` over `std.bufPrint`, and `Allocator.print` over `allocPrint`.
 - `@intFromEnum` is spelled `@backingInt` in 0.17, and `ziglint fmt` rewrites it.
 - `Build.Step.Run` gained `addPassthruArgs`; 0.16 has no such member.
-- `ziglint` replaces `ziglint-0-16`, and its `fmt` subcommand replaces `zig fmt`.
+- `ziglint fmt` replaces `zig fmt`.
