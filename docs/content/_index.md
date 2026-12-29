@@ -98,7 +98,7 @@ OpenSSL or AWS-LC. It is an algorithm policy, not a FIPS validation claim.
 Native rejects that combination with a compile error.
 
 The integration directories keep standalone manifests for in-tree development.
-External consumers depend only on the root package.
+External consumers depend only on the root package, which builds with Zig 0.17.
 
 ## Read the examples
 

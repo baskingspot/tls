@@ -93,8 +93,6 @@ The same dependency exposes `tls_std`, `tls_nonblocking` (caller-driven server),
 and `tls_ktls` (Linux).
 The [guide](https://baskingspot.dev/tls/#install) has the full setup.
 
-The library and every integration module build on Zig 0.17.
-
 The default `native` backend uses `std.crypto`, in-tree primitives, and the
 crypto package's vendored fastp/fastpq engines on supported targets. It needs
 no libcrypto headers, library, or `pkg-config`. `-Dcrypto=auto` remains
@@ -133,6 +131,8 @@ keys, Ed25519 keys, and ML-DSA seeds from PEM and DER. The library also
 compiles vendored C and assembly from `baskingspot/crypto` v0.1.1 (`fastp` for
 P-384/P-521 and `fastpq` for ML-KEM/ML-DSA on supported targets), so the partial
 C ABI is not the only C source in a build.
+
+The library and every integration module build on Zig 0.17.
 
 ## Documentation
 
