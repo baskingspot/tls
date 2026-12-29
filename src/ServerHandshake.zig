@@ -482,6 +482,12 @@ pub fn clientCertificateDer(self: *const ServerHandshake) ?[]const u8 {
     return self.core.clientCertificateDer();
 }
 
+/// The authenticated client leaf DER in caller-owned storage. Null before
+/// connection, after an empty optional Certificate, and after PSK authentication.
+pub fn peerLeafDer(self: *const ServerHandshake) ?[]const u8 {
+    return self.core.peerLeafDer();
+}
+
 /// SHA-256 of the authenticated client leaf DER. Null before connection,
 /// after an empty optional client Certificate, and after PSK authentication.
 /// The application authorizes this identity.

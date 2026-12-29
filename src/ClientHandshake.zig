@@ -870,6 +870,13 @@ pub fn peerCertificateChain(self: *const ClientHandshake) []const []const u8 {
     return self.peer_chain.constSlice();
 }
 
+/// The authenticated server leaf DER in caller-owned chain storage. Null
+/// before connection, after PSK authentication, and when retention is disabled.
+pub fn peerLeafDer(self: *const ClientHandshake) ?[]const u8 {
+    const chain = self.peerCertificateChain();
+    return if (chain.len == 0) null else chain[0];
+}
+
 /// SHA-256 of the authenticated server leaf DER. Null before connection and
 /// after PSK authentication. The application authorizes this identity.
 pub fn peerCertificateFingerprint(self: *const ClientHandshake) ?certificate.Fingerprint {

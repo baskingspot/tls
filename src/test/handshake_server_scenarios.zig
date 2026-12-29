@@ -4452,6 +4452,7 @@ test "processClientFinished: optional client auth accepts empty Certificate" {
     try testing.expectEqual(.connected, server.state());
     try testing.expectEqual(@as(?[]const u8, null), server.clientCertificateDer());
     try testing.expectEqual(@as(?Certificate.Parsed, null), server.clientCertificate());
+    try testing.expectEqual(@as(?[]const u8, null), server.peerLeafDer());
 }
 
 // RFC 8446 §4.4.2 — a server that requires client authentication rejects an
@@ -4699,6 +4700,7 @@ test "processClientFinished: required client auth verifies real client Certifica
 
     const retained_der = server.clientCertificateDer().?;
     try testing.expectEqualSlices(u8, clientEcdsaCertDer(), retained_der);
+    try testing.expectEqualSlices(u8, clientEcdsaCertDer(), server.peerLeafDer().?);
     const retained = server.clientCertificate().?;
     const presented: Certificate = .{ .buffer = clientEcdsaCertDer(), .index = 0 };
     const parsed_presented = try presented.parse();
@@ -7936,6 +7938,7 @@ test "external PSK decline falls through to certificates" {
     try testing.expect(client.isConnected());
     try testing.expect(server.isConnected());
     try testing.expectEqual(@as(usize, 1), client.peerCertificateChain().len);
+    try testing.expectEqualSlices(u8, serverEcdsaCertDer(), client.peerLeafDer().?);
 }
 
 // RFC 8446 §4.2.11.2, §6.2 — a bad binder for a known external identity is a

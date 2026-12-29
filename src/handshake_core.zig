@@ -340,6 +340,9 @@ pub const Client = struct {
     /// Caller-owned storage for the peer leaf public key between Certificate
     /// and CertificateVerify. Empty until `useLeafKeyStorage`.
     leaf_key_storage: []u8,
+    /// Optional caller-owned retention state for the verified peer leaf DER.
+    /// The accessor exposes it only after the complete handshake connects.
+    peer_certificate_storage: ?*buffer.Slice(u8),
     /// EncryptedExtensions policy and its diagnostic, borrowed from the caller.
     required_extensions: []const u16,
     missing_extension: u16,
@@ -490,6 +493,7 @@ pub const Client = struct {
             .advertised_groups = null,
             .key_share_groups = null,
             .leaf_key_storage = &.{},
+            .peer_certificate_storage = null,
             .required_extensions = &.{},
             .missing_extension = 0,
             .traffic_secret_storage = null,
@@ -590,6 +594,13 @@ pub const Client = struct {
         self.leaf_key_storage = storage;
     }
 
+    /// Retain the verified peer leaf DER in caller storage. Null disables
+    /// retention and makes `peerLeafDer` return null.
+    pub fn usePeerCertificateBuffer(self: *Client, storage: ?*buffer.Slice(u8)) void {
+        assert(self.phase == .start);
+        self.peer_certificate_storage = storage;
+    }
+
     pub fn useTrafficSecretStorage(
         self: *Client,
         storage: *traffic_secrets.TrafficSecrets,
@@ -607,6 +618,16 @@ pub const Client = struct {
 
     pub fn peerExtensions(self: *const Client) []const extension_type.ExtraExtension {
         return self.extension_sink.slice();
+    }
+
+    /// The authenticated server leaf DER in caller-owned storage. Null before
+    /// connection, after PSK authentication, and when retention is disabled.
+    pub fn peerLeafDer(self: *const Client) ?[]const u8 {
+        if (self.phase != .connected) return null;
+        if (self.phase.connected.certificate_fingerprint == null) return null;
+        const storage = self.peer_certificate_storage orelse return null;
+        const der = storage.constSlice();
+        return if (der.len == 0) null else der;
     }
 
     /// SHA-256 of the authenticated server leaf DER. Null before connection
@@ -1123,7 +1144,13 @@ pub const Client = struct {
                 &effective_schemes,
             );
         const verified = try certificate.parseVerified(msg, effective_policy);
+        if (self.peer_certificate_storage) |storage| {
+            if (verified.leaf_der.len > storage.buffer.len)
+                return error.HandshakeBufferTooShort;
+        }
         const leaf_len = try retainPubKey(self.leaf_key_storage, verified.pub_key);
+        if (self.peer_certificate_storage) |storage|
+            storage.retainFrom(verified.leaf_der) catch unreachable;
         self.suite.update(msg);
         flight.certificate_fingerprint = verified.fingerprint;
         const saved_flight = flight.*;
@@ -2797,6 +2824,12 @@ pub const Server = struct {
         if (self.phase != .connected) return null;
         const der = self.phase.connected.client_certificate;
         return if (der.len == 0) null else der;
+    }
+
+    /// The authenticated client leaf DER in caller-owned storage. Null before
+    /// connection, after an empty optional Certificate, and after PSK authentication.
+    pub fn peerLeafDer(self: *const Server) ?[]const u8 {
+        return self.clientCertificateDer();
     }
 
     /// SHA-256 of the authenticated client leaf DER. Null before connection,
@@ -6432,8 +6465,14 @@ fn coreAlpnClientAuthForTest(
             &fixtures.client_ecdsa_cert_der,
             server.clientCertificateDer().?,
         );
+        try testing.expectEqualSlices(
+            u8,
+            &fixtures.client_ecdsa_cert_der,
+            server.peerLeafDer().?,
+        );
     } else {
         try testing.expectEqual(@as(?[]const u8, null), server.clientCertificateDer());
+        try testing.expectEqual(@as(?[]const u8, null), server.peerLeafDer());
     }
 }
 
@@ -6782,12 +6821,13 @@ test "hrr: both roles reset the transcript to message_hash(ClientHello1) || HRR"
 /// Drive a client core to `.connected` against the RFC 8448 §3 trace, so the
 /// post-handshake tests start from a real state rather than a fabricated one.
 fn rfc8448ConnectedClient(slots: []level.Output) !Client {
-    return rfc8448ConnectedClientCapturing(slots, null);
+    return rfc8448ConnectedClientCapturing(slots, null, null);
 }
 
 fn rfc8448ConnectedClientCapturing(
     slots: []level.Output,
     capture: ?*traffic_secrets.TrafficSecrets,
+    peer_certificate: ?*buffer.Slice(u8),
 ) !Client {
     var policy: certificate.Policy = .init;
     policy.now_sec = 0;
@@ -6795,6 +6835,7 @@ fn rfc8448ConnectedClientCapturing(
     var client: Client = .init(slots, policy);
     client.useLeafKeyStorage(&test_client_leaf_key_storage);
     if (capture) |store| client.useTrafficSecretStorage(store);
+    if (peer_certificate) |storage| client.usePeerCertificateBuffer(storage);
     client.offered.insert(.server_name);
     client.offered.insert(.record_size_limit);
     try client.start(&rfc8448_client_hello);
@@ -6812,6 +6853,95 @@ fn rfc8448ConnectedClientCapturing(
     // Drain the handshake outputs so the post-handshake queue starts empty.
     while (client.next()) |_| {}
     return client;
+}
+
+// RFC 8446 §4.4.2 and §4.4.3 — a connected client exposes the exact verified
+// leaf DER it retained in caller storage.
+test "core client: peerLeafDer returns the connected verified leaf" {
+    var bytes: [2048]u8 = undefined;
+    var storage: buffer.Slice(u8) = .init(&bytes);
+    var slots: [16]level.Output = undefined;
+    var client = try rfc8448ConnectedClientCapturing(&slots, null, &storage);
+    defer client.deinit();
+    const flight = fixtures.rfc8448.b64("server_flight.b64");
+    var messages: handshake.Reader = .init(flight);
+    _ = (try messages.next()).?;
+    const certificate_message = (try messages.next()).?;
+    var reader: wire.Reader = .init(certificate_message.raw);
+    reader.assumeSkip(4);
+    reader.assumeSkip(reader.assumeRead(u8));
+    _ = reader.assumeRead(u24);
+    const expected = reader.assumeReadSlice(reader.assumeRead(u24));
+    try testing.expectEqualSlices(u8, expected, client.peerLeafDer().?);
+}
+
+// RFC 8446 §4.4.2 — a certificate that fails chain policy never becomes a
+// visible peer identity, even with retention storage bound.
+test "core client: peerLeafDer stays null after a failed chain" {
+    var policy: certificate.Policy = .init;
+    policy.now_sec = 0;
+    var slots: [16]level.Output = undefined;
+    var client: Client = .init(&slots, policy);
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
+    var bytes: [2048]u8 = undefined;
+    var storage: buffer.Slice(u8) = .init(&bytes);
+    client.usePeerCertificateBuffer(&storage);
+    defer client.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), client.peerLeafDer());
+    client.offered.insert(.server_name);
+    client.offered.insert(.record_size_limit);
+    try client.start(&rfc8448_client_hello);
+    _ = client.next().?;
+    try client.provideWithSecret(.plaintext, &rfc8448_server_hello, &dhe_rfc8448);
+
+    var flight_buf: [4096]u8 = undefined;
+    const flight = fixtures.rfc8448.b64("server_flight.b64");
+    @memcpy(flight_buf[0..flight.len], flight);
+    var reader: handshake.Reader = .init(flight_buf[0..flight.len]);
+    const ee = (try reader.next()).?;
+    try client.provideHandshake(.handshake, ee.raw);
+    const cert = (try reader.next()).?;
+    try testing.expectError(
+        error.MissingTrustAnchor,
+        client.provideHandshake(.handshake, cert.raw),
+    );
+    try testing.expectEqual(@as(?[]const u8, null), client.peerLeafDer());
+}
+
+// RFC 8446 §4.4.3 — retained DER from a valid chain stays invisible when the
+// peer cannot prove possession of the leaf private key.
+test "core client: peerLeafDer stays null after CertificateVerify fails" {
+    var slots: [16]level.Output = undefined;
+    var client: Client = .init(&slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
+    var bytes: [2048]u8 = undefined;
+    var storage: buffer.Slice(u8) = .init(&bytes);
+    client.usePeerCertificateBuffer(&storage);
+    defer client.deinit();
+    client.offered.insert(.server_name);
+    client.offered.insert(.record_size_limit);
+    try client.start(&rfc8448_client_hello);
+    _ = client.next().?;
+    try client.provideWithSecret(.plaintext, &rfc8448_server_hello, &dhe_rfc8448);
+
+    var flight_buf: [4096]u8 = undefined;
+    const flight = fixtures.rfc8448.b64("server_flight.b64");
+    @memcpy(flight_buf[0..flight.len], flight);
+    var reader: handshake.Reader = .init(flight_buf[0..flight.len]);
+    const ee = (try reader.next()).?;
+    try client.provideHandshake(.handshake, ee.raw);
+    const cert = (try reader.next()).?;
+    try client.provideHandshake(.handshake, cert.raw);
+    try testing.expect(storage.constSlice().len != 0);
+    const cv = (try reader.next()).?;
+    var cv_buf: [1024]u8 = undefined;
+    @memcpy(cv_buf[0..cv.raw.len], cv.raw);
+    cv_buf[cv.raw.len - 1] ^= 1;
+    try testing.expectError(
+        error.SignatureVerificationFailed,
+        client.provideHandshake(.handshake, cv_buf[0..cv.raw.len]),
+    );
+    try testing.expectEqual(@as(?[]const u8, null), client.peerLeafDer());
 }
 
 // RFC 8446 §4.6.3 - a KeyUpdate ratchets the read secret before the next
@@ -7507,7 +7637,7 @@ test "core client: traffic secret capture covers handshake and application deriv
     var store: traffic_secrets.TrafficSecrets = .init();
     defer store.secureZero();
     var slots: [16]level.Output = undefined;
-    var client = try rfc8448ConnectedClientCapturing(&slots, &store);
+    var client = try rfc8448ConnectedClientCapturing(&slots, &store, null);
     defer client.deinit();
     try testing.expectEqual(@as(u8, 32), store.len);
     try testing.expectEqualSlices(

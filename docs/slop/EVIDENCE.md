@@ -7,10 +7,10 @@ page is true.
 
 ## 2026-12-28 dual-ALPN integration primitives (#281)
 
-Scope: per-ALPN client authentication on `handshake_core.Server`. Base
-revision `319e629`; host launchpad Linux aarch64, Zig 0.17.1, native backend.
-The work stays on the local `dual-alpn` branch pending review. No consumer
-repository changed.
+Scope: per-ALPN client authentication on `handshake_core.Server` and verified
+peer leaf DER access in both roles. Base revision `319e629`; host launchpad
+Linux aarch64, Zig 0.17.1, native backend. The work stays on the `dual-alpn`
+integration branch pending review. No consumer repository changed.
 
 - **Negative test first.** The new ALPN tests did not compile against the base
   because the client-auth setters returned `void` and had no late-call error.
@@ -25,6 +25,13 @@ repository changed.
   phases failed the service-mux test with
   `expected error.UnexpectedMessage, found void`. Restoring the guard and
   rebuilding returned the focused tests to green.
+- **Peer leaf access.** The initial tests did not compile because `peerLeafDer`
+  and the core client retention binding did not exist. The focused filter
+  `./zig-out/bin/test --filter='peerLeafDer,core ALPN,optional client auth accepts empty,required client auth verifies real,external PSK decline'`
+  passed eight tests. Removing the connected-state guard exposed DER after a
+  bad CertificateVerify and failed the intended null assertion. Restoring the
+  guard returned all eight tests to green. A size probe reported
+  `core_client=1616 client_handshake=3456`, unchanged from the base layout.
 
 ## 2026-12-28 self-signed leaf identity (#280)
 

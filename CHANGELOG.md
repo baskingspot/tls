@@ -5,6 +5,10 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `peerLeafDer()` exposes the verified peer leaf DER on both handshake cores and record adapters. `handshake_core.Client.usePeerCertificateBuffer` supplies caller-owned retention (#281).
+
 ### Changed
 
 - ALPN-selected client authentication is configurable after `provideClientHello` and before `sendFlight`. The setters return `error{UnexpectedMessage}!void`, and calls after `sendFlight` fail (#281).
