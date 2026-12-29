@@ -141,6 +141,14 @@ redact_url() {
     printf '%s' "$1" | sed -E 's#(://)[^/@]*@#\1***@#'
 }
 
+# Replace machine-specific Nix store hashes with HASH. Package names and
+# versions after the hash stay. Evidence must not carry store hashes (#131).
+scrub_store_hashes() {
+    sed -E \
+        -e 's#/nix/store/[0-9a-z]{32}#/nix/store/HASH#g' \
+        -e 's#(^|[^0-9a-z])[0-9a-z]{32}-#\1HASH-#g'
+}
+
 is_full_sha() {
     [[ $1 =~ ^[0-9a-f]{40}$ ]]
 }
@@ -233,6 +241,12 @@ ZON
     check "json controls" 'a\tb\nc\r' "$(json_escape $'a\tb\nc\r')"
     check "redact url" "https://***@github.com/org/repo" \
         "$(redact_url 'https://x-access-token:sekret@github.com/org/repo')"
+    local store_hash
+    store_hash=$(printf 'a%.0s' {1..32})
+    check "store path scrub" "/nix/store/HASH-openssl/lib" \
+        "$(printf '/nix/store/%s-openssl/lib\n' "$store_hash" | scrub_store_hashes)"
+    check "bare store hash scrub" "HASH-source.sh" \
+        "$(printf '%s-source.sh\n' "$store_hash" | scrub_store_hashes)"
     check "handoff devshell" "default" "$(consumer_devshell handoff)"
     check "z53 devshell" "default" "$(consumer_devshell z53)"
     check "handoff command count" "2" "$(consumer_commands handoff | grep -c .)"
@@ -349,6 +363,8 @@ run_logged() { # logfile argv...
     "$@" >"$logfile" 2>&1
     status=$?
     set -e
+    scrub_store_hashes < "$logfile" > "$logfile.scrub"
+    mv "$logfile.scrub" "$logfile"
     printf '%d %d\n' "$status" "$((SECONDS - start))"
 }
 

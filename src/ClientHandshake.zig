@@ -6701,7 +6701,7 @@ fn splitRaceWrites(
     peer_tx: *RecordLayer,
     race_state: *SplitRaceState,
 ) !void {
-    const reader_thread: std.Thread = try std.Thread.spawn(.{}, if (Session == ClientHandshake)
+    const reader_thread: std.Thread = try .spawn(.{}, if (Session == ClientHandshake)
         splitRaceHandshakeReader
     else
         splitRaceSessionReader, .{ session, peer_tx, race_state });

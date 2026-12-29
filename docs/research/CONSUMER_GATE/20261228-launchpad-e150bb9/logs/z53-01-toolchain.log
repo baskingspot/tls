@@ -1,7 +1,7 @@
 warning: Git tree '/tmp/tls-consumer-gate.sz2fdE/z53' is dirty
 zig=0.17.1
 libcrypto_version=3.5.9
-libcrypto_libdir=/nix/store/k822qzi5p9i1x1wbx3rqvh6wqc70fqlm-openssl-3.5.9/lib
+libcrypto_libdir=/nix/store/HASH-openssl-3.5.9/lib
 os=Linux
 arch=aarch64
 kernel=7.3.7
