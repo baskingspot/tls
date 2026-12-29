@@ -1726,6 +1726,11 @@ test "extractEstablished: SHA-384 session ratchets and derives a 48-byte ticket 
     );
     try testing.expectEqualStrings("h2", pair.client.selectedAlpnProtocol().?);
     const group = pair.client.negotiatedGroup().?;
+    var expected_export: [32]u8 = undefined;
+    var server_export: [32]u8 = undefined;
+    try pair.client.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &expected_export);
+    try pair.server.exportKeyingMaterial("EXPORTER-Channel-Binding", "", &server_export);
+    try testing.expectEqualSlices(u8, &expected_export, &server_export);
     var session = pair.client.extractEstablished();
     defer session.deinit();
     pair.client.deinit();
@@ -1734,6 +1739,9 @@ test "extractEstablished: SHA-384 session ratchets and derives a 48-byte ticket 
     try testing.expectEqual(CipherSuite.aes_256_gcm_sha384, session.cipherSuite());
     try testing.expectEqual(group, session.negotiatedGroup());
     try testing.expect(!session.isResumed());
+    var session_export: [32]u8 = undefined;
+    try session.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &session_export);
+    try testing.expectEqualSlices(u8, &expected_export, &session_export);
 
     // The server issues a SHA-384 ticket; the extracted session derives a
     // 48-byte PSK from its retained resumption master secret.
@@ -1905,31 +1913,35 @@ test "extractEstablished: ticket matches the handshake engine with SNI and ALPN"
 //   native     Client 1,616 / Phase 360 / ClientHandshake 3,360 aarch64,
 //              3,840 x86_64 (the directional record layers carry crypto's
 //              576-byte 64-byte-aligned AES-GCM key cache)
+// #281 retains the exporter secret (+48 B) and the peer-leaf retention pointer
+// (+8 B on libcrypto): OpenSSL Client 1,488 / ClientHandshake 1,832, AWS-LC
+// 1,488 / 3,560, BoringSSL 1,480 / 3,528, native 1,664 / 3,504 aarch64 and
+// 3,896 x86_64.
 test "client core and record engine stay within their measured sizes" {
     const Ceiling = struct {
         core_client: usize,
         client_phase: usize,
         client_handshake: usize,
     };
-    const native_handshake_ceiling: usize = if (builtin.cpu.arch == .x86_64) 3848 else 3456;
+    const native_handshake_ceiling: usize = if (builtin.cpu.arch == .x86_64) 3896 else 3504;
     const ceiling: Ceiling = switch (capabilities.active_backend) {
         .openssl, .@"openssl-approved" => .{
-            .core_client = 1432,
+            .core_client = 1488,
             .client_phase = 224,
-            .client_handshake = 1776,
+            .client_handshake = 1832,
         },
         .@"aws-lc", .@"aws-lc-approved" => .{
-            .core_client = 1432,
+            .core_client = 1488,
             .client_phase = 224,
-            .client_handshake = 3504,
+            .client_handshake = 3560,
         },
         .boringssl => .{
-            .core_client = 1424,
+            .core_client = 1480,
             .client_phase = 224,
-            .client_handshake = 3472,
+            .client_handshake = 3528,
         },
         .native => .{
-            .core_client = 1616,
+            .core_client = 1664,
             .client_phase = 360,
             .client_handshake = native_handshake_ceiling,
         },

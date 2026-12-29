@@ -445,6 +445,17 @@ pub fn missingExtension(self: *const ServerHandshake) u16 {
     return self.core.missingExtension();
 }
 
+/// RFC 8446 §7.5 — derive regular exported keying material after connection.
+pub fn exportKeyingMaterial(
+    self: *const ServerHandshake,
+    label: []const u8,
+    context: ?[]const u8,
+    out: []u8,
+) hkdf.ExportError!void {
+    if (!self.isConnected()) return error.NotConnected;
+    return self.core.exportKeyingMaterial(label, context, out);
+}
+
 pub fn selectedAlpnProtocol(self: *const ServerHandshake) ?[]const u8 {
     return self.core.selectedAlpn();
 }

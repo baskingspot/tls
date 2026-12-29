@@ -7,6 +7,7 @@
 const std = @import("std");
 const crypto = std.crypto;
 const assert = std.debug.assert;
+const mem = std.mem;
 const testing = std.testing;
 
 const backend = @import("crypto");
@@ -30,6 +31,14 @@ inline fn wipe(bytes: []u8) void {
 
 /// The provision source that selects the binder label in RFC 8446 §7.1.
 pub const PskKind = enum { external, resumption };
+
+pub const ExportError = error{
+    NotConnected,
+    EmptyLabel,
+    LabelTooLong,
+    ContextTooLong,
+    OutputTooLong,
+};
 
 /// TLS_AES_128_GCM_SHA256 and TLS_CHACHA20_POLY1305_SHA256.
 pub const HkdfSha256 = Hkdf(sha2.Sha256, crypto.hash.sha2.Sha256);
@@ -89,7 +98,7 @@ pub fn Hkdf(comptime Hash: type, comptime ComptimeHash: type) type {
         /// HKDF-Expand-Label under a secret that is already keyed.
         pub fn expandLabelKeyed(
             out: []u8,
-            comptime label: []const u8,
+            label: []const u8,
             context: []const u8,
             key: *const Keyed,
         ) void {
@@ -99,12 +108,13 @@ pub fn Hkdf(comptime Hash: type, comptime ComptimeHash: type) type {
         fn expandLabelWith(
             comptime K: type,
             out: []u8,
-            comptime label: []const u8,
+            label: []const u8,
             context: []const u8,
             key: *const K,
         ) void {
             const tls13_prefix = "tls13 ";
-            comptime assert(tls13_prefix.len + label.len <= 255); // label<7..255>
+            const full_label_len = tls13_prefix.len + label.len;
+            assert(full_label_len >= 7 and full_label_len <= 255); // label<7..255>
             assert(context.len <= 255); // context<0..255>
             assert(out.len <= 255 * prk_len); // RFC 5869 §2.3: L <= 255*HashLen
 
@@ -113,23 +123,24 @@ pub fn Hkdf(comptime Hash: type, comptime ComptimeHash: type) type {
             //   opaque label<7..255>  = "tls13 " + label
             //   opaque context<0..255>
             // followed by the one-byte HKDF-Expand block counter.
-            const full_label = tls13_prefix ++ label;
             const length_field = @sizeOf(u16);
             const label_len_field = @sizeOf(u8);
             const context_len_field = @sizeOf(u8);
             const counter_field = @sizeOf(u8);
             const max_context_len = 255;
             const header_len = length_field + label_len_field + context_len_field;
-            const buf_len = header_len + full_label.len + max_context_len + counter_field;
+            const buf_len = header_len + 255 + max_context_len + counter_field;
             var buf: [buf_len]u8 = undefined;
             var pos: usize = 0;
 
             buf[pos..][0..2].* = memx.toBytes(u16, @intCast(out.len));
             pos += 2;
-            buf[pos] = full_label.len;
+            buf[pos] = @intCast(full_label_len);
             pos += 1;
-            buf[pos..][0..full_label.len].* = full_label.*;
-            pos += full_label.len;
+            @memcpy(buf[pos..][0..tls13_prefix.len], tls13_prefix);
+            pos += tls13_prefix.len;
+            @memcpy(buf[pos..][0..label.len], label);
+            pos += label.len;
             buf[pos] = @intCast(context.len);
             pos += 1;
             @memcpy(buf[pos..][0..context.len], context);
@@ -206,12 +217,38 @@ pub fn Hkdf(comptime Hash: type, comptime ComptimeHash: type) type {
         /// Derive-Secret under a secret that is already keyed.
         pub fn deriveSecretKeyed(
             key: *const Keyed,
-            comptime label: []const u8,
+            label: []const u8,
             transcript_hash: *const TranscriptHash,
         ) Prk {
             var out: Prk = undefined;
             expandLabelKeyed(&out.data, label, &transcript_hash.data, key);
             return out;
+        }
+
+        /// RFC 8446 §7.5 — derive regular exported keying material from the
+        /// exporter master secret. Null and empty context are identical.
+        pub fn exportKeyingMaterial(
+            secret: Prk,
+            label: []const u8,
+            context: ?[]const u8,
+            out: []u8,
+        ) ExportError!void {
+            if (label.len == 0) return error.EmptyLabel;
+            if (label.len > 249) return error.LabelTooLong;
+            const context_bytes = context orelse "";
+            if (context_bytes.len > 255) return error.ContextTooLong;
+            if (out.len > 255 * prk_len) return error.OutputTooLong;
+
+            var key: Keyed = .init(&secret.data);
+            defer key.secureZero();
+            var tmp = deriveSecretKeyed(&key, label, &empty_hash);
+            defer tmp.secureZero();
+            var context_hash: TranscriptHash = undefined;
+            Hash.hash(context_bytes, &context_hash.data, .{});
+            defer wipe(&context_hash.data);
+            var tmp_key: Keyed = .init(&tmp.data);
+            defer tmp_key.secureZero();
+            expandLabelKeyed(out, "exporter", &context_hash.data, &tmp_key);
         }
 
         /// RFC 8446 §7.1 — HandshakeSecret.
@@ -671,6 +708,97 @@ test "HkdfSha256: RFC 8448 §3/§4 PSK and resumption secrets" {
     }, &early_exporter.data);
 }
 
+// RFC 8446 §7.5 and RFC 9266 §2 — the RFC 8448 exporter secret and two
+// independent OpenSSL 3.5.9 TLS13-KDF reference outputs. A separate Python
+// HMAC/HKDF calculation produced the same bytes.
+test "exporter: RFC 8448 and OpenSSL SHA-256/SHA-384 vectors" {
+    const transcript: HkdfSha256.TranscriptHash = .init(.{
+        0x96, 0x08, 0x10, 0x2a, 0x0f, 0x1c, 0xcc, 0x6d,
+        0xb6, 0x25, 0x0b, 0x7b, 0x7e, 0x41, 0x7b, 0x1a,
+        0x00, 0x0e, 0xaa, 0xda, 0x3d, 0xaa, 0xe4, 0x77,
+        0x7a, 0x76, 0x86, 0xc9, 0xff, 0x83, 0xdf, 0x13,
+    });
+    const master: HkdfSha256.Prk = .init(.{
+        0x18, 0xdf, 0x06, 0x84, 0x3d, 0x13, 0xa0, 0x8b,
+        0xf2, 0xa4, 0x49, 0x84, 0x4c, 0x5f, 0x8a, 0x47,
+        0x80, 0x01, 0xbc, 0x4d, 0x4c, 0x62, 0x79, 0x84,
+        0xd5, 0xa4, 0x1d, 0xa8, 0xd0, 0x40, 0x29, 0x19,
+    });
+    var exporter = HkdfSha256.deriveSecret(master, "exp master", &transcript);
+    defer exporter.secureZero();
+    try testing.expectEqualSlices(u8, &.{
+        0xfe, 0x22, 0xf8, 0x81, 0x17, 0x6e, 0xda, 0x18,
+        0xeb, 0x8f, 0x44, 0x52, 0x9e, 0x67, 0x92, 0xc5,
+        0x0c, 0x9a, 0x3f, 0x89, 0x45, 0x2f, 0x68, 0xd8,
+        0xae, 0x31, 0x1b, 0x43, 0x09, 0xd3, 0xcf, 0x50,
+    }, &exporter.data);
+    var sha256_out: [32]u8 = undefined;
+    try HkdfSha256.exportKeyingMaterial(exporter, "EXPORTER-Channel-Binding", null, &sha256_out);
+    try testing.expectEqualSlices(u8, &.{
+        0xe3, 0xb0, 0x94, 0x6b, 0xf2, 0xf4, 0x66, 0x81,
+        0x44, 0xf2, 0x28, 0x72, 0xe0, 0xaf, 0xd5, 0x1d,
+        0xc9, 0x60, 0x86, 0x38, 0xc6, 0xf9, 0xb2, 0x58,
+        0x4b, 0x98, 0xc6, 0xcd, 0x3a, 0x4a, 0xff, 0xad,
+    }, &sha256_out);
+
+    const sha384_secret: HkdfSha384.Prk = .init(@splat(0x01));
+    var sha384_out: [32]u8 = undefined;
+    try HkdfSha384.exportKeyingMaterial(
+        sha384_secret,
+        "EXPORTER-Channel-Binding",
+        "",
+        &sha384_out,
+    );
+    try testing.expectEqualSlices(u8, &.{
+        0x86, 0xc7, 0x38, 0x47, 0x62, 0xd0, 0xc3, 0x20,
+        0x23, 0x88, 0xe2, 0x04, 0x95, 0x15, 0x2b, 0x35,
+        0xf0, 0xb4, 0x48, 0xbd, 0x56, 0xc8, 0x8a, 0x65,
+        0x4c, 0x72, 0x90, 0x66, 0x25, 0x41, 0xb7, 0xba,
+    }, &sha384_out);
+}
+
+// RFC 8446 §7.1 and §7.5 — exporter inputs stay inside HKDF-Label bounds,
+// null and empty context agree, and distinct labels or contexts separate output.
+test "exporter: input bounds and domain separation" {
+    const secret: HkdfSha256.Prk = .init(@splat(0x42));
+    var out: [32]u8 = undefined;
+    try testing.expectError(
+        error.EmptyLabel,
+        HkdfSha256.exportKeyingMaterial(secret, "", null, &out),
+    );
+    const label_249: [249]u8 = @splat('a');
+    try HkdfSha256.exportKeyingMaterial(secret, &label_249, null, &out);
+    const label_250: [250]u8 = @splat('a');
+    try testing.expectError(
+        error.LabelTooLong,
+        HkdfSha256.exportKeyingMaterial(secret, &label_250, null, &out),
+    );
+    const context_255: [255]u8 = @splat('c');
+    try HkdfSha256.exportKeyingMaterial(secret, "EXPORTER-Channel-Binding", &context_255, &out);
+    const context_256: [256]u8 = @splat('c');
+    try testing.expectError(
+        error.ContextTooLong,
+        HkdfSha256.exportKeyingMaterial(secret, "EXPORTER-Channel-Binding", &context_256, &out),
+    );
+    var too_long: [255 * HkdfSha256.prk_len + 1]u8 = undefined;
+    try testing.expectError(
+        error.OutputTooLong,
+        HkdfSha256.exportKeyingMaterial(secret, "EXPORTER-Channel-Binding", null, &too_long),
+    );
+
+    var empty_context: [32]u8 = undefined;
+    var null_context: [32]u8 = undefined;
+    var other_label: [32]u8 = undefined;
+    var other_context: [32]u8 = undefined;
+    try HkdfSha256.exportKeyingMaterial(secret, "EXPORTER-Channel-Binding", "", &empty_context);
+    try HkdfSha256.exportKeyingMaterial(secret, "EXPORTER-Channel-Binding", null, &null_context);
+    try HkdfSha256.exportKeyingMaterial(secret, "EXPORTER-other", null, &other_label);
+    try HkdfSha256.exportKeyingMaterial(secret, "EXPORTER-Channel-Binding", "ctx", &other_context);
+    try testing.expectEqualSlices(u8, &empty_context, &null_context);
+    try testing.expect(!mem.eql(u8, &null_context, &other_label));
+    try testing.expect(!mem.eql(u8, &null_context, &other_context));
+}
+
 // RFC 8446 §7.1 — the comptime constants come from std (libcrypto cannot run
 // at comptime), and every runtime derivation runs on the backend hash (#138).
 // With a zero PSK, the runtime PSK early secret is the comptime early_secret,
@@ -702,7 +830,7 @@ fn referenceExpandLabel(
     secret: *const [S.digest_length]u8,
 ) void {
     var info: [2 + 1 + 255 + 1 + 255]u8 = undefined;
-    std.mem.writeInt(u16, info[0..2], @intCast(out.len), .big);
+    memx.writeInt(u16, info[0..2], @intCast(out.len));
     info[2] = @intCast("tls13 ".len + label.len);
     @memcpy(info[3..][0.."tls13 ".len], "tls13 ");
     @memcpy(info[9..][0..label.len], label);

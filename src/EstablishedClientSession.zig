@@ -3,8 +3,8 @@
 //! nothing else.
 //!
 //! Constructed only by `ClientHandshake.extractEstablished` at handshake
-//! completion; there is no other way to make one. 256 bytes against
-//! ClientHandshake's 1,776 (about 7x smaller, Zig 0.17.1 aarch64-linux,
+//! completion; there is no other way to make one. 304 bytes against
+//! ClientHandshake's 1,832 (about 6x smaller, Zig 0.17.1 aarch64-linux,
 //! OpenSSL lane), so a client slot keeps the handshake engine in worker scratch and
 //! one of these per live connection. The record layers embed backend AEAD
 //! contexts, so the absolute size is lane-dependent (larger with the inline
@@ -16,9 +16,9 @@
 //! NewSessionTicket flood cap, and the consecutive-KeyUpdate flood cap.
 //! RFC 8446 §4.6.1, §4.6.3, §5.1, §6.1, §6.2.
 //!
-//! The retained `suite` holds both application traffic secrets and the
-//! resumption master secret, so post-handshake NewSessionTickets can still be
-//! derived with `deriveSessionTicket`. kTLS callers keep using
+//! The retained `suite` holds both application traffic secrets, the
+//! resumption master secret, and the exporter secret, so post-handshake
+//! NewSessionTickets and exporters remain available. kTLS callers keep using
 //! `ClientHandshake`.
 
 const std = @import("std");
@@ -491,6 +491,17 @@ pub fn negotiatedGroup(self: *const EstablishedClientSession) NamedGroup {
 /// The negotiated cipher suite, from the suite tag the session retained.
 pub fn cipherSuite(self: *const EstablishedClientSession) CipherSuite {
     return self.suite.suite();
+}
+
+/// RFC 8446 §7.5 — derive regular exported keying material from the retained
+/// exporter secret after compact-session extraction.
+pub fn exportKeyingMaterial(
+    self: *const EstablishedClientSession,
+    label: []const u8,
+    context: ?[]const u8,
+    out: []u8,
+) hkdf.ExportError!void {
+    return self.suite.exportKeyingMaterial(label, context, out);
 }
 
 /// True when the authenticated handshake resumed via a session ticket PSK

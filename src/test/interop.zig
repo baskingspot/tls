@@ -323,6 +323,16 @@ test "OpenSSL s_client interoperates with tls server" {
     for (server_suites) |suite| try runServerSuite(arena, suite);
 }
 
+// RFC 8446 §7.5 and RFC 9266 §2 — OpenSSL SSL_export_keying_material and the
+// tls server derive identical channel bindings on every advertised suite.
+test "OpenSSL s_client RFC 9266 exporter matches tls server" {
+    var arena_allocator: heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+
+    for (server_suites) |suite| try runServerExporterSuite(arena, suite);
+}
+
 // RFC 10024 §2 — a server with no explicit group configuration answers the
 // hybrid share OpenSSL s_client sends by default.
 test "tls server answers the default policy against OpenSSL s_client" {
@@ -1557,6 +1567,8 @@ const ServerArgs = struct {
     /// itself rather than as a generic missing response. `error.ClientClosed`
     /// is how `serve` ends when the peer hangs up, so callers ignore it.
     failure: ?anyerror = null,
+    /// Captured RFC 9266 output for the exporter interop case.
+    exporter: ?*[32]u8 = null,
 };
 
 const server_ticket_identity = "tls-openssl-resumption";
@@ -1592,6 +1604,25 @@ const ServerResumptionArgs = struct {
 
 fn runServerSuite(arena: Allocator, suite: ServerSuite) !void {
     return runServerSuiteAgainst(arena, suite, &.{"openssl"});
+}
+
+fn runServerExporterSuite(arena: Allocator, suite: ServerSuite) !void {
+    var listener: Listener = try .init();
+    defer listener.deinit();
+
+    var expected: [32]u8 = undefined;
+    var args: ServerArgs = .{ .suite = suite.tls_suite, .exporter = &expected };
+    const thread: std.Thread = try .spawn(.{}, serverThread, .{ &listener, &args });
+    const peer = driveExporterPeer(arena, suite.openssl_name, listener.port);
+    listener.cancel();
+    thread.join();
+    const outcome = try peer;
+
+    if (!outcome.exited_ok) return error.OpenSslClientFailed;
+    if (args.failure) |err| if (err != error.ClientClosed) return err;
+    if (!outcome.saw_response) return error.NoServerResponse;
+    const actual = outcome.keying_material orelse return error.MissingKeyingMaterial;
+    try testing.expectEqualSlices(u8, &expected, &actual);
 }
 
 /// `program` is the peer executable. The suite runs `openssl s_client`; the
@@ -1691,6 +1722,7 @@ const PeerOutcome = struct {
     exited_ok: bool,
     saw_response: bool,
     saw_hrr: bool,
+    keying_material: ?[32]u8 = null,
 };
 
 /// Feeds the peer one request and records what it said. The caller cancels
@@ -1704,6 +1736,16 @@ fn drivePeer(child: *Child) !PeerOutcome {
     var stdout_buf: [65536]u8 = undefined;
     const n = try readFileAll(child.stdout.?, &stdout_buf);
     const term = try waitChild(child);
+    var keying_material: ?[32]u8 = null;
+    const marker = "Keying material: ";
+    if (mem.find(u8, stdout_buf[0..n], marker)) |position| {
+        const start = position + marker.len;
+        if (start + 64 <= n) {
+            var decoded: [32]u8 = undefined;
+            _ = try std.fmt.hexToBytes(&decoded, stdout_buf[start..][0..64]);
+            keying_material = decoded;
+        }
+    }
     return .{
         .exited_ok = exitedZero(term),
         .saw_response = mem.containsAtLeast(u8, stdout_buf[0..n], 1, "hello"),
@@ -1713,6 +1755,7 @@ fn drivePeer(child: *Child) !PeerOutcome {
             1,
             "cf 21 ad 74 e5 9a 61 11",
         ),
+        .keying_material = keying_material,
     };
 }
 
@@ -1723,6 +1766,11 @@ fn driveSinglePeer(
     port: u16,
 ) !PeerOutcome {
     var child = try startClient(arena, program, suite, port);
+    return drivePeer(&child);
+}
+
+fn driveExporterPeer(arena: Allocator, suite: []const u8, port: u16) !PeerOutcome {
+    var child = try startClientExporter(arena, suite, port);
     return drivePeer(&child);
 }
 
@@ -1781,6 +1829,21 @@ fn startClient(
         .stdout = .pipe,
         .stderr = .ignore,
     });
+}
+
+fn startClientExporter(arena: Allocator, suite: []const u8, port: u16) !Child {
+    const port_str = try arena.print("{d}", .{port});
+    const connect_to = try arena.print("{s}:{s}", .{ host, port_str });
+    const argv = &.{
+        "openssl",          "s_client",
+        "-tls1_3",          "-connect",
+        connect_to,         "-ciphersuites",
+        suite,              "-alpn",
+        alpn_protocol,      "-ign_eof",
+        "-keymatexport",    "EXPORTER-Channel-Binding",
+        "-keymatexportlen", "32",
+    };
+    return spawnClient(argv);
 }
 
 fn startClientSaveSession(
@@ -1968,6 +2031,8 @@ fn serve(
         sendBestEffortAlert(&hs, stream, err, &out);
         return err;
     };
+    if (record) |capture| if (capture.exporter) |exported|
+        try hs.exportKeyingMaterial("EXPORTER-Channel-Binding", null, exported);
 }
 
 /// The handshake and application loop of `serve`. Zig 0.17 removed the

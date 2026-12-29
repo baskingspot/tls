@@ -284,30 +284,38 @@ storage and decide how bytes move.
 
 At handshake completion a server can hand the connection's remaining life to a
 compact `EstablishedSession` via `ServerHandshake.extractEstablished()` (#115,
-#275): 176 bytes on the OpenSSL lane against the handshake engine's 2,080
-(1,328 / 3,808 on AWS-LC, 1,312 / 3,776 on BoringSSL, and 1,168 / 3,632 on
+#275): 224 bytes on the OpenSSL lane against the handshake engine's 2,128
+(1,376 / 3,856 on AWS-LC, 1,360 / 3,824 on BoringSSL, and 1,216 / 3,680 on
 native; Zig 0.17.1 aarch64-linux, crypto v0.1.1), carrying only the
-directional traffic record layers, the two application traffic secrets,
-KeyUpdate fragment/counter, peer alert, response obligation, and TX latch. The connected record paths are shared
-code (handshake.zig), not a second engine. Extraction is a move: the handshake
-engine is consumed (`.extracted`), its `deinit` stays safe, and pool reuse
-re-inits it for the next connection. Tickets are issued before extraction; the
-kTLS paths stay on the handshake engine.
+directional traffic record layers, the two application traffic secrets, the
+exporter secret, KeyUpdate fragment/counter, peer alert, response obligation,
+and TX latch. The connected record paths are shared code (handshake.zig), not
+a second engine. Extraction is a move: the handshake engine is consumed
+(`.extracted`), its `deinit` stays safe, and pool reuse re-inits it for the
+next connection. Tickets are issued before extraction; the kTLS paths stay on
+the handshake engine.
 
 A connected client has the same split through
 `ClientHandshake.extractEstablished()` (#271): the compact
-`EstablishedClientSession` (256 bytes on OpenSSL against the handshake engine's
-1,776 after #274; 1,248 / 3,456 on native aarch64 at crypto v0.1.1) carries the
-directional traffic layers, both
-application traffic secrets plus the RFC 8446 §7.5 resumption master secret,
-negotiated group, post-handshake KeyUpdate and NewSessionTicket flood counters,
-peer alert, response obligation, TX latch, and a caller-bound post-handshake
-reassembly slice. The client connected record path
-is shared code in `handshake.zig`, so KeyUpdate responses, rollback, and ticket
-derivation match the handshake engine. `deriveSessionTicket` takes the SNI
-name and selected ALPN explicitly because the selected ALPN is a slice of the
-caller's offered list (`Config.alpn_protocols`), which outlives the record
-buffer that carried EncryptedExtensions.
+`EstablishedClientSession` (304 bytes on OpenSSL against the handshake engine's
+1,832 after #281; 1,296 / 3,504 on native aarch64 at crypto v0.1.1) carries the
+directional traffic layers, both application traffic secrets plus the RFC 8446
+§7.5 resumption and exporter secrets, negotiated group, post-handshake
+KeyUpdate and NewSessionTicket flood counters, peer alert, response obligation,
+TX latch, and a caller-bound post-handshake reassembly slice. The client
+connected record path is shared code in `handshake.zig`, so KeyUpdate
+responses, rollback, and ticket derivation match the handshake engine.
+`deriveSessionTicket` takes the SNI name and selected ALPN explicitly because
+the selected ALPN is a slice of the caller's offered list
+(`Config.alpn_protocols`), which outlives the record buffer that carried
+EncryptedExtensions.
+
+Both roles derive the RFC 8446 §7.5 exporter secret with the application
+secrets and retain it through extraction. `exportKeyingMaterial` accepts a
+runtime label and optional context. It rejects calls before connection, empty
+or oversized labels, contexts over 255 bytes, and outputs over 255 hash
+lengths. RFC 9266 §2 uses `EXPORTER-Channel-Binding`, empty context, and 32
+output bytes.
 
 ### Crypto backends
 

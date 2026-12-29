@@ -7,10 +7,11 @@ page is true.
 
 ## 2026-12-28 dual-ALPN integration primitives (#281)
 
-Scope: per-ALPN client authentication on `handshake_core.Server` and verified
-peer leaf DER access in both roles. Base revision `319e629`; host launchpad
-Linux aarch64, Zig 0.17.1, native backend. The work stays on the `dual-alpn`
-integration branch pending review. No consumer repository changed.
+Scope: per-ALPN client authentication on `handshake_core.Server`, verified
+peer leaf DER access, and RFC 8446 §7.5 / RFC 9266 exporters in both roles.
+Base revision `319e629`; host launchpad Linux aarch64, Zig 0.17.1, native and
+OpenSSL 3.5.9 backends. The work stays on the `dual-alpn` integration branch
+pending review. No consumer repository changed.
 
 - **Negative test first.** The new ALPN tests did not compile against the base
   because the client-auth setters returned `void` and had no late-call error.
@@ -32,6 +33,28 @@ integration branch pending review. No consumer repository changed.
   bad CertificateVerify and failed the intended null assertion. Restoring the
   guard returned all eight tests to green. A size probe reported
   `core_client=1616 client_handshake=3456`, unchanged from the base layout.
+- **Exporter vectors and lifecycle.** The lifecycle tests did not compile
+  because the exporter API and application state did not exist. RFC 8448
+  supplies `exp master` `fe22f881176eda18eb8f44529e6792c50c9a3f89452f68d8ae311b4309d3cf50`.
+  OpenSSL 3.5.9 TLS13-KDF and an independent Python HKDF calculation produced
+  RFC 9266 outputs `e3b0946bf2f4668144f22872e0afd51dc9608638c6f9b2584b98c6cd3a4affad`
+  for SHA-256 and `86c7384762d0c3202388e20495152b35f0b448bd56c88a654c7290662541b7ba`
+  for SHA-384. Thirteen focused native tests passed. Fifteen focused OpenSSL
+  tests passed, including `s_client -keymatexport` on every advertised suite.
+  `-ign_eof` keeps that peer open long enough to read the HTTP response.
+- **Exporter mutations.** Changing the outer label failed the fixed-vector
+  comparison. Removing both connection guards returned exporter bytes before
+  connection and failed `expected error.NotConnected, found void`. Dropping the
+  compact-session exporter copy failed the full-versus-compact comparison.
+  Restoring each implementation returned the focused tests to green.
+- **Exporter layout.** Native measures Suite 560, ServerHandshake 3,680,
+  ClientHandshake 3,504, EstablishedSession 1,216, and
+  EstablishedClientSession 1,296. OpenSSL measures Suite 520,
+  ServerHandshake 2,128, ClientHandshake 1,832, EstablishedSession 224, and
+  EstablishedClientSession 304. The peer-leaf pointer adds 8 bytes to the
+  libcrypto client layouts. Nonblocking measures Client 496 / 1,488 and
+  SocketClient 34,064 / 35,056 on OpenSSL / native. The std wrapper measures
+  Client 66,912 / 67,920. No full gate ran under the task's focused-test limit.
 
 ## 2026-12-28 self-signed leaf identity (#280)
 

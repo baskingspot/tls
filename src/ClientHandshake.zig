@@ -865,6 +865,17 @@ pub fn missingExtension(self: *const ClientHandshake) u16 {
     return self.core.missingExtension();
 }
 
+/// RFC 8446 §7.5 — derive regular exported keying material after connection.
+pub fn exportKeyingMaterial(
+    self: *const ClientHandshake,
+    label: []const u8,
+    context: ?[]const u8,
+    out: []u8,
+) hkdf.ExportError!void {
+    if (!self.isConnected()) return error.NotConnected;
+    return self.core.exportKeyingMaterial(label, context, out);
+}
+
 pub fn peerCertificateChain(self: *const ClientHandshake) []const []const u8 {
     if (!self.isConnected()) return &.{};
     return self.peer_chain.constSlice();
@@ -5984,25 +5995,24 @@ fn expectSameSessionTicket(expected: SessionTicket, actual: SessionTicket) !void
 
 // #271 — the client established session must stay compact: a client slot keeps
 // one ClientHandshake per worker and one EstablishedClientSession per live
-// connection. 256 B on OpenSSL (vs 4,720 B ClientHandshake before #269, 1,776 B
-// after #274), with a caller-bound post-handshake reassembly slice and skip
-// offset; 1,408 / 3,504 on AWS-LC, 1,392 / 3,472 on BoringSSL, and 1,248 / 3,456 on
-// native aarch64 (with crypto's 496 B in-place unroll8 AeadContext; 1,536 /
-// 3,840 on native x86_64, where crypto's AES-GCM key cache is 576 B aligned
-// to 64).
+// connection. #281 retains the exporter secret: 304 B on OpenSSL against
+// ClientHandshake's 1,832 B, with a caller-bound post-handshake reassembly
+// slice and skip offset; 1,456 / 3,560 on AWS-LC, 1,440 / 3,528 on BoringSSL,
+// and 1,296 / 3,504 on native aarch64 (1,648 / 3,896 on native x86_64, where
+// crypto's AES-GCM key cache is 576 B aligned to 64).
 test "EstablishedClientSession: struct stays compact against the handshake engine" {
     const ratio = switch (backend.active) {
-        .openssl, .@"openssl-approved" => 6,
+        .openssl, .@"openssl-approved" => 5,
         .@"aws-lc", .@"aws-lc-approved", .boringssl => 2,
         .native => 2,
     };
-    // The #271 OpenSSL target is <= 240 bytes; other lanes track the inline
+    // The #281 OpenSSL target is <= 304 bytes; other lanes track the inline
     // backend AEAD context sizes.
     const ceiling: usize = switch (backend.active) {
-        .openssl, .@"openssl-approved" => 256,
-        .@"aws-lc", .@"aws-lc-approved" => 1408,
-        .boringssl => 1392,
-        .native => if (builtin.cpu.arch == .x86_64) 1600 else 1248,
+        .openssl, .@"openssl-approved" => 304,
+        .@"aws-lc", .@"aws-lc-approved" => 1456,
+        .boringssl => 1440,
+        .native => if (builtin.cpu.arch == .x86_64) 1648 else 1296,
     };
     comptime {
         assert(@sizeOf(EstablishedClientSession) * ratio < @sizeOf(ClientHandshake));

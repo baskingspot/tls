@@ -2647,12 +2647,14 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // Native x86_64 measures 68_160 / 68_096 because crypto's x86_64 AES-GCM
     // key cache is 576 B aligned to 64. #280 adds an optional 32-byte leaf
     // fingerprint to each connected engine, so the ceilings move by 64 B.
+    // #281 retains the exporter secret: OpenSSL Client/Server measure
+    // 66_912 / 66_848 and native 67_920 / 67_856 on aarch64.
     const client_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .native => if (builtin.cpu.arch == .x86_64) 68_256 else 67_904,
+        .native => if (builtin.cpu.arch == .x86_64) 68_304 else 67_952,
         else => 68_176,
     };
     const server_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .native => if (builtin.cpu.arch == .x86_64) 68_160 else 67_840,
+        .native => if (builtin.cpu.arch == .x86_64) 68_256 else 67_888,
         else => 68_112,
     };
 
@@ -2676,10 +2678,10 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // scratch drops with it (native aarch64 38_912, x86_64 39_424) and 39_600
     // keeps headroom for x86_64.
     const server_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .openssl, .@"openssl-approved" => 2080,
-        .@"aws-lc", .@"aws-lc-approved" => 3808,
-        .boringssl => 3776,
-        .native => if (builtin.cpu.arch == .x86_64) 4032 else 3632,
+        .openssl, .@"openssl-approved" => 2128,
+        .@"aws-lc", .@"aws-lc-approved" => 3856,
+        .boringssl => 3824,
+        .native => if (builtin.cpu.arch == .x86_64) 4080 else 3680,
     };
 
     // #271 — the client connection carries the compact session, not the
@@ -2689,10 +2691,10 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // crypto's 496-byte in-place unroll8 AeadContext and x86_64 carrying its
     // 576-byte, 64-byte-aligned AES-GCM key cache.
     const client_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .openssl, .@"openssl-approved" => 1776,
-        .@"aws-lc", .@"aws-lc-approved" => 3504,
-        .boringssl => 3472,
-        .native => if (builtin.cpu.arch == .x86_64) 3848 else 3456,
+        .openssl, .@"openssl-approved" => 1832,
+        .@"aws-lc", .@"aws-lc-approved" => 3560,
+        .boringssl => 3528,
+        .native => if (builtin.cpu.arch == .x86_64) 3896 else 3504,
     };
     // Client plus its worker scratch must not exceed what one client slot used
     // to cost; #273 shrinks the finished connection by 16,360 bytes and the

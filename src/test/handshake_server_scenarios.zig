@@ -3440,6 +3440,29 @@ test "required extension: a client that requires one rejects a server that omits
     try testing.expectEqual(@as(u16, 0x0039), client.missingExtension());
 }
 
+// RFC 8446 §7.5 — neither record adapter exports before the handshake connects.
+test "exportKeyingMaterial: record adapters reject before connection" {
+    var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &test_client_leaf_key_storage,
+        .keypairs = try .init(try .generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+    });
+    defer client.deinit();
+    var server: ServerHandshake = .init(.{}, try testConfig(try .generate()));
+    defer server.deinit();
+    var out: [32]u8 = undefined;
+    try testing.expectError(
+        error.NotConnected,
+        client.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &out),
+    );
+    try testing.expectError(
+        error.NotConnected,
+        server.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &out),
+    );
+}
+
 fn connectedTestPair() !ConnectedTestPair {
     return connectedTestPairWithRecordLimit(null, null);
 }
@@ -6728,14 +6751,16 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
 // #275 shrank the session to the two directional layers plus application
 // secrets: 176 B on OpenSSL (was 808 B), 1,328 B on AWS-LC, 1,312 B on
 // BoringSSL, and 1,104 B on native aarch64 (1,408 B on native x86_64, where
-// crypto's AES-GCM key cache is 576 B aligned to 64). #269 removed the inline
+// crypto's AES-GCM key cache is 576 B aligned to 64). #281 adds the exporter
+// secret: 224 B on OpenSSL, 1,376 B on AWS-LC, 1,360 B on BoringSSL, and
+// 1,216 B on native aarch64 (1,456 B on native x86_64). #269 removed the inline
 // 2,594-byte leaf public key from `handshake_core.Server.Phase`, shrinking the
 // engine by 2,344 B on every libcrypto lane. Keep the strong ratio on every
 // backend: 3 on aarch64 native (1,104 / 3,536 = 3.20x), 2 on x86_64 native
 // (1,408 / 4,032 = 2.86x) like the other inline-context backends.
 test "EstablishedSession: struct stays compact against the handshake engine" {
     const ratio: usize = switch (backend.active) {
-        .openssl, .@"openssl-approved" => 11,
+        .openssl, .@"openssl-approved" => 9,
         .@"aws-lc", .@"aws-lc-approved", .boringssl => 2,
         .native => if (builtin.cpu.arch == .x86_64) 2 else 3,
     };
@@ -6796,6 +6821,9 @@ fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
 // 3,776, native 3,536), ClientHandshake 2,104 -> 1,768 OpenSSL (AWS-LC
 // 3,496, BoringSSL 3,464, native 3,360), and `handshake_core.Server`
 // 2,064 -> 1,728 OpenSSL (AWS-LC 1,728, BoringSSL 1,720, native 1,776).
+// #281 retains the exporter secret in each application epoch: Suite +48 B,
+// AppSecrets 98 -> 146 B, and ClientAppSecrets 148 -> 196 B. The peer-leaf
+// retention pointer adds 8 B to the libcrypto client layouts.
 test "per-connection structs stay within their measured sizes" {
     const Ceiling = struct {
         server: usize,
@@ -6814,54 +6842,54 @@ test "per-connection structs stay within their measured sizes" {
     // Measured sizes, Zig 0.17.1 Linux.
     const native_ceiling: Ceiling = switch (builtin.cpu.arch) {
         .x86_64 => .{
-            .server = 4032,
-            .core_server = 1776,
-            .established = 1408,
-            .client = 3848,
-            .established_client = 1600,
-            .suite = 512,
+            .server = 4080,
+            .core_server = 1824,
+            .established = 1456,
+            .client = 3896,
+            .established_client = 1648,
+            .suite = 560,
             .record_tx = 640,
             .record_rx = 640,
         },
         else => .{
-            .server = 3632,
-            .core_server = 1776,
-            .established = 1168,
-            .client = 3464,
-            .established_client = 1248,
-            .suite = 512,
+            .server = 3680,
+            .core_server = 1824,
+            .established = 1216,
+            .client = 3512,
+            .established_client = 1296,
+            .suite = 560,
             .record_tx = 528,
             .record_rx = 528,
         },
     };
     const ceiling: Ceiling = switch (backend.active) {
         .openssl, .@"openssl-approved" => .{
-            .server = 2080,
-            .core_server = 1728,
-            .established = 176,
-            .client = 1776,
-            .established_client = 256,
-            .suite = 472,
+            .server = 2128,
+            .core_server = 1776,
+            .established = 224,
+            .client = 1832,
+            .established_client = 304,
+            .suite = 520,
             .record_tx = 32,
             .record_rx = 32,
         },
         .@"aws-lc", .@"aws-lc-approved" => .{
-            .server = 3808,
-            .core_server = 1728,
-            .established = 1328,
-            .client = 3504,
-            .established_client = 1408,
-            .suite = 472,
+            .server = 3856,
+            .core_server = 1776,
+            .established = 1376,
+            .client = 3560,
+            .established_client = 1456,
+            .suite = 520,
             .record_tx = 608,
             .record_rx = 608,
         },
         .boringssl => .{
-            .server = 3776,
-            .core_server = 1720,
-            .established = 1312,
-            .client = 3472,
-            .established_client = 1392,
-            .suite = 464,
+            .server = 3824,
+            .core_server = 1768,
+            .established = 1360,
+            .client = 3528,
+            .established_client = 1440,
+            .suite = 512,
             .record_tx = 600,
             .record_rx = 600,
         },
@@ -6889,11 +6917,16 @@ test "extractEstablished: connected events match the handshake engine" {
     var control = try connectedTestServer();
     defer control.deinit();
     var source = try connectedTestServer();
+    var expected_export: [32]u8 = undefined;
+    try source.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &expected_export);
     var client_tx = try peer_layer.fromServerRx(&source);
     defer client_tx.deinit();
     var session = source.extractEstablished();
     defer session.deinit();
     source.deinit();
+    var session_export: [32]u8 = undefined;
+    try session.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &session_export);
+    try testing.expectEqualSlices(u8, &expected_export, &session_export);
 
     var wire_buf: [128]u8 = undefined;
     var rx_buf: [128]u8 = undefined;
@@ -7284,12 +7317,17 @@ test "extractEstablished: sendAlert latches and ratchetTx advances the TX epoch"
 test "extractEstablished: SHA-384 suite ratchets and exchanges app data" {
     var server = try connectedTestServerSha384();
     try testing.expect(server.core.suite == .sha384);
+    var expected_export: [32]u8 = undefined;
+    try server.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &expected_export);
     var client_tx = try peer_layer.fromServerRx(&server);
     defer client_tx.deinit();
     var session = server.extractEstablished();
     defer session.deinit();
     server.deinit();
     try testing.expectEqual(CipherSuite.aes_256_gcm_sha384, session.suite.suite());
+    var session_export: [32]u8 = undefined;
+    try session.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &session_export);
+    try testing.expectEqualSlices(u8, &expected_export, &session_export);
 
     const ku = [_]u8{
         @backingInt(HandshakeType.key_update),          0x00, 0x00, 0x01,

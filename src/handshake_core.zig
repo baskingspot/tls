@@ -1872,6 +1872,17 @@ pub const Client = struct {
         };
     }
 
+    /// RFC 8446 §7.5 — derive regular exported keying material after connection.
+    pub fn exportKeyingMaterial(
+        self: *const Client,
+        label: []const u8,
+        context: ?[]const u8,
+        out: []u8,
+    ) hkdf.ExportError!void {
+        if (!self.isConnected()) return error.NotConnected;
+        return self.suite.exportKeyingMaterial(label, context, out);
+    }
+
     pub fn resumptionMaster(self: *const Client) ?[48]u8 {
         return switch (self.suite) {
             .buffering => null,
@@ -4264,6 +4275,17 @@ pub const Server = struct {
         }
     }
 
+    /// RFC 8446 §7.5 — derive regular exported keying material after connection.
+    pub fn exportKeyingMaterial(
+        self: *const Server,
+        label: []const u8,
+        context: ?[]const u8,
+        out: []u8,
+    ) hkdf.ExportError!void {
+        if (!self.isConnected()) return error.NotConnected;
+        return self.suite.exportKeyingMaterial(label, context, out);
+    }
+
     pub fn selectCredentials(
         self: *const Server,
         candidates: []const Credentials,
@@ -6004,7 +6026,7 @@ test "core server: unusable signature offer emits no authentication flight" {
     try testing.expect(server.next() == null);
 }
 
-test "core: client and server complete a handshake with each other" {
+fn coreHandshakeForTest(suite: CipherSuite) !void {
     const server_hello_mod = server_hello;
     const ecdsa_cert = fixtures.server_ecdsa_cert_der;
     const ecdsa_scalar = fixtures.server_ecdsa_scalar;
@@ -6023,7 +6045,7 @@ test "core: client and server complete a handshake with each other" {
         &sh_buf,
         @splat(0x62),
         &.{},
-        .aes_128_gcm_sha256,
+        suite,
         &key_share,
     );
 
@@ -6036,7 +6058,7 @@ test "core: client and server complete a handshake with each other" {
     try server.provideWithSecret(
         .plaintext,
         &rfc8448_client_hello,
-        .aes_128_gcm_sha256,
+        suite,
         sh,
         &dhe,
     );
@@ -6082,6 +6104,15 @@ test "core: client and server complete a handshake with each other" {
     // Verifying the server Finished is not enough: the secrets are derived when
     // the client sends its own, so the accessor is null until then.
     try testing.expect(client.applicationSecrets() == null);
+    var premature: [32]u8 = undefined;
+    try testing.expectError(
+        error.NotConnected,
+        client.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &premature),
+    );
+    try testing.expectError(
+        error.NotConnected,
+        server.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &premature),
+    );
     var fin_buf: [128]u8 = undefined;
     const fin = try client.sendClientFinished(&fin_buf);
     try testing.expectEqual(@as(u8, @backingInt(handshake.Type.finished)), fin[0]);
@@ -6103,6 +6134,43 @@ test "core: client and server complete a handshake with each other" {
     try testing.expect(!mem.eql(u8, &server_app.client, &handshake_secrets.client));
     try testing.expect(!mem.eql(u8, &server_app.server, &handshake_secrets.server));
     try testing.expect(!mem.eql(u8, &server_app.client, &server_app.server));
+
+    // RFC 8446 §7.5 and RFC 9266 §2 — both roles export the same channel
+    // binding after connection, with independent labels and contexts.
+    var client_export: [32]u8 = undefined;
+    var server_export: [32]u8 = undefined;
+    try client.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &client_export);
+    try server.exportKeyingMaterial("EXPORTER-Channel-Binding", "", &server_export);
+    try testing.expectEqualSlices(u8, &client_export, &server_export);
+    var other_label: [32]u8 = undefined;
+    var other_context: [32]u8 = undefined;
+    try client.exportKeyingMaterial("EXPORTER-other", null, &other_label);
+    try client.exportKeyingMaterial("EXPORTER-Channel-Binding", "ctx", &other_context);
+    try testing.expect(!mem.eql(u8, &client_export, &other_label));
+    try testing.expect(!mem.eql(u8, &client_export, &other_context));
+    const output_max: usize = if (suite == .aes_256_gcm_sha384)
+        255 * hkdf.HkdfSha384.prk_len
+    else
+        255 * hkdf.HkdfSha256.prk_len;
+    var too_long: [255 * hkdf.HkdfSha384.prk_len + 1]u8 = undefined;
+    try testing.expectError(
+        error.OutputTooLong,
+        client.exportKeyingMaterial(
+            "EXPORTER-Channel-Binding",
+            null,
+            too_long[0 .. output_max + 1],
+        ),
+    );
+}
+
+test "core: client and server complete a handshake with each other" {
+    try coreHandshakeForTest(.aes_128_gcm_sha256);
+}
+
+// RFC 8446 §7.5 and RFC 9266 §2 — the SHA-384 suite derives and exports under
+// SHA-384, not the SHA-256 arm used by the default handshake.
+test "core exporter: SHA-384 client and server agree" {
+    try coreHandshakeForTest(.aes_256_gcm_sha384);
 }
 
 // RFC 9001 §8.2 — QUIC carries its transport parameters in a TLS extension

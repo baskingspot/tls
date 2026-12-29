@@ -45,6 +45,7 @@ pub const handshake_core = @import("handshake_core.zig");
 /// `startEncoded`, and `handshake_core.Server.useKeypairs` take this type.
 pub const KeyPairs = @import("handshake_key_pairs.zig").KeyPairs;
 pub const hkdf = @import("hkdf.zig");
+pub const ExportError = hkdf.ExportError;
 pub const io = @import("io.zig");
 pub const kex = @import("kex.zig");
 /// The two NIST curves, one shared implementation in `ec_kex.zig`.

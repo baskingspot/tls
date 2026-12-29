@@ -2,8 +2,8 @@
 //! connection needs for the rest of its life, and nothing else.
 //!
 //! Constructed only by `ServerHandshake.extractEstablished` at handshake
-//! completion; there is no other way to make one. 176 bytes against
-//! ServerHandshake's 2,080 (12x smaller, Zig 0.17.1 aarch64-linux, OpenSSL
+//! completion; there is no other way to make one. 224 bytes against
+//! ServerHandshake's 2,128 (9x smaller, Zig 0.17.1 aarch64-linux, OpenSSL
 //! lane), so a connection pool keeps one handshake engine per worker and one
 //! of these per live connection. The record layers embed backend AEAD
 //! contexts, so the absolute size is lane-dependent (larger with the inline
@@ -14,9 +14,9 @@
 //! ratchet discipline, the KeyUpdate response obligation, the TX latch, and
 //! the consecutive-KeyUpdate flood cap. RFC 8446 §4.6.3, §5.1, §6.1, §6.2.
 //!
-//! The retained `suite` holds only the two application traffic secrets and
-//! the cipher-suite tag: the KeyUpdate ratchet needs no transcript or
-//! handshake secret. Ticket issuance is not available here: issue
+//! The retained `suite` holds the two application traffic secrets, the
+//! exporter secret, and the cipher-suite tag: the KeyUpdate ratchet needs no
+//! transcript or handshake secret. Ticket issuance is not available here: issue
 //! NewSessionTickets before extracting. kTLS callers keep using
 //! ServerHandshake.
 
@@ -26,6 +26,7 @@ const buffer = stdx.buffer;
 const alert = @import("alert.zig");
 const frame = @import("frame.zig");
 const handshake = @import("handshake.zig");
+const hkdf = @import("hkdf.zig");
 const NamedGroup = @import("kex.zig").NamedGroup;
 const PendingWrite = @import("pending_write.zig").PendingWrite;
 const RecordLayer = @import("RecordLayer.zig");
@@ -111,6 +112,17 @@ pub fn deinit(self: *EstablishedSession) void {
 /// engine never offers `psk_ke`, so every handshake carries a key exchange.
 pub fn negotiatedGroup(self: *const EstablishedSession) NamedGroup {
     return self.group;
+}
+
+/// RFC 8446 §7.5 — derive regular exported keying material from the retained
+/// exporter secret after compact-session extraction.
+pub fn exportKeyingMaterial(
+    self: *const EstablishedSession,
+    label: []const u8,
+    context: ?[]const u8,
+    out: []u8,
+) hkdf.ExportError!void {
+    return self.suite.exportKeyingMaterial(label, context, out);
 }
 
 pub fn hasPendingWrite(self: *const EstablishedSession) bool {

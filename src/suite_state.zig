@@ -49,6 +49,7 @@ pub fn HashArm(comptime Hkdf_: type, comptime Hash: type) type {
             client_app_secret: Hkdf.TrafficSecret = undefined,
             server_app_secret: Hkdf.TrafficSecret = undefined,
             resumption_master: Hkdf.Prk = undefined,
+            exporter_master: Hkdf.Prk = undefined,
             resumption_master_valid: bool,
             client_hs_secret: Hkdf.TrafficSecret = undefined,
             server_hs_secret: Hkdf.TrafficSecret = undefined,
@@ -198,6 +199,7 @@ pub fn HashArm(comptime Hkdf_: type, comptime Hash: type) type {
                     &transcript,
                 ),
                 .resumption_master = master,
+                .exporter_master = Hkdf.deriveSecretKeyed(&key, "exp master", &transcript),
                 .resumption_master_valid = false,
                 .client_hs_secret = handshake.client_hs_secret,
                 .server_hs_secret = handshake.server_hs_secret,
@@ -249,6 +251,24 @@ pub fn HashArm(comptime Hkdf_: type, comptime Hash: type) type {
             var key: Hkdf.Keyed = .init(&application.resumption_master.data);
             defer key.secureZero();
             Hkdf.expandLabelKeyed(out[0..Hkdf.prk_len], "resumption", nonce, &key);
+        }
+
+        /// RFC 8446 §7.5 — regular exporters require the application epoch.
+        pub fn exportKeyingMaterial(
+            self: *const Self,
+            label: []const u8,
+            context: ?[]const u8,
+            out: []u8,
+        ) hkdf.ExportError!void {
+            return switch (self.epoch) {
+                .handshake => error.NotConnected,
+                .application => |application| Hkdf.exportKeyingMaterial(
+                    application.exporter_master,
+                    label,
+                    context,
+                    out,
+                ),
+            };
         }
 
         pub fn clientAppSecret(self: *const Self) *const Hkdf.TrafficSecret {
@@ -341,8 +361,8 @@ pub fn HashArm(comptime Hkdf_: type, comptime Hash: type) type {
     };
 }
 
-/// The two RFC 8446 §7.1 application traffic secrets an established session
-/// retains for KeyUpdate ratcheting. 98 bytes with the suite tag, against
+/// The two RFC 8446 §7.1 application traffic secrets and the §7.5 exporter
+/// secret an established session retains. 146 bytes with the suite tag, against
 /// Suite's full transcript and handshake-secret state.
 pub fn AppArm(comptime Hkdf_: type) type {
     return struct {
@@ -351,6 +371,7 @@ pub fn AppArm(comptime Hkdf_: type) type {
 
         client_app_secret: Hkdf.TrafficSecret = undefined,
         server_app_secret: Hkdf.TrafficSecret = undefined,
+        exporter_master: Hkdf.Prk = undefined,
 
         pub inline fn secureZero(self: *Self) void {
             crypto.secureZero(u8, mem.asBytes(self));
@@ -372,6 +393,15 @@ pub fn AppArm(comptime Hkdf_: type) type {
             self.server_app_secret.secureZero();
             self.server_app_secret = next_secret;
             return layer;
+        }
+
+        pub fn exportKeyingMaterial(
+            self: *const Self,
+            label: []const u8,
+            context: ?[]const u8,
+            out: []u8,
+        ) hkdf.ExportError!void {
+            return Hkdf.exportKeyingMaterial(self.exporter_master, label, context, out);
         }
     };
 }
@@ -418,6 +448,17 @@ pub const AppSecrets = union(CipherSuite) {
             inline else => |*arm| arm.ratchetServerTx(self.suite()),
         };
     }
+
+    pub fn exportKeyingMaterial(
+        self: *const AppSecrets,
+        label: []const u8,
+        context: ?[]const u8,
+        out: []u8,
+    ) hkdf.ExportError!void {
+        return switch (self.*) {
+            inline else => |*arm| arm.exportKeyingMaterial(label, context, out),
+        };
+    }
 };
 
 /// The connected client's application traffic secrets plus the RFC 8446 §7.5
@@ -431,6 +472,7 @@ pub fn ClientAppArm(comptime Hkdf_: type) type {
         client_app_secret: Hkdf.TrafficSecret = undefined,
         server_app_secret: Hkdf.TrafficSecret = undefined,
         resumption_master: Hkdf.Prk = undefined,
+        exporter_master: Hkdf.Prk = undefined,
         resumption_master_valid: bool,
 
         pub inline fn secureZero(self: *Self) void {
@@ -471,12 +513,21 @@ pub fn ClientAppArm(comptime Hkdf_: type) type {
             defer key.secureZero();
             Hkdf.expandLabelKeyed(out[0..Hkdf.prk_len], "resumption", nonce, &key);
         }
+
+        pub fn exportKeyingMaterial(
+            self: *const Self,
+            label: []const u8,
+            context: ?[]const u8,
+            out: []u8,
+        ) hkdf.ExportError!void {
+            return Hkdf.exportKeyingMaterial(self.exporter_master, label, context, out);
+        }
     };
 }
 
-/// The two application traffic secrets and the resumption master secret a
-/// connected client retains for KeyUpdate ratcheting and NewSessionTicket
-/// derivation. 148 bytes with the suite tag, against the full client Suite.
+/// The application traffic, resumption, and exporter secrets a connected
+/// client retains for KeyUpdate, NewSessionTicket, and exporter derivation.
+/// 196 bytes with the suite tag, against the full client Suite.
 pub const ClientAppSecrets = union(CipherSuite) {
     aes_128_gcm_sha256: ClientAppArm(hkdf.HkdfSha256),
     chacha20_poly1305_sha256: ClientAppArm(hkdf.HkdfSha256),
@@ -553,6 +604,17 @@ pub const ClientAppSecrets = union(CipherSuite) {
             inline else => |*arm| arm.resumptionPsk(nonce, out),
         };
     }
+
+    pub fn exportKeyingMaterial(
+        self: *const ClientAppSecrets,
+        label: []const u8,
+        context: ?[]const u8,
+        out: []u8,
+    ) hkdf.ExportError!void {
+        return switch (self.*) {
+            inline else => |*arm| arm.exportKeyingMaterial(label, context, out),
+        };
+    }
 };
 
 /// The unified handshake suite state: transcript plus key schedule, for both
@@ -597,6 +659,18 @@ pub const Suite = union(enum) {
             .buffering => {},
             inline .sha256, .sha384 => |*s| s.forgetResumptionMaster(),
         }
+    }
+
+    pub fn exportKeyingMaterial(
+        self: *const Suite,
+        label: []const u8,
+        context: ?[]const u8,
+        out: []u8,
+    ) hkdf.ExportError!void {
+        return switch (self.*) {
+            .buffering => error.NotConnected,
+            inline .sha256, .sha384 => |*arm| arm.exportKeyingMaterial(label, context, out),
+        };
     }
 
     /// Feed one handshake message into the running transcript hash.
@@ -720,6 +794,7 @@ pub const Suite = union(enum) {
                     .client_app_secret = app.client_app_secret,
                     .server_app_secret = app.server_app_secret,
                     .resumption_master = app.resumption_master,
+                    .exporter_master = app.exporter_master,
                     .resumption_master_valid = app.resumption_master_valid,
                 };
                 break :blk switch (arm.aead) {
@@ -734,6 +809,7 @@ pub const Suite = union(enum) {
                     .client_app_secret = app.client_app_secret,
                     .server_app_secret = app.server_app_secret,
                     .resumption_master = app.resumption_master,
+                    .exporter_master = app.exporter_master,
                     .resumption_master_valid = app.resumption_master_valid,
                 } };
             },
@@ -750,6 +826,7 @@ pub const Suite = union(enum) {
                 const app_arm: AppArm(hkdf.HkdfSha256) = .{
                     .client_app_secret = app.client_app_secret,
                     .server_app_secret = app.server_app_secret,
+                    .exporter_master = app.exporter_master,
                 };
                 break :blk switch (arm.aead) {
                     .aes_128_gcm_sha256 => .{ .aes_128_gcm_sha256 = app_arm },
@@ -762,6 +839,7 @@ pub const Suite = union(enum) {
                 break :blk .{ .aes_256_gcm_sha384 = .{
                     .client_app_secret = app.client_app_secret,
                     .server_app_secret = app.server_app_secret,
+                    .exporter_master = app.exporter_master,
                 } };
             },
         };
@@ -813,6 +891,7 @@ test "secret lifecycle preserves live epochs and clears owned secret fields" {
             .server_app_secret = .init(@splat(0xa5)),
             .resumption_master = .init(@splat(0xa5)),
             .resumption_master_valid = true,
+            .exporter_master = .init(@splat(0xa5)),
             .client_hs_secret = .init(@splat(0xa5)),
             .server_hs_secret = .init(@splat(0xa5)),
         } };
@@ -824,6 +903,7 @@ test "secret lifecycle preserves live epochs and clears owned secret fields" {
             "client_app_secret",
             "server_app_secret",
             "resumption_master",
+            "exporter_master",
         }) |field|
             try testing.expect(mem.allEqual(u8, &@field(app, field).data, 0xa5));
         try testing.expect(arm.resumptionMasterValid());
@@ -851,14 +931,20 @@ test "AppSecrets: compact copy of application traffic secrets ratchets independe
             .client_app_secret = .init(@splat(0x66)),
             .server_app_secret = .init(@splat(0x77)),
             .resumption_master_valid = true,
+            .exporter_master = .init(@splat(0x88)),
         } },
     } };
-    try testing.expectEqual(@as(usize, 98), @sizeOf(AppSecrets));
+    try testing.expectEqual(@as(usize, 146), @sizeOf(AppSecrets));
     var app = suite.appSecrets();
     defer app.secureZero();
     try testing.expectEqual(CipherSuite.aes_128_gcm_sha256, app.suite());
     try testing.expectEqualSlices(u8, &@as([32]u8, @splat(0x66)), app.clientSecretBytes());
     try testing.expectEqualSlices(u8, &@as([32]u8, @splat(0x77)), app.serverSecretBytes());
+    var full_export: [32]u8 = undefined;
+    var compact_export: [32]u8 = undefined;
+    try suite.sha256.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &full_export);
+    try app.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &compact_export);
+    try testing.expectEqualSlices(u8, &full_export, &compact_export);
 
     var rx = try app.ratchetClientRx();
     defer rx.deinit();
@@ -885,15 +971,21 @@ test "ClientAppSecrets: compact copy ratchets both directions and derives ticket
             .server_app_secret = .init(@splat(0x77)),
             .resumption_master = .init(@splat(0x88)),
             .resumption_master_valid = true,
+            .exporter_master = .init(@splat(0x99)),
         } },
     };
     const suite: Suite = .{ .sha256 = arm };
-    try testing.expectEqual(@as(usize, 148), @sizeOf(ClientAppSecrets));
+    try testing.expectEqual(@as(usize, 196), @sizeOf(ClientAppSecrets));
     var app = suite.clientAppSecrets();
     defer app.secureZero();
     try testing.expectEqual(CipherSuite.aes_128_gcm_sha256, app.suite());
     try testing.expectEqualSlices(u8, &@as([32]u8, @splat(0x66)), app.clientSecretBytes());
     try testing.expectEqualSlices(u8, &@as([32]u8, @splat(0x77)), app.serverSecretBytes());
+    var full_export: [32]u8 = undefined;
+    var compact_export: [32]u8 = undefined;
+    try suite.sha256.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &full_export);
+    try app.exportKeyingMaterial("EXPORTER-Channel-Binding", null, &compact_export);
+    try testing.expectEqualSlices(u8, &full_export, &compact_export);
 
     // A ticket PSK matches HKDF-Expand-Label over the retained resumption
     // master secret.
