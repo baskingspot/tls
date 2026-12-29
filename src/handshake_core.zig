@@ -2752,26 +2752,44 @@ pub const Server = struct {
         return self.traffic_secret_storage orelse error.NotRetained;
     }
 
+    fn checkClientAuthConfiguration(self: *const Server) error{UnexpectedMessage}!void {
+        switch (self.phase) {
+            .wait_client_hello, .wait_server_hello, .wait_flight => {},
+            else => return error.UnexpectedMessage,
+        }
+    }
+
+    /// Select client authentication after ALPN negotiation, but no later than
+    /// the server flight that carries CertificateRequest (RFC 8446 §4.4.2).
     pub fn setClientAuth(
         self: *Server,
         policy: ClientAuthPolicy,
         verification: certificate.Policy,
-    ) void {
-        assert(self.phase == .wait_client_hello);
+    ) error{UnexpectedMessage}!void {
+        try self.checkClientAuthConfiguration();
         self.client_auth.policy = policy;
         self.client_auth.verification = verification;
     }
 
-    pub fn requireClientCertificate(self: *Server, policy: certificate.Policy) void {
-        self.setClientAuth(.required, policy);
+    pub fn requireClientCertificate(
+        self: *Server,
+        policy: certificate.Policy,
+    ) error{UnexpectedMessage}!void {
+        return self.setClientAuth(.required, policy);
     }
 
-    pub fn requestClientCertificate(self: *Server, policy: certificate.Policy) void {
-        self.setClientAuth(.optional, policy);
+    pub fn requestClientCertificate(
+        self: *Server,
+        policy: certificate.Policy,
+    ) error{UnexpectedMessage}!void {
+        return self.setClientAuth(.optional, policy);
     }
 
-    pub fn useClientCertificateBuffer(self: *Server, storage: []u8) void {
-        assert(self.phase == .wait_client_hello);
+    pub fn useClientCertificateBuffer(
+        self: *Server,
+        storage: []u8,
+    ) error{UnexpectedMessage}!void {
+        try self.checkClientAuthConfiguration();
         self.client_auth.certificate_storage = .init(storage);
     }
 
@@ -6273,6 +6291,165 @@ test "server: extension misuse is refused, an unlisted extension ignored" {
     ));
 }
 
+fn coreAlpnServerFlightForTest(
+    server: *Server,
+    protocol: []const u8,
+    auth: Server.ClientAuthPolicy,
+    ch: []const u8,
+    sh: []const u8,
+    dhe: []const u8,
+    certificate_storage: []u8,
+    signer: signature.Signer,
+    out: []u8,
+) !void {
+    var policy = coreTestPolicy();
+    policy.leaf_usage = .client_auth;
+    server.supportAlpn(&.{ "postgresql-quic-02", "service-mux-01" });
+    try server.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
+    try testing.expectEqualStrings(protocol, server.selectedAlpn().?);
+    if (auth == .required) {
+        try server.useClientCertificateBuffer(certificate_storage);
+        try server.requireClientCertificate(policy);
+    }
+    try server.provideServerHelloWithSecret(.plaintext, sh, dhe);
+    while (server.next()) |_| {}
+    try server.sendFlight(
+        try .init(.{ .single = &fixtures.server_ecdsa_cert_der }, signer),
+        null,
+        out,
+    );
+    if (auth == .required) {
+        try testing.expectError(
+            error.UnexpectedMessage,
+            server.requireClientCertificate(policy),
+        );
+        try testing.expectError(
+            error.UnexpectedMessage,
+            server.useClientCertificateBuffer(certificate_storage),
+        );
+    }
+}
+
+const CoreClientCertificateOffer = enum {
+    present,
+    omitted,
+};
+
+fn coreAlpnClientAuthForTest(
+    protocol: []const u8,
+    auth: Server.ClientAuthPolicy,
+    offer: CoreClientCertificateOffer,
+) !void {
+    var server_key: signature.PrivateKey = try .fromP256Scalar(fixtures.server_ecdsa_scalar[0..32]);
+    defer server_key.deinit();
+    var client_key: signature.PrivateKey = try .fromP256Scalar(fixtures.client_ecdsa_scalar[0..32]);
+    defer client_key.deinit();
+    const share: x25519.KeyPair = try .generateDeterministic(.init(@splat(0x71)));
+    const key_share: server_hello.KeyShare = .{ .x25519 = &share.public_key.data };
+    var sh_buf: [256]u8 = undefined;
+    const sh = try server_hello.encodeWithKeyShare(
+        &sh_buf,
+        @splat(0x72),
+        &.{},
+        .aes_128_gcm_sha256,
+        &key_share,
+    );
+    const dhe = @as([32]u8, @splat(0x6b));
+    var ch_buf: [1024]u8 = undefined;
+    const ch = try client_hello.encode(&ch_buf, .{
+        .random = .zero,
+        .public_key = share.public_key,
+        .alpn_protocols = &.{protocol},
+    });
+
+    var server_slots: [16]level.Output = undefined;
+    var server: Server = .init(&server_slots);
+    server.useLeafKeyStorage(&test_server_leaf_key_storage);
+    defer server.deinit();
+    var certificate_storage: [2048]u8 = undefined;
+    var flight_buf: [2048]u8 = undefined;
+    try coreAlpnServerFlightForTest(
+        &server,
+        protocol,
+        auth,
+        ch,
+        sh,
+        &dhe,
+        &certificate_storage,
+        server_key.signer(),
+        &flight_buf,
+    );
+
+    var client_slots: [16]level.Output = undefined;
+    var client: Client = .init(&client_slots, coreTestPolicy());
+    client.useLeafKeyStorage(&test_client_leaf_key_storage);
+    defer client.deinit();
+    if (offer == .present) client.credentials = try .init(
+        .{ .single = &fixtures.client_ecdsa_cert_der },
+        client_key.signer(),
+    );
+    client.offerAlpn(&.{protocol});
+    try client.start(ch);
+    _ = client.next().?;
+    try client.provideWithSecret(.plaintext, sh, &dhe);
+    var certificate_requests: usize = 0;
+    while (server.next()) |output| switch (output) {
+        .message => |message| {
+            if (message.bytes[0] == @backingInt(handshake.Type.certificate_request))
+                certificate_requests += 1;
+            try client.provideHandshake(.handshake, message.bytes);
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, if (auth == .required) 1 else 0), certificate_requests);
+    var fin_buf: [1024]u8 = undefined;
+    _ = try client.sendClientFinished(&fin_buf);
+    var messages: usize = 0;
+    while (client.next()) |output| switch (output) {
+        .message => |message| {
+            messages += 1;
+            if (auth == .required and offer == .omitted) {
+                try testing.expectError(
+                    error.ClientCertificateRequired,
+                    server.provideClientFlight(.handshake, message.bytes),
+                );
+                try testing.expectEqual(
+                    alert.Description.certificate_required,
+                    alert.alertForError(error.ClientCertificateRequired).?,
+                );
+                try testing.expectEqual(@as(?[]const u8, null), server.clientCertificateDer());
+                return;
+            }
+            try server.provideClientFlight(.handshake, message.bytes);
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, if (offer == .present) 3 else 1), messages);
+    try testing.expectEqual(Server.State.connected, server.state());
+    if (offer == .present) {
+        try testing.expectEqualSlices(
+            u8,
+            &fixtures.client_ecdsa_cert_der,
+            server.clientCertificateDer().?,
+        );
+    } else {
+        try testing.expectEqual(@as(?[]const u8, null), server.clientCertificateDer());
+    }
+}
+
+// RFC 7301 §3.1 and RFC 8446 §4.4.2 — ALPN-selected client authentication is
+// fixed after ClientHello and before the server flight, never after it.
+test "core ALPN: service-mux-01 selects required client auth after ClientHello" {
+    try coreAlpnClientAuthForTest("service-mux-01", .required, .present);
+    try coreAlpnClientAuthForTest("service-mux-01", .required, .omitted);
+}
+
+// RFC 7301 §3.1 and RFC 8446 §4.4.2 — another ALPN on the same server policy
+// list remains certificate-free and retains no peer leaf.
+test "core ALPN: postgresql-quic-02 completes without client auth" {
+    try coreAlpnClientAuthForTest("postgresql-quic-02", .none, .omitted);
+}
+
 // Mutual authentication, core to core: the server asks for a certificate, the
 // client signs the CertificateVerify, and the server checks both against the
 // policy it was given. No engine in the path.
@@ -6306,8 +6483,8 @@ test "core: client authentication completes both ways" {
     server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
     var client_cert_storage: [2048]u8 = undefined;
-    server.useClientCertificateBuffer(&client_cert_storage);
-    server.requireClientCertificate(server_policy);
+    try server.useClientCertificateBuffer(&client_cert_storage);
+    try server.requireClientCertificate(server_policy);
     try server.provideWithSecret(.plaintext, &rfc8448_client_hello, .aes_128_gcm_sha256, sh, &dhe);
 
     // Drain the ServerHello and its level events; the flight is next.

@@ -5,6 +5,27 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+## 2026-12-28 dual-ALPN integration primitives (#281)
+
+Scope: per-ALPN client authentication on `handshake_core.Server`. Base
+revision `319e629`; host launchpad Linux aarch64, Zig 0.17.1, native backend.
+The work stays on the local `dual-alpn` branch pending review. No consumer
+repository changed.
+
+- **Negative test first.** The new ALPN tests did not compile against the base
+  because the client-auth setters returned `void` and had no late-call error.
+  The base setters also asserted outside `wait_client_hello`.
+- **Focused suites.** `zig build test-bin` followed by
+  `./zig-out/bin/test --filter='core ALPN'` passed two tests. The filter
+  `./zig-out/bin/test --filter='core ALPN,core: client authentication completes both ways,CertificateRequest offer'`
+  passed five tests. The cases cover required and absent client authentication,
+  a valid client certificate, an omitted certificate, the exact
+  `certificate_required` alert mapping, and late setter rejection.
+- **Mutation check.** Adding `wait_client_flight` to the accepted configuration
+  phases failed the service-mux test with
+  `expected error.UnexpectedMessage, found void`. Restoring the guard and
+  rebuilding returned the focused tests to green.
+
 ## 2026-12-28 self-signed leaf identity (#280)
 
 Scope: `certificate.IdentityPolicy.leaf_fingerprint` in both roles, the

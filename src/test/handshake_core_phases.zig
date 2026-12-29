@@ -409,9 +409,9 @@ fn serverPair(
         var policy = testPolicy();
         policy.leaf_usage = .client_auth;
         if (scenario == .client_auth)
-            server.requireClientCertificate(policy)
+            try server.requireClientCertificate(policy)
         else
-            server.requestClientCertificate(policy);
+            try server.requestClientCertificate(policy);
     }
     try server.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
     const parsed = try client_hello.parse(ch, .{});

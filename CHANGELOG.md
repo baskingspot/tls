@@ -5,6 +5,10 @@ All notable changes to tls are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- ALPN-selected client authentication is configurable after `provideClientHello` and before `sendFlight`. The setters return `error{UnexpectedMessage}!void`, and calls after `sendFlight` fail (#281).
+
 ## [0.13.0] - 2026-12-28
 
 ### Added
