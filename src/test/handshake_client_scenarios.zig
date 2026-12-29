@@ -1913,35 +1913,35 @@ test "extractEstablished: ticket matches the handshake engine with SNI and ALPN"
 //   native     Client 1,616 / Phase 360 / ClientHandshake 3,360 aarch64,
 //              3,840 x86_64 (the directional record layers carry crypto's
 //              576-byte 64-byte-aligned AES-GCM key cache)
-// #281 retains the exporter secret (+48 B) and the peer-leaf retention pointer
-// (+8 B on libcrypto): OpenSSL Client 1,488 / ClientHandshake 1,832, AWS-LC
-// 1,488 / 3,560, BoringSSL 1,480 / 3,528, native 1,664 / 3,504 aarch64 and
-// 3,896 x86_64.
+// #281 retains the exporter secret (+48 B), peer-leaf retention (+8 B on
+// libcrypto), and the caller leaf-policy pointer (+16 B with alignment):
+// OpenSSL Client 1,496 / ClientHandshake 1,840, AWS-LC 1,496 / 3,568,
+// BoringSSL 1,488 / 3,536, native 1,680 / 3,520 aarch64 and 3,912 x86_64.
 test "client core and record engine stay within their measured sizes" {
     const Ceiling = struct {
         core_client: usize,
         client_phase: usize,
         client_handshake: usize,
     };
-    const native_handshake_ceiling: usize = if (builtin.cpu.arch == .x86_64) 3896 else 3504;
+    const native_handshake_ceiling: usize = if (builtin.cpu.arch == .x86_64) 3912 else 3520;
     const ceiling: Ceiling = switch (capabilities.active_backend) {
         .openssl, .@"openssl-approved" => .{
-            .core_client = 1488,
+            .core_client = 1504,
             .client_phase = 224,
-            .client_handshake = 1832,
+            .client_handshake = 1848,
         },
         .@"aws-lc", .@"aws-lc-approved" => .{
-            .core_client = 1488,
+            .core_client = 1504,
             .client_phase = 224,
-            .client_handshake = 3560,
+            .client_handshake = 3576,
         },
         .boringssl => .{
-            .core_client = 1480,
+            .core_client = 1496,
             .client_phase = 224,
-            .client_handshake = 3528,
+            .client_handshake = 3544,
         },
         .native => .{
-            .core_client = 1664,
+            .core_client = 1680,
             .client_phase = 360,
             .client_handshake = native_handshake_ceiling,
         },

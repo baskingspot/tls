@@ -2678,10 +2678,10 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // scratch drops with it (native aarch64 38_912, x86_64 39_424) and 39_600
     // keeps headroom for x86_64.
     const server_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .openssl, .@"openssl-approved" => 2128,
-        .@"aws-lc", .@"aws-lc-approved" => 3856,
-        .boringssl => 3824,
-        .native => if (builtin.cpu.arch == .x86_64) 4080 else 3680,
+        .openssl, .@"openssl-approved" => 2144,
+        .@"aws-lc", .@"aws-lc-approved" => 3872,
+        .boringssl => 3840,
+        .native => if (builtin.cpu.arch == .x86_64) 4096 else 3696,
     };
 
     // #271 — the client connection carries the compact session, not the
@@ -2691,10 +2691,10 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // crypto's 496-byte in-place unroll8 AeadContext and x86_64 carrying its
     // 576-byte, 64-byte-aligned AES-GCM key cache.
     const client_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .openssl, .@"openssl-approved" => 1832,
-        .@"aws-lc", .@"aws-lc-approved" => 3560,
-        .boringssl => 3528,
-        .native => if (builtin.cpu.arch == .x86_64) 3896 else 3504,
+        .openssl, .@"openssl-approved" => 1848,
+        .@"aws-lc", .@"aws-lc-approved" => 3576,
+        .boringssl => 3544,
+        .native => if (builtin.cpu.arch == .x86_64) 3912 else 3520,
     };
     // Client plus its worker scratch must not exceed what one client slot used
     // to cost; #273 shrinks the finished connection by 16,360 bytes and the

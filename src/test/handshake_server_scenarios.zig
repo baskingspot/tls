@@ -6822,8 +6822,9 @@ fn expectSameEstablishedEvent(expected: Event, actual: Event) !void {
 // 3,496, BoringSSL 3,464, native 3,360), and `handshake_core.Server`
 // 2,064 -> 1,728 OpenSSL (AWS-LC 1,728, BoringSSL 1,720, native 1,776).
 // #281 retains the exporter secret in each application epoch: Suite +48 B,
-// AppSecrets 98 -> 146 B, and ClientAppSecrets 148 -> 196 B. The peer-leaf
-// retention pointer adds 8 B to the libcrypto client layouts.
+// AppSecrets 98 -> 146 B, and ClientAppSecrets 148 -> 196 B. Peer-leaf
+// retention adds 8 B to the libcrypto client layouts. The caller leaf-policy
+// pointer adds 16 B with alignment.
 test "per-connection structs stay within their measured sizes" {
     const Ceiling = struct {
         server: usize,
@@ -6842,20 +6843,20 @@ test "per-connection structs stay within their measured sizes" {
     // Measured sizes, Zig 0.17.1 Linux.
     const native_ceiling: Ceiling = switch (builtin.cpu.arch) {
         .x86_64 => .{
-            .server = 4080,
-            .core_server = 1824,
+            .server = 4096,
+            .core_server = 1840,
             .established = 1456,
-            .client = 3896,
+            .client = 3912,
             .established_client = 1648,
             .suite = 560,
             .record_tx = 640,
             .record_rx = 640,
         },
         else => .{
-            .server = 3680,
-            .core_server = 1824,
+            .server = 3696,
+            .core_server = 1840,
             .established = 1216,
-            .client = 3512,
+            .client = 3520,
             .established_client = 1296,
             .suite = 560,
             .record_tx = 528,
@@ -6864,30 +6865,30 @@ test "per-connection structs stay within their measured sizes" {
     };
     const ceiling: Ceiling = switch (backend.active) {
         .openssl, .@"openssl-approved" => .{
-            .server = 2128,
-            .core_server = 1776,
+            .server = 2144,
+            .core_server = 1792,
             .established = 224,
-            .client = 1832,
+            .client = 1848,
             .established_client = 304,
             .suite = 520,
             .record_tx = 32,
             .record_rx = 32,
         },
         .@"aws-lc", .@"aws-lc-approved" => .{
-            .server = 3856,
-            .core_server = 1776,
+            .server = 3872,
+            .core_server = 1792,
             .established = 1376,
-            .client = 3560,
+            .client = 3576,
             .established_client = 1456,
             .suite = 520,
             .record_tx = 608,
             .record_rx = 608,
         },
         .boringssl => .{
-            .server = 3824,
-            .core_server = 1768,
+            .server = 3840,
+            .core_server = 1792,
             .established = 1360,
-            .client = 3528,
+            .client = 3544,
             .established_client = 1440,
             .suite = 512,
             .record_tx = 600,

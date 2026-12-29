@@ -251,7 +251,7 @@ allocations. Libcrypto can allocate internally, and native fastp can allocate
 through its work-pool fallback. On aarch64-linux native, the report measures
 `Server` 1,392 bytes, `Client` 1,488, `EstablishedSession` 1,216,
 `EstablishedClientSession` 1,296, `ClientHandshake` 3,504,
-`Server.HandshakeScratch` 40,880, `Client.HandshakeScratch` 71,952, and
+`Server.HandshakeScratch` 40,896, `Client.HandshakeScratch` 71,968, and
 `SocketClient` 35,056.
 
 ## Readiness loop

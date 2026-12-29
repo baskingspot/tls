@@ -9,11 +9,12 @@ All notable changes to tls are recorded here. The format follows
 
 - `peerLeafDer()` exposes the verified peer leaf DER on both handshake cores and record adapters. `handshake_core.Client.usePeerCertificateBuffer` supplies caller-owned retention (#281).
 - `exportKeyingMaterial()` implements RFC 8446 §7.5 and RFC 9266 on both handshake cores, record adapters, and compact sessions, with SHA-256 and SHA-384 vectors plus lifecycle and input bounds (#281).
+- `Certificate.Parsed.singleUriSan`, `Certificate.validateWorkloadUri`, and `Certificate.matchWorkloadUriPrefix` provide zero-allocation workload identity checks. `certificate.Policy.verify_leaf` applies caller policy during certificate verification (#281).
 
 ### Changed
 
 - ALPN-selected client authentication is configurable after `provideClientHello` and before `sendFlight`. The setters return `error{UnexpectedMessage}!void`, and calls after `sendFlight` fail (#281).
-- Application epochs retain the exporter secret, adding 48 bytes to handshake and compact-session layouts (#281).
+- Application epochs retain the exporter secret, adding 48 bytes to handshake and compact-session layouts. The caller leaf-policy pointer adds 16 bytes to handshake layouts (#281).
 
 ## [0.13.0] - 2026-12-28
 

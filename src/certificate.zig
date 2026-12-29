@@ -34,6 +34,8 @@ const OfferedCertificateSchemes = signature_scheme.OfferedCertificateSchemes;
 const wire = @import("wire.zig");
 
 pub const IdentityPolicy = certificate_policy.IdentityPolicy;
+pub const LeafAuthorization = certificate_policy.LeafAuthorization;
+pub const LeafPolicy = certificate_policy.LeafPolicy;
 pub const LeafUsage = certificate_policy.LeafUsage;
 pub const Policy = certificate_policy.Policy;
 pub const PolicyError = certificate_policy.PolicyError;
@@ -292,6 +294,7 @@ pub fn parseClientChain(
         try verifyUnanchoredChain(chain.constSlice(), policy);
     }
 
+    try certificate_policy.verifyLeafPolicy(&chain.constSlice()[0], &policy);
     const der = leaf_der orelse return error.EmptyCertificateList;
     return .{
         .pub_key = leaf_pub_key orelse return error.EmptyCertificateList,
@@ -505,6 +508,7 @@ pub fn parseVerified(msg: []const u8, policy: Policy) ParseError!VerifiedChain {
         try verifyUnanchoredChain(chain.constSlice(), policy);
     }
 
+    try certificate_policy.verifyLeafPolicy(&chain.constSlice()[0], &policy);
     const der = leaf_der orelse return error.EmptyCertificateList;
     return .{
         .pub_key = leaf_pub_key orelse return error.EmptyCertificateList,
@@ -1335,6 +1339,35 @@ test "parse: extracts public key from ECDSA P-256 certificate" {
     const verified = try parseClientChain(msg, &.{}, policy);
     try testing.expectEqualSlices(u8, pub_key, verified.pub_key);
     try testing.expectEqualSlices(u8, fixtureCertDer(), verified.leaf_der);
+}
+
+// RFC 8446 §4.4.2 and service-mux-01 §3.2 — caller-owned leaf policy runs
+// after chain validation and rejects before the Certificate message succeeds.
+test "leaf policy callback accepts and rejects verified leaves" {
+    const Callbacks = struct {
+        fn allow(_: ?*anyopaque, _: *const Certificate.Parsed) LeafAuthorization {
+            return .authorized;
+        }
+        fn reject(_: ?*anyopaque, _: *const Certificate.Parsed) LeafAuthorization {
+            return .rejected;
+        }
+    };
+    var buf: [1024]u8 = undefined;
+    const msg = buildCertMsg(&buf, fixtureCertDer());
+    var policy: Policy = .init;
+    policy.insecure_no_chain_anchor = true;
+    const allow: LeafPolicy = .{ .context = null, .verify = Callbacks.allow };
+    policy.verify_leaf = &allow;
+    _ = try parse(msg, policy);
+    _ = try parseClientChain(msg, &.{}, policy);
+
+    const reject: LeafPolicy = .{ .context = null, .verify = Callbacks.reject };
+    policy.verify_leaf = &reject;
+    try testing.expectError(error.CertificateLeafPolicyRejected, parse(msg, policy));
+    try testing.expectError(
+        error.CertificateLeafPolicyRejected,
+        parseClientChain(msg, &.{}, policy),
+    );
 }
 
 // RFC 8446 §4.2.3, §4.4.2.2 — the server-side client-chain parser accepts a

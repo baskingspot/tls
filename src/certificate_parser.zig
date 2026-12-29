@@ -409,6 +409,77 @@ pub const SanIterator = struct {
     }
 };
 
+pub const WorkloadUriError = error{InvalidWorkloadUri};
+
+/// A validated workload URI borrowed from the input. No bytes are copied.
+pub const WorkloadUri = struct {
+    scheme: []const u8,
+    trust_domain: []const u8,
+    path: []const u8,
+};
+
+fn validWorkloadScheme(scheme: []const u8) bool {
+    if (scheme.len == 0 or !std.ascii.isAlphabetic(scheme[0])) return false;
+    for (scheme[1..]) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '-' and c != '.') return false;
+    }
+    return true;
+}
+
+fn validWorkloadTrustDomain(trust_domain: []const u8) bool {
+    if (trust_domain.len == 0 or trust_domain.len > 253) return false;
+    if (trust_domain[0] == '.' or trust_domain[trust_domain.len - 1] == '.') return false;
+    if (mem.find(u8, trust_domain, "..") != null) return false;
+    for (trust_domain) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '.' and c != '_') return false;
+    }
+    return true;
+}
+
+fn validateWorkloadPath(path: []const u8) WorkloadUriError!void {
+    if (path.len == 0) return;
+    var segments = mem.splitScalar(u8, path[1..], '/');
+    while (segments.next()) |segment| {
+        if (segment.len == 0) return error.InvalidWorkloadUri;
+        if (mem.eql(u8, segment, ".") or mem.eql(u8, segment, ".."))
+            return error.InvalidWorkloadUri;
+        for (segment) |c| {
+            if (c < 0x21 or c > 0x7e) return error.InvalidWorkloadUri;
+            if (c == '%' or c == '*' or c == '?' or c == '#') return error.InvalidWorkloadUri;
+        }
+    }
+}
+
+/// Validate service-mux-01 §3.3 workload URI syntax without allocation.
+/// The scheme and trust domain are exact byte strings. The path is optional,
+/// but every present segment is non-empty and has no dot or percent-encoded form.
+pub fn validateWorkloadUri(uri: []const u8) WorkloadUriError!WorkloadUri {
+    if (uri.len == 0 or uri.len > 2048) return error.InvalidWorkloadUri;
+    const separator = mem.find(u8, uri, "://") orelse return error.InvalidWorkloadUri;
+    const scheme = uri[0..separator];
+    if (!validWorkloadScheme(scheme)) return error.InvalidWorkloadUri;
+    const rest = uri[separator + 3 ..];
+    const slash = mem.findScalar(u8, rest, '/');
+    const trust_domain = if (slash) |index| rest[0..index] else rest;
+    if (!validWorkloadTrustDomain(trust_domain)) return error.InvalidWorkloadUri;
+    const path = if (slash) |index| rest[index..] else "";
+    try validateWorkloadPath(path);
+    return .{ .scheme = scheme, .trust_domain = trust_domain, .path = path };
+}
+
+/// Match an exact workload URI or a whole-path-segment prefix. Invalid URIs,
+/// wildcards, different schemes, and different trust domains never match.
+pub fn matchWorkloadUriPrefix(uri: []const u8, prefix: []const u8) bool {
+    const candidate = validateWorkloadUri(uri) catch return false;
+    const allowed = validateWorkloadUri(prefix) catch return false;
+    if (!mem.eql(u8, candidate.scheme, allowed.scheme)) return false;
+    if (!mem.eql(u8, candidate.trust_domain, allowed.trust_domain)) return false;
+    if (candidate.path.len < allowed.path.len) return false;
+    if (!mem.eql(u8, candidate.path[0..allowed.path.len], allowed.path)) return false;
+    if (candidate.path.len == allowed.path.len) return true;
+    return candidate.path[allowed.path.len] == '/';
+}
+
 /// The ASN.1 type a Name value was encoded with.
 ///
 /// RFC 5280 §4.1.2.4 defines DirectoryString as a CHOICE over six of these;
@@ -666,6 +737,11 @@ pub const Parsed = struct {
         CertificateFieldHasWrongDataType,
     };
 
+    pub const SingleUriSanError = SanIteratorError || error{
+        MissingUriSan,
+        MultipleUriSans,
+    };
+
     /// The subjectAltName entries as the certificate carries them, or an empty
     /// iterator when the extension is absent.
     ///
@@ -682,6 +758,19 @@ pub const Parsed = struct {
             names.identifier.pc != .constructed)
             return error.CertificateFieldHasWrongDataType;
         return .{ .bytes = san, .index = names.slice.start, .end = names.slice.end };
+    }
+
+    /// Return the lone uniformResourceIdentifier SAN, borrowed from the leaf.
+    /// Zero and multiple URI SANs are errors (RFC 5280 §4.2.1.6).
+    pub fn singleUriSan(p: Parsed) SingleUriSanError![]const u8 {
+        var names = try p.subjectAltNames();
+        var found: ?[]const u8 = null;
+        while (try names.next()) |name| {
+            if (name.kind != .uniformResourceIdentifier) continue;
+            if (found != null) return error.MultipleUriSans;
+            found = name.value;
+        }
+        return found orelse error.MissingUriSan;
     }
 
     fn keyUsage(p: Parsed) []const u8 {
@@ -1985,6 +2074,106 @@ test "Parsed.nameConstraints extracts extension value" {
 test "Parsed.nameConstraints absent returns empty" {
     const parsed = parsedForNameConstraintsTest("", .empty, .empty, .empty, false);
     try testing.expectEqual(@as(usize, 0), parsed.nameConstraints().len);
+}
+
+// RFC 5280 §4.2.1.6 and service-mux-01 §3.3 — exactly one borrowed URI SAN
+// is available, with no allocation and no Common Name fallback.
+test "workload URI SAN: singleUriSan requires exactly one URI" {
+    var buf: [256]u8 = undefined;
+    var builder: TestDer = .{ .out = &buf };
+    const list = builder.open(0x30);
+    builder.raw("\x86\x16spiffe://example.org/a");
+    builder.close(list);
+    const parsed = parsedForNameConstraintsTest(
+        &buf,
+        .empty,
+        .{ .start = 0, .end = @intCast(builder.len) },
+        .empty,
+        false,
+    );
+    try testing.expectEqualStrings("spiffe://example.org/a", try parsed.singleUriSan());
+
+    var zero_builder: TestDer = .{ .out = &buf };
+    const zero_list = zero_builder.open(0x30);
+    zero_builder.raw("\x82\x0bexample.com");
+    zero_builder.close(zero_list);
+    const zero = parsedForNameConstraintsTest(
+        &buf,
+        .empty,
+        .{ .start = 0, .end = @intCast(zero_builder.len) },
+        .empty,
+        false,
+    );
+    try testing.expectError(error.MissingUriSan, zero.singleUriSan());
+
+    var two_builder: TestDer = .{ .out = &buf };
+    const two_list = two_builder.open(0x30);
+    two_builder.raw("\x86\x16spiffe://example.org/a");
+    two_builder.raw("\x86\x16spiffe://example.org/b");
+    two_builder.close(two_list);
+    const two = parsedForNameConstraintsTest(
+        &buf,
+        .empty,
+        .{ .start = 0, .end = @intCast(two_builder.len) },
+        .empty,
+        false,
+    );
+    try testing.expectError(error.MultipleUriSans, two.singleUriSan());
+}
+
+// RFC 3986 §3 and service-mux-01 §3.3 — workload URI syntax is validated
+// before caller-owned authorization. No percent decoding or normalization.
+test "workload URI: validation accepts canonical forms and rejects ambiguity" {
+    const parsed = try validateWorkloadUri("spiffe://example.org/ns/prod");
+    try testing.expectEqualStrings("spiffe", parsed.scheme);
+    try testing.expectEqualStrings("example.org", parsed.trust_domain);
+    try testing.expectEqualStrings("/ns/prod", parsed.path);
+    _ = try validateWorkloadUri("spiffe://example.org");
+    _ = try validateWorkloadUri("https://trust.example.com/a/b");
+
+    const invalid = [_][]const u8{
+        "",
+        "spiffe://",
+        "://example.org/a",
+        "1spiffe://example.org/a",
+        "spiffe://example.org/ns/prod/../admin",
+        "spiffe://example.org/ns/prod//a",
+        "spiffe://example.org/ns/prod/%2e%2e/admin",
+        "spiffe://example.org/ns/prod/*",
+        "spiffe://example.org/ns/prod/",
+        "spiffe://example.org/ns//prod",
+        "spiffe://example.org/ns/./prod",
+        "spiffe://example.org/ns/prod?x=1",
+        "spiffe://example.org/ns/prod#fragment",
+        "spiffe://user@example.org/a",
+        "spiffe://example.org:443/a",
+        "spiffe://example..org/a",
+        "spiffe://.example.org/a",
+        "spiffe://example.org./a",
+        "spiffe://exa mple.org/a",
+        "spiffe://example.org/a\x00b",
+    };
+    for (invalid) |uri| {
+        try testing.expectError(error.InvalidWorkloadUri, validateWorkloadUri(uri));
+    }
+}
+
+// service-mux-01 §3.3 — exact and whole-path-segment prefix matches are the
+// only authorization primitives. Partial segments and wildcards never match.
+test "workload URI: prefix matching respects path segment boundaries" {
+    const exact = "spiffe://example.org/ns/prod";
+    try testing.expect(matchWorkloadUriPrefix(exact, exact));
+    try testing.expect(matchWorkloadUriPrefix("spiffe://example.org/ns/prod/a", exact));
+    try testing.expect(!matchWorkloadUriPrefix("spiffe://example.org/ns/prod-evil", exact));
+    try testing.expect(!matchWorkloadUriPrefix("spiffe://example.org/ns/pro", exact));
+    try testing.expect(!matchWorkloadUriPrefix("spiffe://other.example/ns/prod", exact));
+    try testing.expect(!matchWorkloadUriPrefix("https://example.org/ns/prod", exact));
+    try testing.expect(!matchWorkloadUriPrefix("spiffe://example.org/ns/prod/../admin", exact));
+    try testing.expect(!matchWorkloadUriPrefix("spiffe://example.org/ns/prod//a", exact));
+    try testing.expect(!matchWorkloadUriPrefix("spiffe://example.org/ns/prod/%2e%2e/admin", exact));
+    try testing.expect(!matchWorkloadUriPrefix(exact, "spiffe://example.org/ns/*"));
+    try testing.expect(matchWorkloadUriPrefix(exact, "spiffe://example.org/ns"));
+    try testing.expect(matchWorkloadUriPrefix(exact, "spiffe://example.org"));
 }
 
 fn parsedForNameConstraintsTest(

@@ -8,10 +8,11 @@ page is true.
 ## 2026-12-28 dual-ALPN integration primitives (#281)
 
 Scope: per-ALPN client authentication on `handshake_core.Server`, verified
-peer leaf DER access, and RFC 8446 §7.5 / RFC 9266 exporters in both roles.
-Base revision `319e629`; host launchpad Linux aarch64, Zig 0.17.1, native and
-OpenSSL 3.5.9 backends. The work stays on the `dual-alpn` integration branch
-pending review. No consumer repository changed.
+peer leaf DER access, RFC 8446 §7.5 / RFC 9266 exporters, and zero-allocation
+workload URI SAN policy in both roles. Base revision `319e629`; host launchpad
+Linux aarch64, Zig 0.17.1, native and OpenSSL 3.5.9 backends. The work stays on
+the `dual-alpn` integration branch pending review. No consumer repository
+changed.
 
 - **Negative test first.** The new ALPN tests did not compile against the base
   because the client-auth setters returned `void` and had no late-call error.
@@ -47,14 +48,25 @@ pending review. No consumer repository changed.
   connection and failed `expected error.NotConnected, found void`. Dropping the
   compact-session exporter copy failed the full-versus-compact comparison.
   Restoring each implementation returned the focused tests to green.
-- **Exporter layout.** Native measures Suite 560, ServerHandshake 3,680,
-  ClientHandshake 3,504, EstablishedSession 1,216, and
+- **Exporter layout.** Native measures Suite 560, ServerHandshake 3,696,
+  ClientHandshake 3,520, EstablishedSession 1,216, and
   EstablishedClientSession 1,296. OpenSSL measures Suite 520,
-  ServerHandshake 2,128, ClientHandshake 1,832, EstablishedSession 224, and
+  ServerHandshake 2,144, ClientHandshake 1,840, EstablishedSession 224, and
   EstablishedClientSession 304. The peer-leaf pointer adds 8 bytes to the
   libcrypto client layouts. Nonblocking measures Client 496 / 1,488 and
   SocketClient 34,064 / 35,056 on OpenSSL / native. The std wrapper measures
   Client 66,912 / 67,920. No full gate ran under the task's focused-test limit.
+- **Workload URI SAN and leaf policy.** The helper and callback tests did not
+  compile against the base. Five focused tests now cover zero and duplicate URI
+  SANs, canonical URI forms, every required rejection, exact and partial path
+  prefixes, both parser roles, and a full mTLS rejection with `bad_certificate`
+  before Finished. Prefix-boundary, duplicate-SAN, and callback-removal
+  mutations each failed on the intended assertion. The callback pointer adds
+  16 bytes to handshake layouts and worker scratch, not compact sessions.
+- **Environment limit.** The AWS-LC lane does not compile in this devshell:
+  its headers identify as BoringSSL and the backend mismatch stops the build.
+  The host was not changed. AWS-LC and BoringSSL remain size-test ceilings,
+  while prose uses measured OpenSSL and native values.
 
 ## 2026-12-28 self-signed leaf identity (#280)
 

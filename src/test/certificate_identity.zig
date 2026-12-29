@@ -352,6 +352,84 @@ test "certificate identity: invalid client CertificateVerify is rejected" {
     );
 }
 
+// RFC 8446 §4.4.2 and service-mux-01 §3.2 — an unauthorized workload URI SAN
+// aborts during Certificate with bad_certificate, not after connection.
+test "certificate identity: unauthorized workload URI SAN aborts the handshake" {
+    const WorkloadPolicy = struct {
+        fn verify(
+            _: ?*anyopaque,
+            parsed: *const tls.Certificate.Parsed,
+        ) certificate.LeafAuthorization {
+            const uri = parsed.singleUriSan() catch return .rejected;
+            return if (tls.Certificate.matchWorkloadUriPrefix(uri, "spiffe://example.org/ns/prod"))
+                .authorized
+            else
+                .rejected;
+        }
+    };
+    var client_leaf_key: [ClientHandshake.leaf_key_storage_len]u8 = undefined;
+    var server_leaf_key: [ServerHandshake.leaf_key_storage_len]u8 = undefined;
+    var client_signer: signature.PrivateKey = try .fromP256Scalar(
+        fixtures.client_ecdsa_scalar[0..32],
+    );
+    defer client_signer.deinit();
+    var server_signer: signature.PrivateKey = try .fromP256Scalar(
+        fixtures.server_ecdsa_scalar[0..32],
+    );
+    defer server_signer.deinit();
+
+    var client: ClientHandshake = .init(.{
+        .leaf_key_storage = &client_leaf_key,
+        .keypairs = try .init(try .generate()),
+        .host_name = null,
+        .now_sec = 0,
+        .random = .zero,
+        .certificate_identity = .leaf_fingerprint,
+        .credentials = try .init(
+            .init(&.{&fixtures.client_ecdsa_cert_der}),
+            client_signer.signer(),
+        ),
+    });
+    defer client.deinit();
+    var server: ServerHandshake = .init(.{
+        .credentials = .{ .single = try .init(
+            .init(&.{&fixtures.server_ecdsa_cert_der}),
+            server_signer.signer(),
+        ) },
+        .client_auth = .required,
+        .client_certificate_identity = .leaf_fingerprint,
+    }, .{
+        .keypairs = try .init(try .generate()),
+        .random = .zero,
+        .leaf_key_storage = &server_leaf_key,
+    });
+    defer server.deinit();
+    const workload_policy: certificate.LeafPolicy = .{
+        .context = null,
+        .verify = WorkloadPolicy.verify,
+    };
+    server.core.client_auth.verification.verify_leaf = &workload_policy;
+
+    var client_out: [4096]u8 = undefined;
+    var server_out: [4096]u8 = undefined;
+    const finished = try clientFinishedAfterServerFlight(
+        &client,
+        &server,
+        &client_out,
+        &server_out,
+    );
+    try testing.expectError(
+        error.CertificateLeafPolicyRejected,
+        server.processClientFinished(client_out[0..finished.len]),
+    );
+    try testing.expect(!server.isConnected());
+    try testing.expectEqual(@as(?[]const u8, null), server.peerLeafDer());
+    try testing.expectEqual(
+        tls.alert.Description.bad_certificate,
+        tls.alert.alertForError(error.CertificateLeafPolicyRejected).?,
+    );
+}
+
 // RFC 8446 §4.4.2.2 and RFC 5280 §6.1 — omitting the new policy field keeps
 // CA path validation mandatory in both roles.
 test "certificate identity: default CA policy is unchanged" {

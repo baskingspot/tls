@@ -12,6 +12,7 @@ const fuzz_compat = @import("fuzz_compat.zig");
 const SignatureScheme = @import("signature_scheme.zig").SignatureScheme;
 
 pub const PolicyError = error{
+    CertificateLeafPolicyRejected,
     UnsupportedCertificateVersion,
     CertificateKeyUsageRejected,
     CertificateExtendedKeyUsageRejected,
@@ -41,6 +42,21 @@ pub const IdentityPolicy = enum {
     leaf_fingerprint,
 };
 
+pub const LeafAuthorization = enum {
+    authorized,
+    rejected,
+};
+
+/// Caller-owned authorization for one parsed leaf. The callback runs after
+/// chain validation and before the Certificate message succeeds.
+pub const LeafPolicy = struct {
+    context: ?*anyopaque,
+    verify: *const fn (
+        context: ?*anyopaque,
+        parsed: *const Certificate.Parsed,
+    ) LeafAuthorization,
+};
+
 /// Certificate validation policy.
 pub const Policy = struct {
     /// Trust anchors for chain validation under `.certificate_authority`.
@@ -63,6 +79,9 @@ pub const Policy = struct {
     /// disables the check.
     /// ClientHandshake.Config.host_name supplies the default value.
     host_name: ?[]const u8,
+    /// Optional caller-owned leaf authorization, evaluated after chain
+    /// validation. Null applies no additional identity policy.
+    verify_leaf: ?*const LeafPolicy,
     /// Enforce TLS 1.3 certificate residual policy for the leaf's intended use.
     /// `.server_auth` requires KeyUsage.digitalSignature when KeyUsage is present,
     /// EKU serverAuth when EKU is present, and a TLS 1.3-compatible certificate
@@ -83,6 +102,7 @@ pub const Policy = struct {
         .identity = .certificate_authority,
         .now_sec = 0,
         .host_name = null,
+        .verify_leaf = null,
         .leaf_usage = .server_auth,
         .certificate_signature_schemes = capabilities.current.certificate_signature_schemes,
     };
@@ -162,6 +182,15 @@ fn verifyLeafAuth(
         parsed.signature_algorithm,
         certificate_signature_schemes,
     );
+}
+
+pub fn verifyLeafPolicy(
+    parsed: *const Certificate.Parsed,
+    policy: *const Policy,
+) PolicyError!void {
+    const leaf_policy = policy.verify_leaf orelse return;
+    if (leaf_policy.verify(leaf_policy.context, parsed) == .rejected)
+        return error.CertificateLeafPolicyRejected;
 }
 
 pub fn certificateSignatureScheme(algorithm: Certificate.Algorithm) ?SignatureScheme {

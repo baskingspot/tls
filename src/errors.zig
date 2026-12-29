@@ -89,6 +89,7 @@ pub fn classify(err: HandshakeError) Class {
         error.CertificateHasDuplicateExtension,
         error.CertificateHasInvalidBitString,
         error.CertificateHasUnrecognizedObjectId,
+        error.CertificateLeafPolicyRejected,
         error.CertificateHostMismatch,
         error.CertificateIssuerMismatch,
         error.CertificateIssuerNotCa,
@@ -277,6 +278,7 @@ test "classify: bounded PSK identity admission is a buffer-class limit" {
 }
 
 test "classify: certificate failures never fall into a generic bucket" {
+    try testing.expectEqual(Class.certificate, classify(error.CertificateLeafPolicyRejected));
     try testing.expectEqual(Class.certificate, classify(error.CertificateHostMismatch));
     try testing.expectEqual(Class.certificate, classify(error.CertificateExpired));
     try testing.expectEqual(Class.certificate, classify(error.MissingTrustAnchor));

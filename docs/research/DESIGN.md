@@ -284,9 +284,10 @@ storage and decide how bytes move.
 
 At handshake completion a server can hand the connection's remaining life to a
 compact `EstablishedSession` via `ServerHandshake.extractEstablished()` (#115,
-#275): 224 bytes on the OpenSSL lane against the handshake engine's 2,128
-(1,376 / 3,856 on AWS-LC, 1,360 / 3,824 on BoringSSL, and 1,216 / 3,680 on
-native; Zig 0.17.1 aarch64-linux, crypto v0.1.1), carrying only the
+#275): 224 bytes on the OpenSSL lane against the handshake engine's 2,144
+(1,216 / 3,696 on native; Zig 0.17.1 aarch64-linux, crypto v0.1.1). The
+AWS-LC and BoringSSL size-test ceilings are 1,376 / 3,872 and 1,360 / 3,840.
+The compact session carries only the
 directional traffic record layers, the two application traffic secrets, the
 exporter secret, KeyUpdate fragment/counter, peer alert, response obligation,
 and TX latch. The connected record paths are shared code (handshake.zig), not
@@ -298,7 +299,9 @@ the handshake engine.
 A connected client has the same split through
 `ClientHandshake.extractEstablished()` (#271): the compact
 `EstablishedClientSession` (304 bytes on OpenSSL against the handshake engine's
-1,832 after #281; 1,296 / 3,504 on native aarch64 at crypto v0.1.1) carries the
+1,840 after #281; 1,296 / 3,520 on native aarch64 at crypto v0.1.1). The
+AWS-LC and BoringSSL size-test ceilings are 1,456 / 3,576 and 1,440 / 3,544.
+The compact session carries the
 directional traffic layers, both application traffic secrets plus the RFC 8446
 §7.5 resumption and exporter secrets, negotiated group, post-handshake
 KeyUpdate and NewSessionTicket flood counters, peer alert, response obligation,
@@ -316,6 +319,13 @@ runtime label and optional context. It rejects calls before connection, empty
 or oversized labels, contexts over 255 bytes, and outputs over 255 hash
 lengths. RFC 9266 §2 uses `EXPORTER-Channel-Binding`, empty context, and 32
 output bytes.
+
+`Certificate.Parsed.singleUriSan` returns the lone borrowed URI SAN or rejects
+zero and multiple entries. `validateWorkloadUri` returns a borrowed scheme,
+trust-domain, and path view. `matchWorkloadUriPrefix` accepts exact URIs or
+whole-path-segment prefixes. The optional `certificate.Policy.verify_leaf`
+callback applies caller-owned authorization after chain validation and before
+the Certificate message succeeds. Rejection maps to `bad_certificate`.
 
 ### Crypto backends
 

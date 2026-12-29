@@ -3,7 +3,7 @@
 //!
 //! Constructed only by `ServerHandshake.extractEstablished` at handshake
 //! completion; there is no other way to make one. 224 bytes against
-//! ServerHandshake's 2,128 (9x smaller, Zig 0.17.1 aarch64-linux, OpenSSL
+//! ServerHandshake's 2,144 (9x smaller, Zig 0.17.1 aarch64-linux, OpenSSL
 //! lane), so a connection pool keeps one handshake engine per worker and one
 //! of these per live connection. The record layers embed backend AEAD
 //! contexts, so the absolute size is lane-dependent (larger with the inline
