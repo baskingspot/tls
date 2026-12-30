@@ -41,6 +41,10 @@ pub const Options = struct {
     /// ALPN protocols to offer. The slice, entries, and bytes are borrowed
     /// until `deinit`. The adapter reports the selection without enforcing it.
     alpn: []const []const u8 = &.{},
+    /// Chain and signer, pre-validated by `Handshake.ClientCredentials.init`,
+    /// presented only when the server sends a CertificateRequest. Null sends an
+    /// empty Certificate. Borrowed until `init` returns. RFC 8446 §4.4.2, §4.4.3.
+    credentials: ?Handshake.ClientCredentials = null,
     /// Absolute monotonic deadline for read waits, including the handshake.
     /// Null waits indefinitely. This does not bound socket writes.
     deadline_ns: ?i96 = null,
@@ -186,6 +190,7 @@ pub fn init(
         .now_sec = options.now_sec,
         .random = random,
         .alpn_protocols = options.alpn,
+        .credentials = options.credentials,
     }, .{ .record = &self.record, .out = &self.out });
     self.life = .initialized;
 

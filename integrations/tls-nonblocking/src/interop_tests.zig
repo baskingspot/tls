@@ -3,6 +3,7 @@
 const std = @import("std");
 const c = std.c;
 const Bundle = std.crypto.Certificate.Bundle;
+const Sha256 = std.crypto.hash.sha2.Sha256;
 const assert = std.debug.assert;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -19,6 +20,8 @@ const Context = struct {
     failure: ?anyerror,
     early: ?[]const u8 = null,
     stop_after_handshake: bool = false,
+    client_auth: tls.ServerHandshake.ClientAuthPolicy = .none,
+    client_fingerprint: ?tls.certificate.Fingerprint = null,
 
     fn run(self: *Context) void {
         self.exchange() catch |err| {
@@ -46,12 +49,15 @@ const Context = struct {
                 .singleCert(&fixtures.server_ecdsa_cert_der),
                 key.signer(),
             ) },
+            .client_auth = self.client_auth,
+            .client_certificate_identity = .leaf_fingerprint,
         } }, &scratch, .{
             .keypairs = try .init(try .generate()),
             .random = .init(@splat(0x87)),
         }, .{ .record = &record, .out = &out });
         defer server.deinit();
         try echo(&server, socket.socket.handle, self.early, self.stop_after_handshake);
+        self.client_fingerprint = server.clientCertificateFingerprint();
     }
 };
 
@@ -297,6 +303,39 @@ test "SocketClient: a read timeout keeps its cause across deadline cleanup" {
     try testing.expectEqualStrings("ping", &response);
     try testing.expect(client.readError() == null);
     if (context.failure) |err| return err;
+}
+
+// RFC 8446 §4.4.2, §4.4.3. A server that requires a client certificate
+// receives the one in `Options.credentials`.
+test "SocketClient: credentials answer a required client certificate request" {
+    var context: Context = .{
+        .listener = try listen(),
+        .failure = null,
+        .stop_after_handshake = true,
+        .client_auth = .required,
+    };
+    defer context.listener.deinit(testing.io);
+    {
+        const thread: std.Thread = try .spawn(.{}, Context.run, .{&context});
+        defer thread.join();
+        const socket = try connectTo(&context.listener);
+        defer socket.close(testing.io);
+        var key: tls.signature.PrivateKey = try .fromP256Scalar(&fixtures.client_ecdsa_scalar);
+        defer key.deinit();
+        var client: SocketClient = undefined;
+        try client.init(testing.allocator, testing.io, socket, .{
+            .insecure_no_chain_anchor = true,
+            .host_name = "ztls.server.test",
+            .now_sec = 1_790_000_000,
+            .alpn = &.{"h2"},
+            .credentials = try .init(.init(&.{&fixtures.client_ecdsa_cert_der}), key.signer()),
+        });
+        client.deinit();
+    }
+    if (context.failure) |err| return err;
+    var expected: tls.certificate.Fingerprint = undefined;
+    Sha256.hash(&fixtures.client_ecdsa_cert_der, &expected, .{});
+    try testing.expectEqual(expected, context.client_fingerprint.?);
 }
 
 // RFC 8446 §6.1. Bare EOF after authentication is truncation, not close_notify.

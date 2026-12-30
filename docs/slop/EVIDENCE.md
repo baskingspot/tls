@@ -5,6 +5,27 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+## 2026-12-30 SocketClient client credentials
+
+Scope: `tls_nonblocking.SocketClient.Options.credentials`, forwarded to
+`ClientHandshake.Config.credentials`. Base revision `c634fe8`; host macOS
+aarch64, Zig 0.17.1.
+
+- **Focused test.** `SocketClient: credentials answer a required client
+  certificate request` runs a loopback `tls_nonblocking.Server` with
+  `client_auth = .required` and `.leaf_fingerprint`, and requires the server's
+  `clientCertificateFingerprint()` to equal the SHA-256 of
+  `client_ecdsa_cert_der`. `just ci` in `integrations/tls-nonblocking` passed
+  90 of 90 tests.
+- **Mutation check.** Dropping the forwarded `.credentials` failed only that
+  test, at its fingerprint assertion; 89 passed. Restoring it returned 90 of 90.
+- **Footprint.** `SocketClient including its buffers` stays 35,056 B native
+  aarch64; `Options` is not stored.
+- **Root gate.** `just ci` passed every step before `examples-ci`, which fails
+  on macOS at `example-epoll_pingpong`: the example is Linux-only, and
+  `examples-ci` calls it on every platform. `capi-ci`, `integrations-ci`, and `just conformance/ci` then exited 0.
+  `check-memory` runs only on Linux and did not run.
+
 ## 2026-12-30 dual-ALPN readiness review
 
 Scope: CI, protocol, and documentation corrections on the dual-ALPN

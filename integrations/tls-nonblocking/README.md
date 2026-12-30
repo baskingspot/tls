@@ -54,7 +54,9 @@ connection is deinitialized, and `.none` needs `insecure_no_chain_anchor` or
 the exact self-signed leaf without a CA bundle. `peerCertificateFingerprint()`
 returns its SHA-256 digest after the handshake; the application authorizes it.
 `host_name`, the ALPN slice and entries, and their bytes are borrowed until
-`deinit`. `selectedAlpn` reports the authenticated choice; callers decide which
+`deinit`. `credentials`, pre-validated by `ClientCredentials.init`, are presented
+only when the server sends a CertificateRequest and are borrowed until `init`
+returns. `selectedAlpn` reports the authenticated choice; callers decide which
 protocols to accept.
 
 `Options.deadline_ns` and `setDeadline` use absolute monotonic nanoseconds for
