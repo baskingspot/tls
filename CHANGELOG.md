@@ -13,8 +13,8 @@ All notable changes to tls are recorded here. The format follows
 
 ### Changed
 
-- ALPN-selected client authentication is configurable after `provideClientHello` and before `sendFlight`. The setters return `error{UnexpectedMessage}!void`, and calls after `sendFlight` fail (#281).
-- Application epochs retain the exporter secret, adding 48 bytes to handshake and compact-session layouts. The caller leaf-policy pointer adds 16 bytes to handshake layouts (#281).
+- **Breaking:** the `handshake_core.Server` client-auth setters return `error{UnexpectedMessage}!void`; add `try`. A server can now choose client authentication from the negotiated ALPN, after `provideClientHello` and before `sendFlight`. A policy other than `.none` is refused once the ClientHello selected a PSK (#281).
+- Application epochs retain the exporter secret, adding 48 bytes on aarch64 and 64 bytes to native x86_64 compact sessions. The caller leaf-policy pointer adds 16 bytes to handshake layouts (#281).
 
 ## [0.13.0] - 2026-12-28
 

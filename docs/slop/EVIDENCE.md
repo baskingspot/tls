@@ -21,6 +21,12 @@ build ran under the resource hold.
   handshake. The `tls-std` limits use 107,712 bytes for Server plus Scratch
   and 140,288 bytes for Client plus Scratch. The assertions remain
   architecture-specific ceilings, not cross-compiler exact-size claims.
+- **PSK and client authentication.** RFC 8446 §4.3.2 prohibits
+  CertificateRequest after PSK selection. New tests cover both late
+  configuration phases and all three policies. A full-handshake regression
+  checks the store-first failure path. Another regression covers manual
+  early-data admission under client authentication. The tests remain
+  uncompiled under the resource hold.
 - **Verification status.** The corrections await remote CI. No green claim
   rests on this review.
 

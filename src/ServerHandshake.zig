@@ -494,7 +494,9 @@ pub fn clientCertificateDer(self: *const ServerHandshake) ?[]const u8 {
 }
 
 /// The authenticated client leaf DER in caller-owned storage. Null before
-/// connection, after an empty optional Certificate, and after PSK authentication.
+/// connection, after an empty optional Certificate, after PSK authentication,
+/// and when no certificate buffer was bound. The fingerprint accessor still
+/// identifies the client without retained DER.
 pub fn peerLeafDer(self: *const ServerHandshake) ?[]const u8 {
     return self.core.peerLeafDer();
 }
