@@ -4,6 +4,10 @@ Design notes, the threat model, conformance plans, and the performance
 methodology. Status lives in `PRODUCTION_READINESS.md`; nothing here restates
 it.
 
+The [full evidence archive](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research)
+contains the original logs, profiles, and manifests for the 2026 investigations.
+Use that revision to reproduce a historical checksum or inspect a raw capture.
+
 ## Design
 
 - [`DESIGN.md`](DESIGN.md) — goals, non-goals, prior art, the Sans-I/O shape,
@@ -46,7 +50,7 @@ preconditions and acceptance criteria, not status claims.
 
 - [`PERFORMANCE.md`](PERFORMANCE.md) — the benchmark scenarios, what each row
   actually times, and where the implementations are comparable.
-- [`perf/`](perf/) — the committed captures behind those numbers, plus
+- [`perf/`](perf/) — benchmark summaries, regression baselines, and
   `perf/EXPLANATION_TEMPLATE.md`.
 
 ## Reference

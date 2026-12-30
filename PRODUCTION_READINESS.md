@@ -229,8 +229,8 @@ each backend with zero unexpected results: client `48673013618` at `a641fbd`
 backend) and server `48405495156` at `a87e192` (105 passed, 175 expected skipped,
 157 not attempted per backend). The expected failures are the DSA-root cases in
 #52, and the not-attempted rows are endpoint-mode cases the harness did not
-exercise. The #91 series captures, with per-case results and provenance, are
-committed under `docs/research/TLS_ANVIL_91_CHAIN_FIXTURE/`. The `anvil-client-c`
+exercise. The [#91 archive](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/TLS_ANVIL_91_CHAIN_FIXTURE)
+contains the per-case results and provenance. The `anvil-client-c`
 job exercises the published C ABI on all three backends and passed in run
 `50067049579` at `47882c7` and run `51603330841` at `3757be8` (three C summaries:
 437/437 finished, 92 passed, 6 expected failed, 0 unexpected skips).
@@ -314,8 +314,9 @@ before #229 (#233). A second host-native aarch64 capture on `launchpad`
 `docs/research/perf/20261127-060603-launchpad-neoverse-v3/`.
 
 The row-by-row accounting, including which rows are not comparable across
-implementations and why, is in `docs/research/PERFORMANCE.md`. The raw captures
-and the disassembly are next to it under `docs/research/perf/`. A 15% regression
+implementations and why, is in `docs/research/PERFORMANCE.md`. The
+[benchmark archive](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/perf)
+contains the raw captures and disassembly. A 15% regression
 gate compares a fresh n=10 capture against the committed baseline; it runs by
 hand on EC2, not in CI.
 
