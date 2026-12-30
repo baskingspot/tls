@@ -5,6 +5,9 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+For historical raw logs, profiles, and checksums cited below, resolve the
+original `docs/research/` paths in the [complete archive](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research).
+
 ## 2026-12-30 SocketClient client credentials
 
 Scope: `tls_nonblocking.SocketClient.Options.credentials`, forwarded to
@@ -1643,7 +1646,7 @@ Only handoff and z53 participate. Kafka is abandoned and outside this gate.
 | #121 — resources and recovery | Pool, descriptor, reconnect, partial-write, reset/EOF, backend restart, and supported rotation checks pass. Memory reports contain no unexplained failures. The AWS-LC retention is fixed provider thread/RNG state, not a zero-byte result. |
 | #122 — certificate residuals | Public-path regressions reject unprocessed critical extensions and malformed SAN wrappers. The replacement candidate passes the provider, compiler, consumer, and conformance gates. |
 
-The [consumer archive](../research/CONSUMER_GATE/20260920-launchpad-8814f1e/) binds commands, revisions, dependency pins, toolchains, and raw public results.
+The [consumer archive](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/CONSUMER_GATE/20260920-launchpad-8814f1e/) binds commands, revisions, dependency pins, toolchains, and raw public results.
 Private handoff source and source-bearing traces remain in its owning repository.
 Public summaries bind the private archive by commit and hashes.
 The evidence branch and qualified consumer source branch are separate.
@@ -1711,13 +1714,13 @@ Production retains the optimized provider.
 Memory captures use baseline CPU code because Valgrind does not support the native SVE instructions in the initial consumer binary.
 These detector accommodations do not support performance claims.
 
-The earlier [resource diagnosis](../research/CONSUMER_GATE/20260919-launchpad-resource-cleanup/) preserves real engine and fixture leaks, failing controls, and provider disassembly.
+The earlier [resource diagnosis](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/CONSUMER_GATE/20260919-launchpad-resource-cleanup/) preserves real engine and fixture leaks, failing controls, and provider disassembly.
 Both early-data abort regressions fail their allocation-count checks before their corresponding fixes.
 Candidate CI checks full unit ownership in both Zig versions and all three replay rows on Zig 0.15 (the replay fixture was later found to be stale; see the 2026-12-05 note in `docs/research/PERFORMANCE.md`).
 The replay driver depended on Zig 0.15 APIs at the time (since ported). Its cleanup fix changes that benchmark's measurement boundary.
 Historical performance captures remain unchanged.
 
-The six [replacement TLS-Anvil captures](../research/TLS_ANVIL_91_CHAIN_FIXTURE/captures-8814f1e/) use clean candidate source and Zig 0.15.2.
+The six [replacement TLS-Anvil captures](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/TLS_ANVIL_91_CHAIN_FIXTURE/captures-8814f1e/) use clean candidate source and Zig 0.15.2.
 The manifest binds workflow metadata, raw reports, workflow-log hashes, and provider provenance.
 Each provider produces the same role-specific counts:
 
