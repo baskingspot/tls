@@ -14,6 +14,8 @@ libcrypto EVP); the AEAD primitive work itself is backend(libcrypto)-bound.
 - same host, same devshell, libcrypto OpenSSL 3.6.4 (sha256 in metadata.txt),
   zig 0.15.2, `-Doptimize=ReleaseFast`, cpu=apple_m1, both binaries pinned
   `taskset -c 3`, ABBA-alternated. See metadata.txt and run.sh for commands.
+  The raw wall-time and perf-counter outputs are in the
+  [pre-cull archive](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/perf/20260913-012750-launchpad-errq).
 
 ## Timed-work equivalence
 
@@ -80,7 +82,8 @@ cost is quantified, constant, and instruction-explained.
 
 - First wall-time attempt (2026-09-12 18:30-18:33 PDT) ran concurrently with
   another session's TLS-Anvil campaign; those samples are quarantined under
-  invalid-contaminated/ and excluded. Valid run started 18:38:33 PDT after
+  [`invalid-contaminated/`](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/perf/20260913-012750-launchpad-errq/invalid-contaminated)
+  in the pre-cull archive and excluded. Valid run started 18:38:33 PDT after
   the campaign was terminated and the box verified quiet (no java/anvil_client,
   load 0.45-1.29 ambient).
 - perf_event_paranoid=2: per-process user-space events only; no privileged

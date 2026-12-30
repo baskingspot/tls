@@ -410,8 +410,9 @@ first EC2 result set is `docs/research/perf/20260613-182405-ec2-c7i-large/`.
 The #11 remote-runner evidence is
 `docs/research/perf/20260705-183821-ec2-c7i-large/` and
 `docs/research/perf/20260705-194022-ec2-c7i-2xlarge/`, captured on clean EC2
-hosts with raw ztls/EVP/libssl/rustls outputs, full metadata, and benchstat
-analysis committed together. The first #31 row-level perf/disassembly evidence
+hosts. Both directories retain the metadata and benchstat analysis. The
+[original captures](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/perf)
+include the raw ztls, EVP, libssl, and rustls outputs. The first #31 row-level perf/disassembly evidence
 is `docs/research/perf/20260705-215953-ec2-c7i-2xlarge-row-perf/`, captured on a
 clean pinned `c7i.2xlarge` host for selected AES-GCM and ChaCha20-Poly1305
 application-data rows. The non-equivalent full-handshake row has separate

@@ -36,7 +36,8 @@ not change: the context stays out.
   host target after #229.
 - Each invocation ran `--filter aes256/ --count=10 --benchtime=500ms`; six
   invocations per side, 60 samples per row. `baseline.txt` and `keyed.txt` are
-  the concatenated raw outputs; the `r*-*.txt` files are the individual runs.
+  the concatenated raw outputs. The individual run outputs (`r*-*.txt`) are in the
+  [pre-cull archive](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/perf/20261127-070038-launchpad-keyed-aead-retake).
 
 ## Caveats
 

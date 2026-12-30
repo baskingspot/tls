@@ -33,11 +33,10 @@ args=--count=5 --benchtime=500ms --filter BenchmarkHandshake/,BenchmarkAppPingPo
 ## Files
 
 - `metadata.txt` — host/toolchain/provenance metadata.
-- `ztls.txt` — raw ztls benchmark output linked against AWS-LC.
-- `evp.txt` — raw OpenSSL EVP AEAD benchmark output; empty for this TLS-row filter.
-- `libssl.txt` — raw OpenSSL libssl memory-BIO benchmark output.
-- `rustls.txt` — raw rustls in-memory benchmark output; no comparable rows matched this filter.
 - `benchstat.txt` — `scripts/bench-analyze.sh zig-out/perf/20260705-160550` output.
+
+The raw `ztls.txt`, `evp.txt`, `libssl.txt`, and `rustls.txt` outputs are in
+the [pre-cull archive](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/perf/20260705-160550-awslc-local).
 
 ## Caveats
 

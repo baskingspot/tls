@@ -1,1 +1,0 @@
-BenchmarkRecordEncrypt/TLS_CHACHA20_POLY1305_SHA256/1350	  300000	      1108 ns/op	1218.58 MB/s

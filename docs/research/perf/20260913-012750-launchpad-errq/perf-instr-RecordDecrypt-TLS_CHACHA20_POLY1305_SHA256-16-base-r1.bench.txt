@@ -1,1 +1,0 @@
-BenchmarkRecordDecrypt/TLS_CHACHA20_POLY1305_SHA256/16	 4000000	       297.3 ns/op	  53.81 MB/s

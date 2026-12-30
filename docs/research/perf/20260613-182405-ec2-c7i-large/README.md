@@ -45,11 +45,10 @@ instance_type=c7i.large
 ## Files
 
 - `metadata.txt` — host/toolchain/provenance metadata.
-- `ztls.txt` — raw ztls benchmark output.
-- `evp.txt` — raw OpenSSL EVP AEAD benchmark output.
-- `libssl.txt` — raw OpenSSL libssl memory-BIO benchmark output.
-- `rustls.txt` — raw rustls in-memory benchmark output.
 - `benchstat.txt` — `just bench-analyze zig-out/perf/20260613-182405` output.
+
+The raw `ztls.txt`, `evp.txt`, `libssl.txt`, and `rustls.txt` outputs are in
+the [pre-cull archive](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/perf/20260613-182405-ec2-c7i-large).
 
 ## Caveats
 

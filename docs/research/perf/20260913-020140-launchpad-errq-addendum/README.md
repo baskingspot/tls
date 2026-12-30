@@ -39,9 +39,10 @@ or a measurement of connection-level throughput.
 The audit recomputed wall medians, all 36 instruction pairs with both setup
 corrections, all 36 cycle pairs, and the text profile symbol totals. Binary
 and library hashes matched the recorded provenance. No new measurements were
-needed. The first attempt remains archived under `invalid-contaminated/` for
-provenance only: those samples overlap a TLS-Anvil campaign and are excluded
-from every accepted result.
+needed. The first attempt remains archived under
+[`invalid-contaminated/`](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/perf/20260913-012750-launchpad-errq/invalid-contaminated)
+in the pre-cull archive for provenance only: those samples overlap a TLS-Anvil
+campaign and are excluded from every accepted result.
 
 ## Design acceptance
 
@@ -59,9 +60,10 @@ and the remaining embedder retest requirement live in
 
 ## Lossless packaging
 
-The two original `perf-record-*.data` files are stored as `.data.xz` to avoid
-adding approximately 37 MB of uncompressed profiling data. Decompression was
-verified byte-for-byte against the original files. `archive-manifest.json`
-records both original and compressed SHA-256 hashes. Use `xz -dk` on an
-archive to restore the filename expected by `perf report` and the recorded
-commands. All other capture files are copied without changes.
+The two original `perf-record-*.data` files were stored as `.data.xz` in the
+[pre-cull archive](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/perf/20260913-012750-launchpad-errq) to avoid adding
+approximately 37 MB of uncompressed profiling data. Decompression was verified
+byte-for-byte against the original files. [The manifest](https://github.com/baskingspot/tls/blob/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/perf/20260913-020140-launchpad-errq-addendum/archive-manifest.json) in the
+archive records both original and compressed SHA-256 hashes. Use `xz -dk` on
+an archive to restore the filename expected by `perf report` and the recorded
+commands. All other capture files are in the archive without changes.

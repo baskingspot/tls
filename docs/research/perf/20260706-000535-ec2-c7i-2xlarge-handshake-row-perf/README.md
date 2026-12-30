@@ -87,18 +87,14 @@ Per-row directories:
 - `metadata.txt` — row command, linked libraries, iteration counts.
 - `perf-stat.txt` — raw `perf stat` counters.
 - `perf-report.txt` — top sampled symbols from `perf record`.
-- `perf-report.full.txt` — full stdio `perf report` output.
-- `perf-annotate.txt` — hot-path annotated disassembly from `perf annotate`.
 - `bench-output-stat.txt` / `bench-output-record.txt` — benchmark output from the perf stat/record runs.
 
-Per-implementation disassembly directories:
-
-- `metadata.txt` — binary path and linked-library metadata.
-- `symbols.txt` — symbol table for the benchmark binary.
+The full `perf-report.full.txt` files, `perf-annotate.txt`, and symbol tables
+(`symbols.txt`) are in the
+[pre-cull archive](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/perf/20260706-000535-ec2-c7i-2xlarge-handshake-row-perf).
 
 Full benchmark-binary assembly (`binary.asm`) was generated under `zig-out/` but
-is not committed here because it is tens of megabytes of mostly cold text. The
-committed `perf-annotate.txt` files contain the sampled hot-path disassembly.
+is not committed here because it is tens of megabytes of mostly cold text.
 
 ## Caveats
 

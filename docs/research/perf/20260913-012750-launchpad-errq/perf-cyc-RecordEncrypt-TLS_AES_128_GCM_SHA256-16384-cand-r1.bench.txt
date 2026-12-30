@@ -1,1 +1,0 @@
-BenchmarkRecordEncrypt/TLS_AES_128_GCM_SHA256/16384	   30000	      2131 ns/op	7688.92 MB/s
