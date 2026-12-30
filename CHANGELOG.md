@@ -16,6 +16,10 @@ All notable changes to tls are recorded here. The format follows
 - **Breaking:** the `handshake_core.Server` client-auth setters return `error{UnexpectedMessage}!void`; add `try`. A server can now choose client authentication from the negotiated ALPN, after `provideClientHello` and before `sendFlight`. A policy other than `.none` is refused once the ClientHello selected a PSK (#281).
 - Application epochs retain the exporter secret, adding 48 bytes on aarch64 and 64 bytes to native x86_64 compact sessions. The caller leaf-policy pointer adds 16 bytes to handshake layouts (#281).
 
+### Fixed
+
+- `exportKeyingMaterial()` hashes contexts of any length as RFC 8446 §7.5 specifies instead of rejecting contexts over 255 bytes (#281).
+
 ## [0.13.0] - 2026-12-28
 
 ### Added

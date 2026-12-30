@@ -27,6 +27,14 @@ build ran under the resource hold.
   checks the store-first failure path. Another regression covers manual
   early-data admission under client authentication. The tests remain
   uncompiled under the resource hold.
+- **Exporter context.** RFC 8446 §7.5 hashes `context_value` before
+  HKDF-Expand-Label. The §7.1 HkdfLabel bound applies to that hash, not the
+  caller's context. An independent `python3 -B` HMAC/HKDF calculation
+  reproduced both existing empty-context vectors. The 256-byte `c` context
+  produced `bfa41ebf4a054d15ced919277e46c3f6f7aff502fc1c6a47b754e55dce4729a9`
+  for SHA-256 and
+  `f4a361e1787e8d5cb3f99116d22c94e0c4fbae4fd9b09a32dc93173dcd23378d`
+  for SHA-384. The Zig known-answer test remains uncompiled.
 - **Verification status.** The corrections await remote CI. No green claim
   rests on this review.
 

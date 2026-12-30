@@ -36,7 +36,6 @@ pub const ExportError = error{
     NotConnected,
     EmptyLabel,
     LabelTooLong,
-    ContextTooLong,
     OutputTooLong,
 };
 
@@ -236,7 +235,6 @@ pub fn Hkdf(comptime Hash: type, comptime ComptimeHash: type) type {
             if (label.len == 0) return error.EmptyLabel;
             if (label.len > 249) return error.LabelTooLong;
             const context_bytes = context orelse "";
-            if (context_bytes.len > 255) return error.ContextTooLong;
             if (out.len > 255 * prk_len) return error.OutputTooLong;
 
             var key: Keyed = .init(&secret.data);
@@ -757,8 +755,45 @@ test "exporter: RFC 8448 and OpenSSL SHA-256/SHA-384 vectors" {
     }, &sha384_out);
 }
 
-// RFC 8446 §7.1 and §7.5 — exporter inputs stay inside HKDF-Label bounds,
-// null and empty context agree, and distinct labels or contexts separate output.
+// RFC 8446 §7.5 — the caller's context is hashed before HKDF-Expand-Label.
+// A separate Python HMAC/HKDF calculation reproduced both existing vectors
+// and supplied these expected values.
+test "exporter: contexts longer than 255 bytes are hashed" {
+    const secret: HkdfSha256.Prk = .init(.{
+        0xfe, 0x22, 0xf8, 0x81, 0x17, 0x6e, 0xda, 0x18,
+        0xeb, 0x8f, 0x44, 0x52, 0x9e, 0x67, 0x92, 0xc5,
+        0x0c, 0x9a, 0x3f, 0x89, 0x45, 0x2f, 0x68, 0xd8,
+        0xae, 0x31, 0x1b, 0x43, 0x09, 0xd3, 0xcf, 0x50,
+    });
+    const context: [256]u8 = @splat('c');
+    var sha256_out: [32]u8 = undefined;
+    try HkdfSha256.exportKeyingMaterial(secret, "EXPORTER-Channel-Binding", &context, &sha256_out);
+    try testing.expectEqualSlices(u8, &.{
+        0xbf, 0xa4, 0x1e, 0xbf, 0x4a, 0x05, 0x4d, 0x15,
+        0xce, 0xd9, 0x19, 0x27, 0x7e, 0x46, 0xc3, 0xf6,
+        0xf7, 0xaf, 0xf5, 0x02, 0xfc, 0x1c, 0x6a, 0x47,
+        0xb7, 0x54, 0xe5, 0x5d, 0xce, 0x47, 0x29, 0xa9,
+    }, &sha256_out);
+
+    const sha384_secret: HkdfSha384.Prk = .init(@splat(0x01));
+    var sha384_out: [32]u8 = undefined;
+    try HkdfSha384.exportKeyingMaterial(
+        sha384_secret,
+        "EXPORTER-Channel-Binding",
+        &context,
+        &sha384_out,
+    );
+    try testing.expectEqualSlices(u8, &.{
+        0xf4, 0xa3, 0x61, 0xe1, 0x78, 0x7e, 0x8d, 0x5c,
+        0xb3, 0xf9, 0x91, 0x16, 0xd2, 0x2c, 0x94, 0xe0,
+        0xc4, 0xfb, 0xae, 0x4f, 0xd9, 0xb0, 0x9a, 0x32,
+        0xdc, 0x93, 0x17, 0x3d, 0xcd, 0x23, 0x37, 0x8d,
+    }, &sha384_out);
+}
+
+// RFC 8446 §7.1 and §7.5 — exporter labels and outputs stay inside HKDF
+// bounds. Null and empty context agree, and distinct labels or contexts
+// separate output.
 test "exporter: input bounds and domain separation" {
     const secret: HkdfSha256.Prk = .init(@splat(0x42));
     var out: [32]u8 = undefined;
@@ -772,13 +807,6 @@ test "exporter: input bounds and domain separation" {
     try testing.expectError(
         error.LabelTooLong,
         HkdfSha256.exportKeyingMaterial(secret, &label_250, null, &out),
-    );
-    const context_255: [255]u8 = @splat('c');
-    try HkdfSha256.exportKeyingMaterial(secret, "EXPORTER-Channel-Binding", &context_255, &out);
-    const context_256: [256]u8 = @splat('c');
-    try testing.expectError(
-        error.ContextTooLong,
-        HkdfSha256.exportKeyingMaterial(secret, "EXPORTER-Channel-Binding", &context_256, &out),
     );
     var too_long: [255 * HkdfSha256.prk_len + 1]u8 = undefined;
     try testing.expectError(

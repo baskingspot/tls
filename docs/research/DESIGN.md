@@ -316,9 +316,9 @@ EncryptedExtensions.
 Both roles derive the RFC 8446 §7.5 exporter secret with the application
 secrets and retain it through extraction. `exportKeyingMaterial` accepts a
 runtime label and optional context. It rejects calls before connection, empty
-or oversized labels, contexts over 255 bytes, and outputs over 255 hash
-lengths. RFC 9266 §2 uses `EXPORTER-Channel-Binding`, empty context, and 32
-output bytes.
+or oversized labels, and outputs over 255 hash lengths. The context is hashed
+before expansion, so the HkdfLabel bound applies only to that hash. RFC 9266
+§2 uses `EXPORTER-Channel-Binding`, empty context, and 32 output bytes.
 
 `Certificate.Parsed.singleUriSan` returns the lone borrowed URI SAN or rejects
 zero and multiple entries. `validateWorkloadUri` returns a borrowed scheme,
