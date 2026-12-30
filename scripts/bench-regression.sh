@@ -59,11 +59,12 @@ if [[ -z "${baseline}" ]]; then
     path_pattern='*ec2-c7i-2xlarge*'
   fi
 
-  # Latest committed wall-time capture with a tls.txt file. Row-perf and
-  # handshake-row-perf dirs don't have tls.txt and are not valid baselines.
+  # Pre-rename captures use ztls.txt. Skip profiles without wall-time rows.
   baseline="$(find docs/research/perf -mindepth 1 -maxdepth 1 -type d \
     -path "${path_pattern}" 2>/dev/null | sort | while IFS= read -r d; do
-      [[ -f "$d/tls.txt" ]] && echo "$d"
+      if [[ -f "$d/tls.txt" || -f "$d/ztls.txt" ]]; then
+        echo "$d"
+      fi
     done | tail -n 1)"
 fi
 
@@ -76,8 +77,12 @@ if [[ -z "${fresh}" ]]; then
   echo "run: just bench-remote-capture --instance-types c7i.2xlarge --count 10 --benchtime 500ms" >&2
   exit 1
 fi
-if [[ ! -f "${baseline}/tls.txt" ]]; then
-  echo "baseline ${baseline}/tls.txt missing" >&2
+baseline_file="${baseline}/tls.txt"
+if [[ ! -f "$baseline_file" ]]; then
+  baseline_file="${baseline}/ztls.txt"
+fi
+if [[ ! -f "$baseline_file" ]]; then
+  echo "No tls.txt or ztls.txt in ${baseline}" >&2
   exit 1
 fi
 if [[ ! -f "${fresh}/tls.txt" ]]; then
@@ -129,7 +134,7 @@ normalize_go() {
   ' "${input}" > "${output}"
 }
 
-normalize_go "${baseline}/tls.txt" "${tmp_dir}/baseline.txt"
+normalize_go "$baseline_file" "${tmp_dir}/baseline.txt"
 normalize_go "${fresh}/tls.txt" "${tmp_dir}/fresh.txt"
 
 # Filter to comparable AES-GCM app-data rows for the regression check.
