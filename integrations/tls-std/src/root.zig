@@ -2648,9 +2648,9 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // key cache is 576 B aligned to 64. #280 adds an optional 32-byte leaf
     // fingerprint to each connected engine, so the ceilings move by 64 B.
     // #281 retains the exporter secret: OpenSSL Client/Server measure
-    // 66_912 / 66_848 and native 67_920 / 67_856 on aarch64. Native x86_64
-    // measures Client 68_224 plus Scratch 72_064 and Server 68_224 plus
-    // Scratch 39_488.
+    // 66_912 / 66_848 and native 67_920 / 67_856 on aarch64. Review arithmetic
+    // derives native x86_64 Client 68_224 plus Scratch 72_064 and Server
+    // 68_224 plus Scratch 39_488. Footprint confirmation is pending.
     const client_ceiling: usize = switch (tls.capabilities.active_backend) {
         .native => if (builtin.cpu.arch == .x86_64) 68_304 else 67_952,
         else => 68_176,
@@ -2672,8 +2672,8 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // aarch64 (AWS-LC). #269 adds the 2,592-byte leaf key storage to the
     // scratch while shrinking ServerHandshake by 2,344 B, measuring 123_792 on
     // aarch64 AWS-LC; #274 shrinks the engine 336 B and #273 drops the
-    // connection 16,360 B. The resulting 107_640 predates #281. The x86_64
-    // Server and Scratch now total 107_712.
+    // connection 16,360 B. The resulting 107_640 predates #281. Review
+    // arithmetic puts x86_64 Server and Scratch at 107_712.
     // One scratch per worker, and it is the engine plus the handshake
     // reassembly buffer and the 2,592-byte leaf key storage. #269 measures
     // 39,512 on aarch64 AWS-LC; #274 shrinks the engine by 336 B, so the

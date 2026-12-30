@@ -2799,8 +2799,9 @@ pub const Server = struct {
 
     /// Select client authentication after ALPN negotiation, but no later than
     /// the server flight that carries CertificateRequest (RFC 8446 §4.3.2).
-    /// A non-none policy conflicts with a selected PSK. `error.UnexpectedMessage`
-    /// after ClientHello is fatal to the connection. Accepted early data remains
+    /// A non-none policy conflicts with a selected PSK. That refusal leaves the
+    /// existing configuration unchanged. `error.UnexpectedMessage` after
+    /// ClientHello is fatal to the connection. Accepted early data remains
     /// readable, but the handshake must not continue.
     pub fn setClientAuth(
         self: *Server,
@@ -2808,10 +2809,10 @@ pub const Server = struct {
         verification: certificate.Policy,
     ) error{UnexpectedMessage}!void {
         try self.checkClientAuthConfiguration();
-        self.client_auth.policy = policy;
-        self.client_auth.verification = verification;
         if (policy != .none and self.selectedPsk() != null)
             return error.UnexpectedMessage;
+        self.client_auth.policy = policy;
+        self.client_auth.verification = verification;
     }
 
     pub fn requireClientCertificate(
@@ -8232,65 +8233,42 @@ test "core server: late client auth is refused once a PSK is selected" {
             } else {
                 try testing.expectError(error.UnexpectedMessage, result);
             }
-            try testing.expectEqual(auth, server.client_auth.policy);
+            try testing.expectEqual(Server.ClientAuthPolicy.none, server.client_auth.policy);
+            const expected_usage: certificate.LeafUsage = if (auth == .none)
+                .client_auth
+            else
+                .server_auth;
+            try testing.expectEqual(
+                expected_usage,
+                server.client_auth.verification.leaf_usage,
+            );
+            try testing.expectEqual(phase, server.state());
             try testing.expectEqual(@as(?u16, 0), server.selectedPskIndex());
         }
     }
 }
 
-// RFC 8446 §4.3.2 — the refused setter stores its policy before returning.
-// A caller that ignores the error cannot finish a PSK handshake without the
-// client Certificate that the stored policy requires.
-test "core server: refused late client auth cannot complete on the PSK" {
-    var entry: Server.PskEntry = .init(&binder_psk, .aes_128_gcm_sha256);
-    var client_keys = try coreTestKeypairs(0x41);
-    defer client_keys.secureZero();
-    var server_keys = try coreTestKeypairs(0x43);
-    defer server_keys.secureZero();
-    var client_slots: [16]level.Output = undefined;
-    var client: Client = .init(&client_slots, coreTestPolicy());
-    client.useLeafKeyStorage(&test_client_leaf_key_storage);
-    defer client.deinit();
-    var ch_buf: [2048]u8 = undefined;
-    const ch = try client.startEncodedWithPsk(
-        &ch_buf,
-        .zero,
-        client_keys,
-        null,
-        &.{},
-        &binder_psk,
-        "tkt1",
-        0,
-    );
-    while (client.next()) |_| {}
-    var shares: [peer_share_storage_len]u8 = undefined;
-    var server_slots: [16]level.Output = undefined;
-    var server: Server = .init(&server_slots);
+// RFC 8446 §4.3.2 — manual admission selects a PSK before the late setter
+// runs. Refusal leaves the accepted early-data state and old policy intact.
+test "core server: manual PSK admission makes late client auth refusal atomic" {
+    var slots: [8]level.Output = undefined;
+    var server: Server = .init(&slots);
     server.useLeafKeyStorage(&test_server_leaf_key_storage);
     defer server.deinit();
-    server.useKeypairs(server_keys);
-    server.usePeerShareStorage(&shares);
-    server.usePskLookup(.{ .context = &entry, .lookup = coreResumptionLookup });
-    try server.provideClientHello(.plaintext, ch, .aes_128_gcm_sha256);
+    try server.provideClientHello(.plaintext, &rfc8448_client_hello, .aes_128_gcm_sha256);
+    try server.admitEarlyData(&binder_psk);
+    try testing.expect(server.earlySecret() != null);
     var policy = coreTestPolicy();
     policy.leaf_usage = .client_auth;
     try testing.expectError(error.UnexpectedMessage, server.requireClientCertificate(policy));
-    try testing.expectEqual(Server.ClientAuthPolicy.required, server.client_auth.policy);
-    const parsed = try client_hello.parse(ch, .{});
-    var sh_buf: [256]u8 = undefined;
-    const sh = try server.sendServerHello(.zero, parsed.legacy_session_id, &sh_buf);
-    try client.provide(.plaintext, sh);
-    while (server.next()) |_| {}
-    var flight_buf: [2048]u8 = undefined;
-    try server.sendFlight(null, null, &flight_buf);
-    while (server.next()) |output| switch (output) {
-        .message => |message| try client.provideHandshake(.handshake, message.bytes),
-        else => {},
-    };
-    var fin_buf: [128]u8 = undefined;
-    const fin = try client.sendClientFinished(&fin_buf);
-    try testing.expectError(error.UnexpectedMessage, server.provideClientFlight(.handshake, fin));
-    try testing.expect(!server.isConnected());
+    try testing.expectEqual(Server.ClientAuthPolicy.none, server.client_auth.policy);
+    try testing.expectEqual(
+        certificate.LeafUsage.server_auth,
+        server.client_auth.verification.leaf_usage,
+    );
+    try testing.expectEqual(Server.State.wait_server_hello, server.state());
+    try testing.expectEqual(@as(?u16, 0), server.selectedPskIndex());
+    try testing.expect(server.earlySecret() != null);
 }
 
 // RFC 8446 §4.3.2 — manual admission also selects a PSK and cannot coexist
@@ -8305,7 +8283,10 @@ test "core server: admitEarlyData is refused under client auth" {
     try server.requireClientCertificate(policy);
     try server.provideClientHello(.plaintext, &rfc8448_client_hello, .aes_128_gcm_sha256);
     try testing.expectError(error.UnexpectedMessage, server.admitEarlyData(&binder_psk));
+    try testing.expectEqual(Server.ClientAuthPolicy.required, server.client_auth.policy);
+    try testing.expectEqual(Server.State.wait_server_hello, server.state());
     try testing.expect(server.selectedPsk() == null);
+    try testing.expect(server.earlySecret() == null);
 }
 
 // RFC 9257 §6 — production server selection uses the external binder label,

@@ -15,18 +15,19 @@ build ran under the resource hold.
   `tls-nonblocking` handshake ceilings at `src/tests.zig:325` and `:362`.
   The OpenSSL core passed 1,294 tests with five skips before the native
   failure. The aarch64 native lane passed.
-- **Layout corrections.** Native x86_64 `EstablishedSession` rounds its
-  1,440-byte payload to 1,472 bytes at 64-byte alignment. The native x86_64
-  client comment records 1,536 / 3,904 bytes for the compact session and
-  handshake. The `tls-std` limits use 107,712 bytes for Server plus Scratch
-  and 140,288 bytes for Client plus Scratch. The assertions remain
-  architecture-specific ceilings, not cross-compiler exact-size claims.
+- **Layout corrections.** Review arithmetic rounds native x86_64
+  `EstablishedSession` from a 1,440-byte payload to 1,472 bytes at 64-byte
+  alignment. It derives 1,536 / 3,904 bytes for the compact client session
+  and handshake. The `tls-std` limits use 107,712 bytes for Server plus
+  Scratch and 140,288 bytes for Client plus Scratch. These x86_64 values
+  await footprint confirmation. The assertions remain architecture-specific
+  ceilings, not cross-compiler exact-size claims.
 - **PSK and client authentication.** RFC 8446 §4.3.2 prohibits
   CertificateRequest after PSK selection. New tests cover both late
-  configuration phases and all three policies. A full-handshake regression
-  checks the store-first failure path. Another regression covers manual
-  early-data admission under client authentication. The tests remain
-  uncompiled under the resource hold.
+  configuration phases and all three policies. Refusal is atomic and leaves
+  policy, verification, phase, PSK selection, and early-data state unchanged.
+  Manual admission tests cover client authentication before and after PSK
+  selection. The tests remain uncompiled under the resource hold.
 - **Exporter context.** RFC 8446 §7.5 hashes `context_value` before
   HKDF-Expand-Label. The §7.1 HkdfLabel bound applies to that hash, not the
   caller's context. An independent `python3 -B` HMAC/HKDF calculation

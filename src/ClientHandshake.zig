@@ -5999,8 +5999,8 @@ fn expectSameSessionTicket(expected: SessionTicket, actual: SessionTicket) !void
 // on OpenSSL against ClientHandshake's 1,840 B, with a caller-bound
 // post-handshake reassembly slice and skip offset; 1,456 / 3,576 on AWS-LC,
 // 1,440 / 3,544 on BoringSSL, and 1,296 / 3,520 on native aarch64
-// (1,536 / 3,904 on native x86_64, where
-// crypto's AES-GCM key cache is 576 B aligned to 64).
+// Review arithmetic derives 1,536 / 3,904 on native x86_64, where crypto's
+// AES-GCM key cache is 576 B aligned to 64. Footprint confirmation is pending.
 test "EstablishedClientSession: struct stays compact against the handshake engine" {
     const ratio = switch (backend.active) {
         .openssl, .@"openssl-approved" => 5,
