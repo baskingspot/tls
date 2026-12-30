@@ -225,7 +225,8 @@ pub fn Hkdf(comptime Hash: type, comptime ComptimeHash: type) type {
         }
 
         /// RFC 8446 §7.5 — derive regular exported keying material from the
-        /// exporter master secret. Null and empty context are identical.
+        /// exporter master secret. Null and empty context are identical. The
+        /// context is hashed before expansion, so HkdfLabel does not bound its length.
         pub fn exportKeyingMaterial(
             secret: Prk,
             label: []const u8,

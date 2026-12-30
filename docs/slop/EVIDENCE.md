@@ -7,27 +7,27 @@ page is true.
 
 ## 2026-12-30 dual-ALPN readiness review
 
-Scope: CI layout corrections on `1b260fe`. The review was read-only. No local
-build ran under the resource hold.
+Scope: CI, protocol, and documentation corrections on the dual-ALPN
+integration branch. No local build ran under the resource hold.
 
-- **Failure evidence.** CI run `52675567130` failed the x86_64 native core at
+- **Initial failure.** CI run `52675567130` failed the x86_64 native core at
   `src/test/handshake_server_scenarios.zig:6902`. It also failed both
   `tls-nonblocking` handshake ceilings at `src/tests.zig:325` and `:362`.
   The OpenSSL core passed 1,294 tests with five skips before the native
   failure. The aarch64 native lane passed.
-- **Layout corrections.** Review arithmetic rounds native x86_64
-  `EstablishedSession` from a 1,440-byte payload to 1,472 bytes at 64-byte
-  alignment. It derives 1,536 / 3,904 bytes for the compact client session
-  and handshake. The `tls-std` limits use 107,712 bytes for Server plus
-  Scratch and 140,288 bytes for Client plus Scratch. These x86_64 values
-  await footprint confirmation. The assertions remain architecture-specific
-  ceilings, not cross-compiler exact-size claims.
+- **Layout evidence.** The integrations footprint in run `52678795624`
+  measured native x86_64 `EstablishedSession` at 1,472 bytes,
+  `EstablishedClientSession` at 1,536, and `ClientHandshake` at 3,904.
+  The `tls-std` limits are 107,712 bytes for Server plus Scratch and 140,288
+  for Client plus Scratch. Those combined values remain ceilings. The
+  architecture-specific assertions passed again in run `52682011814`.
 - **PSK and client authentication.** RFC 8446 §4.3.2 prohibits
-  CertificateRequest after PSK selection. New tests cover both late
-  configuration phases and all three policies. Refusal is atomic and leaves
-  policy, verification, phase, PSK selection, and early-data state unchanged.
-  Manual admission tests cover client authentication before and after PSK
-  selection. The tests remain uncompiled under the resource hold.
+  CertificateRequest after PSK selection. Tests cover both late configuration
+  phases and all three policies. Refusal leaves policy, verification, phase,
+  PSK selection, and early-data state unchanged. Manual admission tests cover
+  client authentication before and after PSK selection. Run `52682011814`
+  passed these tests in the OpenSSL, AWS-LC, BoringSSL, native, and
+  approved-only lanes on x86_64 and aarch64.
 - **Exporter context.** RFC 8446 §7.5 hashes `context_value` before
   HKDF-Expand-Label. The §7.1 HkdfLabel bound applies to that hash, not the
   caller's context. An independent `python3 -B` HMAC/HKDF calculation
@@ -35,14 +35,17 @@ build ran under the resource hold.
   produced `bfa41ebf4a054d15ced919277e46c3f6f7aff502fc1c6a47b754e55dce4729a9`
   for SHA-256 and
   `f4a361e1787e8d5cb3f99116d22c94e0c4fbae4fd9b09a32dc93173dcd23378d`
-  for SHA-384. The Zig known-answer test remains uncompiled.
-- **Approved-only ALPN.** Run `52678795624` failed both core ALPN tests in
-  `check-approved-builds`. Their ClientHello offered only X25519, which the
-  approved-only profile excludes. The helper now offers P-256 and selects its
-  ServerHello share through `serverShareForTest`. This correction awaits a
-  rerun.
-- **Verification status.** The corrections await remote CI. No green claim
-  rests on this review.
+  for SHA-384. The Zig known-answer test passed in run `52682011814`.
+- **Approved-only ALPN.** Run `52678795624` failed both core ALPN tests
+  because their ClientHello offered only X25519. The helper now offers P-256
+  and selects its ServerHello share through `serverShareForTest`. Run
+  `52682011814` passed both approved-only lanes with 1,221 passes and 82
+  skips each.
+- **Gate status.** Run `52682011814` passed every protocol test and
+  integration job. Its only failure was the changelog structure check:
+  `exportKeyingMaterial` belonged in its existing Added entry. Commit
+  `fe91de2` made that correction. Run `52686261741` was pending when this
+  note was written.
 
 ## 2026-12-28 dual-ALPN integration primitives (#281)
 

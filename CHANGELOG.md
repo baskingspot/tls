@@ -8,12 +8,12 @@ All notable changes to tls are recorded here. The format follows
 ### Added
 
 - `peerLeafDer()` exposes the verified peer leaf DER on both handshake cores and record adapters. `handshake_core.Client.usePeerCertificateBuffer` supplies caller-owned retention (#281).
-- `exportKeyingMaterial()` implements RFC 8446 §7.5 and RFC 9266 on both handshake cores, record adapters, and compact sessions, with SHA-256 and SHA-384 vectors, lifecycle and input bounds, and hashed contexts of any length (#281).
+- `exportKeyingMaterial()` implements RFC 8446 §7.5 and RFC 9266 on both handshake cores, record adapters, and compact sessions. It includes SHA-256 and SHA-384 vectors, lifecycle and input bounds, and hashed contexts of any length (#281).
 - `Certificate.Parsed.singleUriSan`, `Certificate.validateWorkloadUri`, and `Certificate.matchWorkloadUriPrefix` provide zero-allocation workload identity checks. `certificate.Policy.verify_leaf` applies caller policy during certificate verification (#281).
 
 ### Changed
 
-- **Breaking:** the `handshake_core.Server` client-auth setters return `error{UnexpectedMessage}!void`; add `try`. A server can now choose client authentication from the negotiated ALPN, after `provideClientHello` and before `sendFlight`. A policy other than `.none` is refused once the ClientHello selected a PSK (#281).
+- **Breaking:** the `handshake_core.Server` client-auth setters return `error{UnexpectedMessage}!void`. Add `try`. A server can choose client authentication from the negotiated ALPN, after `provideClientHello` and before `sendFlight`. A policy other than `.none` is refused once the ClientHello selected a PSK, and `admitEarlyData` refuses configured client authentication (#281).
 - Application epochs retain the exporter secret, adding 48 bytes on aarch64 and 64 bytes to native x86_64 compact sessions. The caller leaf-policy pointer adds 16 bytes to handshake layouts (#281).
 
 ## [0.13.0] - 2026-12-28

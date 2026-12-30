@@ -1916,8 +1916,7 @@ test "extractEstablished: ticket matches the handshake engine with SNI and ALPN"
 // #281 retains the exporter secret (+48 B), peer-leaf retention (+8 B on
 // libcrypto), and the caller leaf-policy pointer (+16 B with alignment):
 // OpenSSL Client 1,496 / ClientHandshake 1,840, AWS-LC 1,496 / 3,568,
-// BoringSSL 1,488 / 3,536, and native 1,680 / 3,520 aarch64. Review
-// arithmetic derives ClientHandshake 3,904 on native x86_64.
+// BoringSSL 1,488 / 3,536, native 1,680 / 3,520 aarch64 and 3,904 x86_64.
 test "client core and record engine stay within their measured sizes" {
     const Ceiling = struct {
         core_client: usize,
