@@ -47,17 +47,23 @@ const reader = connection.reader();
 const writer = connection.writer();
 ```
 
-`trust` is one decision: `.pem` is parsed into a bundle the connection owns and
-frees, `.bundle` borrows a store the caller loaded and keeps until the
-connection is deinitialized, and `.none` needs `insecure_no_chain_anchor` or
-`certificate_identity = .leaf_fingerprint`. The fingerprint policy authenticates
-the exact self-signed leaf without a CA bundle. `peerCertificateFingerprint()`
-returns its SHA-256 digest after the handshake; the application authorizes it.
-`host_name`, the ALPN slice and entries, and their bytes are borrowed until
-`deinit`. `credentials`, pre-validated by `ClientCredentials.init`, are presented
-only when the server sends a CertificateRequest and are borrowed until `init`
-returns. `selectedAlpn` reports the authenticated choice; callers decide which
-protocols to accept.
+With `trust = .pem`, the connection owns and frees the CA bundle. `.bundle`
+borrows the caller's store until `deinit`. `.none` requires either
+`certificate_identity = .leaf_fingerprint` or the test-only `insecure_no_chain_anchor`.
+
+With `.leaf_fingerprint`, the application authorizes the server after `init`
+returns. `peerCertificateFingerprint()` gives you the SHA-256 digest of the
+server's leaf certificate. If the server requests a client certificate, it can
+receive yours **before you check its fingerprint**.
+
+`SocketClient` borrows `credentials` until `init` returns.
+`ClientHandshake.ClientCredentials.init` parses the chain. The caller must
+supply a signer that matches the leaf key. `PrivateKey.pairsWith` checks the
+pair. A successful `init` does not prove that the server accepted your certificate.
+
+`SocketClient` borrows `host_name`, the ALPN slice, its entries, and their bytes
+until `deinit`. `selectedAlpn` reports the authenticated choice. The caller
+decides which protocols to accept.
 
 `Options.deadline_ns` and `setDeadline` use absolute monotonic nanoseconds for
 read waits, including the eager handshake. They do not bound writes. `TimedOut`

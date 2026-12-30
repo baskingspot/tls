@@ -17,8 +17,14 @@ aarch64, Zig 0.17.1.
   `clientCertificateFingerprint()` to equal the SHA-256 of
   `client_ecdsa_cert_der`. `just ci` in `integrations/tls-nonblocking` passed
   90 of 90 tests.
-- **Mutation check.** Dropping the forwarded `.credentials` failed only that
-  test, at its fingerprint assertion; 89 passed. Restoring it returned 90 of 90.
+- **Linux aarch64, Zig 0.17.1.** The revised test uses `.leaf_fingerprint`
+  on both peers and checks both leaf digests without a test trust override.
+  `zig build test footprint -j2` passed 90 integration tests and 5 unit tests.
+  `SocketClient` measured 35,056 bytes.
+- **Mutation check on Linux.** On both the submitted and revised tests,
+  removal of `.credentials = options.credentials` failed only the new test.
+  The server reported `error.ClientCertificateRequired` through `context.failure`
+  before the fingerprint assertions. Both versions passed after restoration.
 - **Footprint.** `SocketClient including its buffers` stays 35,056 B native
   aarch64; `Options` is not stored.
 - **Root gate.** `just ci` passed every step before `examples-ci`, which fails

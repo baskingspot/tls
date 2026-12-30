@@ -27,10 +27,13 @@ pub const Options = struct {
     /// How to trust the peer.
     trust: Trust = .none,
     /// Test-only chain-anchor opt-out. Hostname verification still runs.
-    /// Ignored when `trust` is not `.none`.
+    /// Ignored when `trust` is not `.none` or `certificate_identity` is
+    /// `.leaf_fingerprint`.
     insecure_no_chain_anchor: bool = false,
     /// Server certificate identity mode. `.leaf_fingerprint` needs no CA
-    /// bundle and leaves fingerprint authorization to the application.
+    /// bundle and works with `trust = .none`. The application authorizes the
+    /// fingerprint after `init` returns. A server that requests a client
+    /// certificate can receive it before that authorization.
     certificate_identity: tls.certificate.IdentityPolicy = .certificate_authority,
     /// Name for SNI and hostname verification: a DNS name or an address
     /// literal (RFC 9525 §6.2.1), which sends no SNI (RFC 6066 §3). Borrowed
@@ -41,9 +44,11 @@ pub const Options = struct {
     /// ALPN protocols to offer. The slice, entries, and bytes are borrowed
     /// until `deinit`. The adapter reports the selection without enforcing it.
     alpn: []const []const u8 = &.{},
-    /// Chain and signer, pre-validated by `Handshake.ClientCredentials.init`,
-    /// presented only when the server sends a CertificateRequest. Null sends an
-    /// empty Certificate. Borrowed until `init` returns. RFC 8446 §4.4.2, §4.4.3.
+    /// Chain and signer for a server CertificateRequest, borrowed until
+    /// `init` returns. Null sends an empty Certificate. `ClientCredentials.init`
+    /// parses the chain. The caller must match the signer to the leaf key.
+    /// A successful `init` does not prove the server accepted the certificate.
+    /// RFC 8446 §4.4.2, §4.4.3.
     credentials: ?Handshake.ClientCredentials = null,
     /// Absolute monotonic deadline for read waits, including the handshake.
     /// Null waits indefinitely. This does not bound socket writes.
@@ -58,7 +63,8 @@ pub const Options = struct {
 
     /// The trust anchors for one connection.
     pub const Trust = union(enum) {
-        /// No anchors. `insecure_no_chain_anchor` must be set to connect.
+        /// No anchors. Set `insecure_no_chain_anchor` or
+        /// `certificate_identity = .leaf_fingerprint` to connect.
         none,
         /// PEM blocks the adapter parses into a bundle it owns and frees.
         pem: []const u8,

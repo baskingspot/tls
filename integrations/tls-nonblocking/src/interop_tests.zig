@@ -305,6 +305,15 @@ test "SocketClient: a read timeout keeps its cause across deadline cleanup" {
     if (context.failure) |err| return err;
 }
 
+fn expectFixtureFingerprint(
+    actual: ?tls.certificate.Fingerprint,
+    der: []const u8,
+) !void {
+    var expected: tls.certificate.Fingerprint = undefined;
+    Sha256.hash(der, &expected, .{});
+    try testing.expectEqual(@as(?tls.certificate.Fingerprint, expected), actual);
+}
+
 // RFC 8446 §4.4.2, §4.4.3. A server that requires a client certificate
 // receives the one in `Options.credentials`.
 test "SocketClient: credentials answer a required client certificate request" {
@@ -315,6 +324,7 @@ test "SocketClient: credentials answer a required client certificate request" {
         .client_auth = .required,
     };
     defer context.listener.deinit(testing.io);
+    var client: SocketClient = undefined;
     {
         const thread: std.Thread = try .spawn(.{}, Context.run, .{&context});
         defer thread.join();
@@ -322,20 +332,24 @@ test "SocketClient: credentials answer a required client certificate request" {
         defer socket.close(testing.io);
         var key: tls.signature.PrivateKey = try .fromP256Scalar(&fixtures.client_ecdsa_scalar);
         defer key.deinit();
-        var client: SocketClient = undefined;
         try client.init(testing.allocator, testing.io, socket, .{
-            .insecure_no_chain_anchor = true,
+            .certificate_identity = .leaf_fingerprint,
             .host_name = "ztls.server.test",
             .now_sec = 1_790_000_000,
             .alpn = &.{"h2"},
             .credentials = try .init(.init(&.{&fixtures.client_ecdsa_cert_der}), key.signer()),
         });
-        client.deinit();
     }
+    defer client.deinit();
     if (context.failure) |err| return err;
-    var expected: tls.certificate.Fingerprint = undefined;
-    Sha256.hash(&fixtures.client_ecdsa_cert_der, &expected, .{});
-    try testing.expectEqual(expected, context.client_fingerprint.?);
+    try expectFixtureFingerprint(
+        client.peerCertificateFingerprint(),
+        &fixtures.server_ecdsa_cert_der,
+    );
+    try expectFixtureFingerprint(
+        context.client_fingerprint,
+        &fixtures.client_ecdsa_cert_der,
+    );
 }
 
 // RFC 8446 §6.1. Bare EOF after authentication is truncation, not close_notify.
