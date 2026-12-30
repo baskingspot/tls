@@ -36,6 +36,11 @@ build ran under the resource hold.
   for SHA-256 and
   `f4a361e1787e8d5cb3f99116d22c94e0c4fbae4fd9b09a32dc93173dcd23378d`
   for SHA-384. The Zig known-answer test remains uncompiled.
+- **Approved-only ALPN.** Run `52678795624` failed both core ALPN tests in
+  `check-approved-builds`. Their ClientHello offered only X25519, which the
+  approved-only profile excludes. The helper now offers P-256 and selects its
+  ServerHello share through `serverShareForTest`. This correction awaits a
+  rerun.
 - **Verification status.** The corrections await remote CI. No green claim
   rests on this review.
 

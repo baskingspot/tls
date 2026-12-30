@@ -6455,8 +6455,9 @@ fn coreAlpnClientAuthForTest(
     defer server_key.deinit();
     var client_key: signature.PrivateKey = try .fromP256Scalar(fixtures.client_ecdsa_scalar[0..32]);
     defer client_key.deinit();
-    const share: x25519.KeyPair = try .generateDeterministic(.init(@splat(0x71)));
-    const key_share: server_hello.KeyShare = .{ .x25519 = &share.public_key.data };
+    var keypairs = try coreTestKeypairs(0x70);
+    defer keypairs.secureZero();
+    const key_share = serverShareForTest(&keypairs);
     var sh_buf: [256]u8 = undefined;
     const sh = try server_hello.encodeWithKeyShare(
         &sh_buf,
@@ -6469,7 +6470,8 @@ fn coreAlpnClientAuthForTest(
     var ch_buf: [1024]u8 = undefined;
     const ch = try client_hello.encode(&ch_buf, .{
         .random = .zero,
-        .public_key = share.public_key,
+        .public_key = keypairs.x25519.public_key,
+        .public_key_p256 = keypairs.p256.public_key,
         .alpn_protocols = &.{protocol},
     });
 
