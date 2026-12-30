@@ -1,8 +1,0 @@
-zig_os: linux
-zig_arch: aarch64
-zig_abi: gnu
-zig_cpu: generic
-zig_mode: ReleaseFast
-BenchmarkClientHandshakeReplay/TLS_AES_128_GCM_SHA256	       1	   4972947 ns/op
-BenchmarkClientHandshakeReplay/TLS_AES_256_GCM_SHA384	       1	   2966646 ns/op
-BenchmarkClientHandshakeReplay/TLS_CHACHA20_POLY1305_SHA256	       1	   4543330 ns/op

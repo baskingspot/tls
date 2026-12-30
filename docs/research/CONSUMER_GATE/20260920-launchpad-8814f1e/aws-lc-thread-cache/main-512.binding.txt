@@ -1,4 +1,0 @@
-	linux-vdso.so.1 (0x0000fb9337f5c000)
-	libcrypto.so => /nix/store/HASH-aws-lc-5.5.0/lib/libcrypto.so (0x0000fb9337bd0000)
-	libc.so.6 => /nix/store/HASH-glibc-2.42-84/lib/libc.so.6 (0x0000fb93379f0000)
-	/nix/store/HASH-glibc-2.42-84/lib/ld-linux-aarch64.so.1 (0x0000fb9337f10000)

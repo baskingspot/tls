@@ -1,1 +1,0 @@
-/nix/store/HASH-openssl-3.6.4

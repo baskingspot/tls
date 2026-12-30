@@ -3,7 +3,7 @@
 [PRODUCTION_READINESS.md](../../../../PRODUCTION_READINESS.md) owns project status.
 These records describe ownership fixes and diagnostic controls, not final candidate qualification.
 The base revision is `b0631d020e19419d7af60ddd5935dc76f3fb536b`.
-The captured patches identify the changes for each diagnostic binary.
+The [pre-cull archive](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/CONSUMER_GATE/20260919-launchpad-resource-cleanup) contains the captured patches that identify the changes for each diagnostic binary.
 
 ## Abort cleanup
 

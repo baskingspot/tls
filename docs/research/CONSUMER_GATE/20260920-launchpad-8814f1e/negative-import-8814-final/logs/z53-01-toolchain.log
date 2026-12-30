@@ -1,7 +1,0 @@
-warning: Git tree '/tmp/ztls-consumer-gate.8H7hgr/z53' is dirty
-zig=0.16.0
-libcrypto_version=3.6.4
-libcrypto_libdir=/nix/store/HASH-openssl-3.6.4/lib
-os=Linux
-arch=aarch64
-kernel=7.2.3

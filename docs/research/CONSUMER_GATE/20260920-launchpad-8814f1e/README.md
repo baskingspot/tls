@@ -48,7 +48,7 @@ The three combined-consumer `summary.json` files are derived records, not raw ma
 They omit private source locations and commit subjects.
 They retain commands, revisions, dependency pins, toolchains, outcomes, and the original manifest hashes.
 The private archive contains the full manifests and handoff command logs.
-Public z53 command logs remain alongside the summaries.
+The [pre-cull archive](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/CONSUMER_GATE/20260920-launchpad-8814f1e) contains the public z53 command logs and the raw manifests.
 `handoff-summary/summary.json` binds the private archive and its individual files by hash.
 No private source or private traceback appears in this public archive.
 
@@ -104,7 +104,7 @@ Only three inherited descriptors remain at exit. No suppressions apply.
 
 The ownership-removal mutation fails with `TlsOwnershipNotReleased`.
 A retained-descriptor mutation fails with `expected 9, found 10`.
-Earlier diagnostic and mutation logs remain under `z53-regressions/`.
+The two mutation logs remain under `z53-regressions/`; the earlier diagnostic logs are in the pre-cull archive.
 Their source revisions do not replace the final capture metadata.
 
 ## CI and limits
@@ -112,7 +112,7 @@ Their source revisions do not replace the final capture metadata.
 Candidate CI `35504413278` passes both Zig lanes and the platform/provider jobs.
 The handoff source passes all four jobs in `35508762043`.
 z53 source CI `35509559619` passes Linux aarch64, Linux x86_64, and macOS aarch64.
-The public workflow metadata and downloaded-log hashes are under `ci/`.
+The public workflow run metadata and downloaded-log hashes are in the pre-cull archive.
 The downloaded logs remain outside Git.
 The handoff workflow record remains in the private archive.
 
@@ -124,4 +124,4 @@ z53 does not expose in-process certificate rotation in this profile.
 Kafka and the C ABI are outside this qualification.
 No live service changed. No minimum-duration gate applies.
 
-`SHA256SUMS` binds every other file in this archive.
+`SHA256SUMS` in the pre-cull archive binds every original file in this record.

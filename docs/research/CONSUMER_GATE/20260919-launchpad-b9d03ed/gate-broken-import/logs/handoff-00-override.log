@@ -1,7 +1,0 @@
-Executing uvVenvShellHook
-Creating new uv venv environment in path: '.venv'
-Using CPython 3.14.7 interpreter at: /nix/store/HASH-python3-3.14.7/bin/python3
-Creating virtual environment at: .venv
-Activate with: source .venv/bin/activate
-Finished executing uvVenvShellHook
-warning: overwriting existing dependency named 'ztls'

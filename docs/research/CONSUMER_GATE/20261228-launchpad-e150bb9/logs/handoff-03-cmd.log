@@ -1,4 +1,0 @@
-warning: Git tree '/tmp/tls-consumer-gate.sz2fdE/handoff' is dirty
-Executing uvVenvShellHook
-Skipping venv creation, '.venv' already exists
-Finished executing uvVenvShellHook
