@@ -5,6 +5,25 @@ run IDs, per-claim tables, and forensic notes. The human-facing status page is
 `PRODUCTION_READINESS.md`; this file is where you check whether a claim on that
 page is true.
 
+## 2026-12-30 dual-ALPN readiness review
+
+Scope: CI layout corrections on `1b260fe`. The review was read-only. No local
+build ran under the resource hold.
+
+- **Failure evidence.** CI run `52675567130` failed the x86_64 native core at
+  `src/test/handshake_server_scenarios.zig:6902`. It also failed both
+  `tls-nonblocking` handshake ceilings at `src/tests.zig:325` and `:362`.
+  The OpenSSL core passed 1,294 tests with five skips before the native
+  failure. The aarch64 native lane passed.
+- **Layout corrections.** Native x86_64 `EstablishedSession` rounds its
+  1,440-byte payload to 1,472 bytes at 64-byte alignment. The native x86_64
+  client comment records 1,536 / 3,904 bytes for the compact session and
+  handshake. The `tls-std` limits use 107,712 bytes for Server plus Scratch
+  and 140,288 bytes for Client plus Scratch. The assertions remain
+  architecture-specific ceilings, not cross-compiler exact-size claims.
+- **Verification status.** The corrections await remote CI. No green claim
+  rests on this review.
+
 ## 2026-12-28 dual-ALPN integration primitives (#281)
 
 Scope: per-ALPN client authentication on `handshake_core.Server`, verified

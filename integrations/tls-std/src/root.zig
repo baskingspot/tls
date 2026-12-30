@@ -2648,7 +2648,9 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // key cache is 576 B aligned to 64. #280 adds an optional 32-byte leaf
     // fingerprint to each connected engine, so the ceilings move by 64 B.
     // #281 retains the exporter secret: OpenSSL Client/Server measure
-    // 66_912 / 66_848 and native 67_920 / 67_856 on aarch64.
+    // 66_912 / 66_848 and native 67_920 / 67_856 on aarch64. Native x86_64
+    // measures Client 68_224 plus Scratch 72_064 and Server 68_224 plus
+    // Scratch 39_488.
     const client_ceiling: usize = switch (tls.capabilities.active_backend) {
         .native => if (builtin.cpu.arch == .x86_64) 68_304 else 67_952,
         else => 68_176,
@@ -2670,8 +2672,8 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     // aarch64 (AWS-LC). #269 adds the 2,592-byte leaf key storage to the
     // scratch while shrinking ServerHandshake by 2,344 B, measuring 123_792 on
     // aarch64 AWS-LC; #274 shrinks the engine 336 B and #273 drops the
-    // connection 16,360 B, so 107_640 leaves headroom for the larger x86_64
-    // layout.
+    // connection 16,360 B. The resulting 107_640 predates #281. The x86_64
+    // Server and Scratch now total 107_712.
     // One scratch per worker, and it is the engine plus the handshake
     // reassembly buffer and the 2,592-byte leaf key storage. #269 measures
     // 39,512 on aarch64 AWS-LC; #274 shrinks the engine by 336 B, so the
@@ -2720,7 +2722,7 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
     comptime {
         assert(@sizeOf(Client) <= client_ceiling);
         assert(@sizeOf(Server) <= server_ceiling);
-        assert(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 107_640);
+        assert(@sizeOf(Server) + @sizeOf(Server.Scratch) <= 107_712);
         assert(@sizeOf(tls.ServerHandshake) <= server_handshake_ceiling);
         assert(@sizeOf(Server.Scratch) >= @sizeOf(tls.ServerHandshake));
         assert(@sizeOf(Server.Scratch) <= 39_600);
@@ -2732,7 +2734,7 @@ test "Config: buffer sizing is the whole story of the Stream footprint" {
         assert(@sizeOf(ClientEngine(false)) < @sizeOf(tls.ClientHandshake));
         assert(@sizeOf(Client.Scratch) >= @sizeOf(tls.ClientHandshake));
         assert(@sizeOf(Client.Scratch) <= 72 * 1024);
-        assert(@sizeOf(Client) + @sizeOf(Client.Scratch) <= 140_240);
+        assert(@sizeOf(Client) + @sizeOf(Client.Scratch) <= 140_288);
         assert(@sizeOf(Introspecting) - @sizeOf(Client) ==
             @as(usize, tls.ClientHandshake.recommended_handshake_storage) + peer_chain_overhead);
         // Every other knob is just as literal.

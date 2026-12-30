@@ -6753,7 +6753,7 @@ test "handleRecord: KeyUpdate flood cap fires despite empty app-data interleavin
 // BoringSSL, and 1,104 B on native aarch64 (1,408 B on native x86_64, where
 // crypto's AES-GCM key cache is 576 B aligned to 64). #281 adds the exporter
 // secret: 224 B on OpenSSL, 1,376 B on AWS-LC, 1,360 B on BoringSSL, and
-// 1,216 B on native aarch64 (1,456 B on native x86_64). #269 removed the inline
+// 1,216 B on native aarch64 (1,472 B on native x86_64). #269 removed the inline
 // 2,594-byte leaf public key from `handshake_core.Server.Phase`, shrinking the
 // engine by 2,344 B on every libcrypto lane. Keep the strong ratio on every
 // backend: 3 on aarch64 native (1,104 / 3,536 = 3.20x), 2 on x86_64 native
@@ -6845,7 +6845,7 @@ test "per-connection structs stay within their measured sizes" {
         .x86_64 => .{
             .server = 4096,
             .core_server = 1840,
-            .established = 1456,
+            .established = 1472,
             .client = 3912,
             .established_client = 1648,
             .suite = 560,

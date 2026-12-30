@@ -305,12 +305,13 @@ test "server storage: established slots exclude handshake scratch" {
     // handshake fields: 2,080 OpenSSL, 3,808 AWS-LC, 3,776 BoringSSL, 3,536
     // native aarch64 (3,632 with crypto's 496 B in-place unroll8 AeadContext),
     // and 4,032 native x86_64 (crypto's x86_64 AES-GCM cache is 576 B aligned
-    // to 64).
+    // to 64). #281 retains the exporter secret and caller leaf policy. Keep
+    // these ceilings equal to the core layout gate on each architecture.
     const server_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .openssl, .@"openssl-approved" => 2080,
-        .@"aws-lc", .@"aws-lc-approved" => 3808,
-        .boringssl => 3776,
-        .native => if (builtin.cpu.arch == .x86_64) 4032 else 3632,
+        .openssl, .@"openssl-approved" => 2144,
+        .@"aws-lc", .@"aws-lc-approved" => 3872,
+        .boringssl => 3840,
+        .native => if (builtin.cpu.arch == .x86_64) 4096 else 3696,
     };
     // #270 shares one 34,544-byte storage array for ClientHello reassembly and
     // the ServerHello response; splitting it back into separate reassembly and
@@ -347,11 +348,13 @@ test "client storage: established slots exclude handshake scratch" {
     // 3,800 BoringSSL, and 3,696 native. #274 shrinks it 336 B more: 1,768
     // OpenSSL, 3,496 AWS-LC, 3,464 BoringSSL, and 3,456 native aarch64 (with
     // crypto's 496 B in-place unroll8 AeadContext), 3,840 native x86_64.
+    // #281 retains the exporter secret, peer leaf, and caller leaf policy.
+    // Keep these ceilings equal to the core layout gate on each architecture.
     const client_handshake_ceiling: usize = switch (tls.capabilities.active_backend) {
-        .openssl, .@"openssl-approved" => 1776,
-        .@"aws-lc", .@"aws-lc-approved" => 3504,
-        .boringssl => 3472,
-        .native => if (builtin.cpu.arch == .x86_64) 3848 else 3456,
+        .openssl, .@"openssl-approved" => 1848,
+        .@"aws-lc", .@"aws-lc-approved" => 3576,
+        .boringssl => 3544,
+        .native => if (builtin.cpu.arch == .x86_64) 3912 else 3520,
     };
     // OpenSSL 69,896 B, native 71,488 B aarch64 and 72,000 B x86_64: the
     // engine plus 64 KiB reassembly and the 2,592-byte leaf key storage.
