@@ -2,9 +2,10 @@
 
 Project status and remaining scope live in
 [PRODUCTION_READINESS.md](../../../../PRODUCTION_READINESS.md).
-This directory preserves one baseline and one candidate macOS CI job log.
-`SHA256SUMS` covers the losslessly compressed logs; both decompressed files were
-compared byte-for-byte with the original downloads.
+This directory retains the summary for one baseline and one candidate macOS CI
+job log. The losslessly compressed logs and `SHA256SUMS` are preserved in the
+[pre-cull capture](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/XEV_KQUEUE_83/20260913-flush);
+both decompressed files were compared byte-for-byte with the original downloads.
 
 ## Provenance
 

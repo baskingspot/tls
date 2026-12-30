@@ -2,11 +2,12 @@
 
 Project status lives in
 [PRODUCTION_READINESS.md](../../../../PRODUCTION_READINESS.md).
-This directory preserves the macOS evidence for the libxev update and the
-kqueue cancellation gates.
-
-`SHA256SUMS` covers six losslessly compressed job logs. Each decompressed file
-matched its original download byte-for-byte after archive creation.
+This directory retains the summary of the macOS evidence for the libxev update
+and the kqueue cancellation gates. The six losslessly compressed job logs and
+`SHA256SUMS` are preserved in the
+[pre-cull capture](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/XEV_KQUEUE_83/20260914-production).
+Each decompressed file matched its original download byte-for-byte after archive
+creation.
 
 ## Dependency
 
