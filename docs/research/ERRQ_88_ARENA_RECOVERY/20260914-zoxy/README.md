@@ -118,19 +118,20 @@ reliance on that higher-level classification.
 
 ## Artifacts
 
-Each `.tar.xz` contains the harness transcript, rendered config, zrk output,
-zoxy stderr and final metrics dumps, origin/access logs, payload, and the public
-zoxy test certificate/key used for that run:
+The four run archives each contained the harness transcript, rendered config,
+zrk output, zoxy stderr and final metrics dumps, origin/access logs, payload,
+and the public zoxy test certificate/key used for that run. The raw run archives
+and `SHA256SUMS` are preserved in the
+[pre-cull capture](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/ERRQ_88_ARENA_RECOVERY/20260914-zoxy):
 
 - `final-4m-baseline-c700.tar.xz`
 - `final-4m-candidate-c700.tar.xz`
 - `final-1m-baseline-instrumented-c700.tar.xz`
 - `final-1m-candidate-instrumented-c700.tar.xz`
 
-Validate with:
+Validate the retained patches with:
 
 ```sh
-sha256sum -c SHA256SUMS
 xz -t *.xz
 xz -dc ztls-zig16-port.patch.xz | less
 ```
