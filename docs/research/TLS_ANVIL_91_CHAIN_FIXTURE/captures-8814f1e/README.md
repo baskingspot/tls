@@ -17,12 +17,13 @@ The workflows use Zig 0.15.2.
 The expected classifications remain unchanged. No partial-run override applies.
 Client captures include the invocation diagnostics.
 
-Each profile preserves its workflow metadata and artifact inventory.
-The reports include raw and normalized forms plus summaries.
+Each profile retains its workflow metadata, artifact inventory, raw report,
+summary, and build provenance.
+The normalized per-case reports and `SHA256SUMS` are preserved in the
+[pre-cull capture](https://github.com/baskingspot/tls/tree/cc60accc41b8fc134b64a598854bdd5c92d1321c/docs/research/TLS_ANVIL_91_CHAIN_FIXTURE/captures-8814f1e).
 `workflow-log.sha256` binds the downloaded workflow log retained outside Git.
 `build-provenance.log` contains selected lines from that log.
 It is a derived extract, not an additional artifact from GitHub.
 
-`SHA256SUMS` binds every other file in this capture.
-Historical captures remain unchanged.
+Historical capture contents are preserved at the pre-cull commit.
 Project status lives in [PRODUCTION_READINESS.md](../../../../PRODUCTION_READINESS.md).
