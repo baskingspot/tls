@@ -30,6 +30,7 @@
       # sets agree.
       imports = with inputs.baskingspot.flakeModules; [
         base
+        shed
         docs
         shell
         terraform
@@ -128,7 +129,15 @@
                 inputsFrom = [
                   openssl
                   config.devShells.docs
+                  config.devShells.shed
                 ];
+                # Only the default shell delegates the backend's caches to shed.
+                shellHook = ''
+                  case "''${SHED_DISABLE:-}" in
+                    1|true) ;;
+                    *) unset ZIG_LOCAL_CACHE_DIR ZIG_GLOBAL_CACHE_DIR ;;
+                  esac
+                '';
               };
             };
 
