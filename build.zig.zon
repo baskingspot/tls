@@ -7,8 +7,8 @@
         // Production: fixed-capacity containers and memory scans shared with
         // the rest of the baskingspot tree. Not lazy — the library imports it.
         .stdx = .{
-            .url = "https://baskingspot.dev/stdx/v0.11.0.tar.gz",
-            .hash = "stdx-0.11.0-CcWegjHbGAAN1ghNnJlXKWPI3Hv_2E1Tk9AUE9uJIuUR",
+            .url = "https://baskingspot.dev/stdx/v0.12.0.tar.gz",
+            .hash = "stdx-0.12.0-CcWegndgGQDZk_VjaOmxKS6jw5rpVBkYNQLCpg3EDOV7",
         },
         // Development-only: the test runner, benchmarks, and comptime txtar
         // fixtures. Lazy so consumers of the library never fetch it.
@@ -18,8 +18,8 @@
             .lazy = true,
         },
         .crypto = .{
-            .url = "https://baskingspot.dev/crypto/v0.1.1.tar.gz",
-            .hash = "crypto-0.1.1-9YYe0vFUdgHx7Cvv-NDjpJjs8o0rJOFJKApnQEyH1DDw",
+            .url = "git+https://github.com/baskingspot/crypto#343f719f12b950080dc0a99ceee3841ee9abb401",
+            .hash = "crypto-0.2.0-9YYe0rzpdgH_q0jZcdSSb8FO8HBHtqPEzSr_SH_Yd_7r",
         },
     },
     .paths = .{
