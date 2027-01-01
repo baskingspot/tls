@@ -227,8 +227,10 @@ const openssl: Profile = .{
 ///
 /// This narrows negotiation to algorithms a NIST-approved FIPS policy covers.
 /// It is not a validation claim: tls is not a FIPS 140-3 validated module, and
-/// the TLS key schedule, caller-supplied randomness, and (on OpenSSL) the transcript hash
-/// and EC key construction run outside the linked module. ECDSA P-256/SHA-256,
+/// the TLS key schedule runs outside the linked module. The caller supplies
+/// Hello randoms. Classical ephemeral keys and ECDSA nonces use OS entropy.
+/// On OpenSSL, the transcript hash and EC key construction also run outside
+/// the provider. ECDSA P-256/SHA-256,
 /// P-384/SHA-384, and (where fastp compiles) P-521/SHA-512 verification calls
 /// EVP_DigestVerify on the libcrypto backends, and ML-DSA verification and
 /// signing call the provider (#245); RSA and Ed25519 signature verification run

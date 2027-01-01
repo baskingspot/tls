@@ -304,6 +304,9 @@ This optional call uses `crypto.rng.warm()` from the exact `crypto` package
 that TLS links. You need no second dependency. Each call draws and discards
 one byte on OpenSSL, AWS-LC and BoringSSL. Native does nothing.
 
+A successful call does not test the handshake. OpenSSL, for example, uses
+separate public and private generators. This call uses the public one.
+
 A provider can still initialize per-thread state or reseed after a fork.
 In a prefork server, make the call in each worker after the fork. A reported
 failure returns `error.LibcryptoFailed`. Some providers abort internally
