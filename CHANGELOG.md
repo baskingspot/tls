@@ -7,6 +7,7 @@ All notable changes to tls are recorded here. The format follows
 
 ### Added
 
+- `tls.warmCrypto()` moves provider RNG setup ahead of the first handshake without a direct dependency on `crypto` (#285).
 - `peerLeafDer()` exposes the verified peer leaf DER on both handshake cores and record adapters. `handshake_core.Client.usePeerCertificateBuffer` supplies caller-owned retention (#281).
 - `exportKeyingMaterial()` implements RFC 8446 §7.5 and RFC 9266 on both handshake cores, record adapters, and compact sessions. It includes SHA-256 and SHA-384 vectors, lifecycle and input bounds, and hashed contexts of any length (#281).
 - `Certificate.Parsed.singleUriSan`, `Certificate.validateWorkloadUri`, and `Certificate.matchWorkloadUriPrefix` provide zero-allocation workload identity checks. `certificate.Policy.verify_leaf` applies caller policy during certificate verification (#281).

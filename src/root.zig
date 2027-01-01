@@ -1,6 +1,7 @@
 //! TLS 1.3 in Zig: a sans-I/O engine over caller-owned buffers, with
 //! blocking, nonblocking, and kTLS integrations.
 
+const backend = @import("crypto");
 const stdx = @import("stdx");
 
 pub const Array = stdx.mem.Array;
@@ -69,3 +70,10 @@ pub const ticket = @import("ticket.zig");
 /// Optional retention of TLS 1.3 traffic secrets (RFC 8446 §7.1).
 pub const traffic_secrets = @import("traffic_secrets.zig");
 pub const x25519 = @import("x25519.zig");
+
+/// Pay for lazy provider RNG setup at startup rather than on the first
+/// handshake that needs it. Native does nothing. A provider that reports
+/// failure returns `error.LibcryptoFailed` through this call.
+pub fn warmCrypto() error{LibcryptoFailed}!void {
+    return backend.rng.warm();
+}

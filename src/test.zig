@@ -60,3 +60,8 @@ test {
     _ = @import("test/certificate_name_constraints_differential_test.zig");
     _ = @import("capi.zig");
 }
+
+test "warmCrypto accepts repeated calls before the first handshake" {
+    try tls.warmCrypto();
+    try tls.warmCrypto();
+}

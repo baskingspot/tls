@@ -335,12 +335,14 @@ The row is reported on its own.
   non-TLS hash pairings and compressed P-256/P-384 points (the three TLS ECDSA
   verification schemes call `EVP_DigestVerify` on libcrypto builds); the TLS
   key schedule (`crypto.hmac`, `hkdf.zig`); stateless ticket sealing in
-  `ticket.zig` (`std.crypto` AES-256-GCM, #244); and ephemeral key generation
+  `ticket.zig` (`std.crypto` AES-256-GCM, #244); and classical ephemeral key generation
   and ECDSA nonce entropy from the crypto package's `entropy.zig` (Linux
   `getrandom` or libc `arc4random_buf`). Hello randoms are supplied by the
   caller. On the libcrypto backends, the transcript hash (`SHA*_Init` bypasses
   the provider) and EC key construction (`EC_POINT_mul`, `EC_KEY_*`) also run
-  outside the provider; RSA-PSS signing uses the provider RNG for its salt.
+  outside the provider. RSA-PSS signing uses the provider RNG for its salt.
+  Provider ML-KEM operations can also draw from that RNG. `warmCrypto()`
+  requests one byte from it on libcrypto builds and does nothing on native.
   ML-DSA verification and signing run inside the provider on the libcrypto
   backends (#245) and in the crypto package's fastpq or in-tree implementation
   on native. P-521 signing uses the vendored fastp engine on every backend, and

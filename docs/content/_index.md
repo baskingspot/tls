@@ -289,6 +289,26 @@ RSA and Ed25519 verification, non-TLS ECDSA verification, the key schedule,
 ticket sealing, and P-521 signing; `PRODUCTION_READINESS.md` lists the complete
 set. A BoGo conformance runner is deferred.
 
+## Before the first handshake
+
+A provider can defer setup of its random number generator until the first
+operation that needs it. On AWS-LC, the first hybrid key share can pay that
+cost. If first-request latency matters, call this once at startup, after
+provider configuration and before the first connection:
+
+```zig
+try tls.warmCrypto();
+```
+
+This optional call uses `crypto.rng.warm()` from the exact `crypto` package
+that TLS links. You need no second dependency. Each call draws and discards
+one byte on OpenSSL, AWS-LC and BoringSSL. Native does nothing.
+
+A provider can still initialize per-thread state or reseed after a fork.
+In a prefork server, make the call in each worker after the fork. A reported
+failure returns `error.LibcryptoFailed`. Some providers abort internally
+instead. The call does not supply the random bytes for either Hello message.
+
 # The buffer model
 
 The engine is a pure TLS 1.3 state machine. You supply the bytes, the buffers, the transport I/O, and the drive loop. Protocol code allocates no memory; production crypto backends can allocate inside provider operations.

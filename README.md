@@ -37,6 +37,9 @@ wire and it hands back the bytes to write. The socket, the event loop, and the
 buffers stay yours. The `tls_std`, `tls_nonblocking`, and `tls_ktls` modules
 drive that engine over a transport; the core never opens one.
 
+If the first handshake pays for provider RNG setup, call `try tls.warmCrypto();`
+at [startup](https://baskingspot.dev/tls/#before-the-first-handshake). Native does nothing.
+
 The libcrypto builds are faster than OpenSSL's libssl on every comparable
 application-data row measured, on x86_64, aarch64, and macOS Apple Silicon.
 Against rustls they win every AES-GCM row on x86_64 and macOS and 26 of 30 on
