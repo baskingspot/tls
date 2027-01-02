@@ -27,6 +27,12 @@ pub fn addNativeSteps(b: *Build, opts: struct {
     const test_step = b.step("test", "Run tests with the pure-Zig native backend");
     test_step.dependOn(&run_tests.step);
 
+    const check_step = b.step(
+        "check",
+        "Compile the native test binaries without running (cross-target gate)",
+    );
+    check_step.dependOn(&mod_tests.step);
+
     if (!opts.fuzz and opts.testingx != null) {
         const core_tests = b.addTest(.{
             .root_module = opts.core_test_mod,
@@ -45,6 +51,7 @@ pub fn addNativeSteps(b: *Build, opts: struct {
             "early data: the server derives,malformed or duplicate key_share";
         run_core_tests.addArg(filter);
         test_step.dependOn(&run_core_tests.step);
+        check_step.dependOn(&core_tests.step);
 
         // Native runs the Ed25519 and ML-DSA socket interop cases here; the
         // remaining interop lanes stay libcrypto-only.
@@ -59,6 +66,7 @@ pub fn addNativeSteps(b: *Build, opts: struct {
         run_interop_tests.has_side_effects = true;
         run_interop_tests.addArg("--filter=Ed25519,ML-DSA");
         test_step.dependOn(&run_interop_tests.step);
+        check_step.dependOn(&interop_tests.step);
     }
 
     const install_tests = b.addInstallArtifact(mod_tests, .{});
@@ -107,6 +115,12 @@ pub fn addSteps(b: *Build, opts: struct {
     run_tests.has_side_effects = true; // always run tests, don't cache
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_tests.step);
+
+    const check_step = b.step(
+        "check",
+        "Compile the test binary without running (cross-target gate)",
+    );
+    check_step.dependOn(&mod_tests.step);
 
     // Install the test binary so it can be run under valgrind/external tools:
     //   zig build install

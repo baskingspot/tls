@@ -4,6 +4,9 @@
 jobs:
   - recipe: ci
   - recipe: check
+  # The macOS integration lane is advisory; compile the support target in the
+  # blocking gate on the default Linux runner.
+  - recipe: check-target aarch64-macos
   - recipe: check-backend-boringssl
     # The BoringSSL suite needs the devshell that links BoringSSL.
     shell: boringssl

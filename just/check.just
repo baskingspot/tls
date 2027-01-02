@@ -17,6 +17,18 @@ test-fast:
 [group("check")]
 check: test test-safe test-fast check-crypto-consumer-configure
 
+[doc("Compile-only gate on the support tier: x86_64-linux, aarch64-linux, and aarch64-macos")]
+[group("check")]
+check-baseline:
+    just check-target x86_64-linux
+    just check-target aarch64-linux
+    just check-target aarch64-macos
+
+[doc("Compile the test binary for one target without running it")]
+[group("check")]
+check-target TARGET:
+    zig build check -Dcrypto=native -Dtarget={{ TARGET }}
+
 [doc("Configure a libcrypto consumer that has no libssl pkg-config module (#253)")]
 [group("check")]
 check-crypto-consumer-configure:
